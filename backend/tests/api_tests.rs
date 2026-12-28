@@ -99,8 +99,8 @@ async fn health_network_and_places_endpoints() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health["status"], "ok");
     assert_eq!(health["engine"], "rust-axum-v1");
-    assert_eq!(health["stopCount"], 137);
-    assert_eq!(health["lineCount"], 16);
+    assert_eq!(health["stopCount"], 6807);
+    assert_eq!(health["lineCount"], 202);
     assert_eq!(health["placeCount"], 54);
     assert_eq!(health["reportCount"], 0);
     assert!(health["jakartaHour"].as_u64().expect("jakartaHour") <= 23);
@@ -109,14 +109,14 @@ async fn health_network_and_places_endpoints() {
         send_json(app.clone(), Method::GET, "/api/network", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers.get(header::CACHE_CONTROL).is_some());
-    assert_eq!(network["lines"].as_array().expect("lines").len(), 16);
-    assert_eq!(network["stops"].as_array().expect("stops").len(), 137);
+    assert_eq!(network["lines"].as_array().expect("lines").len(), 202);
+    assert_eq!(network["stops"].as_array().expect("stops").len(), 6807);
     assert_eq!(
         network["crowdedHubIds"]
             .as_array()
             .expect("crowdedHubIds")
             .len(),
-        8
+        5
     );
 
     let (status, headers, places) = send_json(app, Method::GET, "/api/places", None).await;

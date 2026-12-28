@@ -240,6 +240,8 @@
     "stopGoHere": "Tujuan ke sini",
     "interchange": "Simpul transit",
     "loopDirectionNote": "Panah menandai arah laju satu arah Mikrotrans.",
+    "zoomForLocalRoutes": "Perbesar peta untuk semua feeder & Mikrotrans",
+    "networkCount": "{{lines}} rute · {{stops}} titik",
     "lineWidthRail": "Garis tebal solid: MRT, LRT, KRL",
     "lineWidthBrt": "Garis biru solid: TransJakarta BRT dan feeder",
     "lineWidthMikro": "Loop oranye putus-putus: Mikrotrans (JakLingko)",

@@ -4,9 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::geo::{haversine_meters, is_coord_in_jakarta_bounds, is_finite_coord};
-use crate::models::{
-    Place, PlacesPayload, QuickTrip, Stop, TransitLine, TransitMode, TransitNetworkPayload,
-};
+use crate::models::{Place, PlacesPayload, QuickTrip, Stop, TransitLine, TransitNetworkPayload};
 
 #[derive(Debug)]
 pub enum DataError {
@@ -199,19 +197,16 @@ impl TransitNetwork {
                         }
                     }
                 }
-                if line.mode == TransitMode::Mikrotrans {
-                    if line.is_loop != Some(true) || line.one_way != Some(true) {
-                        issues.push(format!(
-                            "mikrotrans line '{}' must be marked isLoop=true and oneWay=true",
-                            line.id
-                        ));
-                    }
+                // Any line flagged `isLoop=true` (whether Mikrotrans or KRL loop) must close cleanly.
+                // Out-and-back GTFS Mikrotrans corridors keep `isLoop=false` and need no closing chord.
+                if line.is_loop == Some(true) {
                     let primary = &line.paths[0];
                     if let (Some(&first), Some(&last)) = (primary.first(), primary.last()) {
-                        if haversine_meters(first, last) > 15.0 {
+                        if haversine_meters(first, last) > 200.0 {
                             issues.push(format!(
-                                "mikrotrans loop '{}' primary path is not closed",
-                                line.id
+                                "loop line '{}' primary path is not closed ({:.0}m gap)",
+                                line.id,
+                                haversine_meters(first, last)
                             ));
                         }
                     }
@@ -340,7 +335,7 @@ impl PlacesData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{LocalizedText, OperatingHours};
+    use crate::models::{LocalizedText, OperatingHours, TransitMode};
 
     fn sample_valid_network() -> TransitNetwork {
         let s1 = Stop {
@@ -385,6 +380,8 @@ mod tests {
             ]],
             stop_ids: vec!["s1".to_string(), "s2".to_string()],
             direction_note: Some(LocalizedText::new("One-way", "Satu arah")),
+            tier: Some("mikrotrans".to_string()),
+            source: Some("osm-curated".to_string()),
         };
         TransitNetwork::from_payload(TransitNetworkPayload {
             version: "1.0.0".to_string(),

@@ -40,12 +40,16 @@ export interface OperatingHours {
   is24h?: boolean;
 }
 
+export type LineTier = 'rail' | 'brt' | 'cross' | 'feeder' | 'mikrotrans';
+
 export interface TransitLine {
   id: string;
   code: string;
   name: string;
   mode: TransitMode;
   color: string;
+  tier?: LineTier;
+  source?: string;
   isLoop?: boolean;
   oneWay?: boolean;
   operatingHours: OperatingHours;

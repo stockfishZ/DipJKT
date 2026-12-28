@@ -1,5 +1,11 @@
-import type { Map as MapLibreMap, GeoJSONSource, LayerSpecification } from 'maplibre-gl';
-import type { Coord, RouteOption, Stop, TransitLine, TransitMode } from '../../types';
+import type {
+  DataDrivenPropertyValueSpecification,
+  ExpressionSpecification,
+  GeoJSONSource,
+  LayerSpecification,
+  Map as MapLibreMap,
+} from 'maplibre-gl';
+import type { Coord, LineTier, RouteOption, Stop, TransitLine, TransitMode } from '../../types';
 import type { RoadSnapResult } from '../../lib/roadRouter';
 
 export type FilterableTransitMode = Exclude<TransitMode, 'walk' | 'ojol_moto' | 'ojol_car'>;
@@ -18,10 +24,10 @@ export const JAKARTA_INITIAL_ZOOM = 11.6;
 export const JAKARTA_MIN_ZOOM = 10.2;
 export const JAKARTA_MAX_ZOOM = 17.5;
 
-/** Greater Jakarta clamp so users stay within navigable bounds */
+/** Greater Jakarta clamp covering Kalideres, Tanjung Priok, Cakung, Harjamukti */
 export const JAKARTA_MAX_BOUNDS: [[number, number], [number, number]] = [
-  [106.66, -6.4],
-  [107.02, -6.04],
+  [106.64, -6.42],
+  [107.04, -6.04],
 ];
 
 /** Clean civic light vector styles with automatic fallback */
@@ -44,15 +50,21 @@ export const SOURCE_IDS = {
 } as const;
 
 export const LAYER_IDS = {
-  linesCasing: 'dipjkt-lines-casing',
+  linesCasingRail: 'dipjkt-lines-casing-rail',
+  linesCasingBrt: 'dipjkt-lines-casing-brt',
+  linesCasingCrossFeeder: 'dipjkt-lines-casing-cross-feeder',
   linesRail: 'dipjkt-lines-rail',
   linesBrt: 'dipjkt-lines-brt',
+  linesCrossFeeder: 'dipjkt-lines-cross-feeder',
   linesMikro: 'dipjkt-lines-mikrotrans',
   mikroArrows: 'dipjkt-mikrotrans-arrows',
-  stopsCircle: 'dipjkt-stops-circle',
-  stopsHit: 'dipjkt-stops-hit',
+  stopsRailInterchange: 'dipjkt-stops-rail-interchange',
+  stopsBrt: 'dipjkt-stops-brt',
+  stopsCrossFeeder: 'dipjkt-stops-cross-feeder',
+  stopsMikro: 'dipjkt-stops-mikro',
   stopsLabelInterchange: 'dipjkt-stops-label-interchange',
-  stopsLabelRegular: 'dipjkt-stops-label-regular',
+  stopsLabelRailBrt: 'dipjkt-stops-label-rail-brt',
+  stopsLabelLocal: 'dipjkt-stops-label-local',
   activeConnectors: 'dipjkt-active-connectors',
   activeHalo: 'dipjkt-active-halo',
   activeOjolCasing: 'dipjkt-active-ojol-casing',
@@ -65,6 +77,13 @@ export const LAYER_IDS = {
   activeWalk: 'dipjkt-active-walk',
   activeTransfers: 'dipjkt-active-transfers',
 } as const;
+
+export const VISIBLE_STOP_LAYER_IDS = [
+  LAYER_IDS.stopsRailInterchange,
+  LAYER_IDS.stopsBrt,
+  LAYER_IDS.stopsCrossFeeder,
+  LAYER_IDS.stopsMikro,
+] as const;
 
 export const IMAGE_IDS = {
   mikroArrow: 'dipjkt-arrow-mikro',
@@ -98,6 +117,14 @@ export const PIN_COLORS = {
   destination: '#c83e37',
 } as const;
 
+const TIER_PRIORITY: Record<LineTier, number> = {
+  rail: 5,
+  brt: 4,
+  cross: 3,
+  feeder: 2,
+  mikrotrans: 1,
+};
+
 /** Minimal self-contained GeoJSON types to avoid global namespace coupling */
 export interface GeoLineString {
   type: 'LineString';
@@ -126,6 +153,7 @@ export interface LineFeatureProps {
   code: string;
   name: string;
   mode: TransitMode;
+  tier: LineTier;
   color: string;
   isLoop: boolean;
   oneWay: boolean;
@@ -136,10 +164,17 @@ export interface StopFeatureProps {
   id: string;
   name: string;
   mode: TransitMode;
+  tier: LineTier;
   district: string;
   isInterchange: boolean;
   lineIds: string;
   color: string;
+  hasMrt: boolean;
+  hasLrt: boolean;
+  hasKrl: boolean;
+  hasBrt: boolean;
+  hasTj: boolean;
+  hasMikro: boolean;
 }
 
 export interface ActiveLegFeatureProps {
@@ -167,6 +202,20 @@ export interface TransferFeatureProps {
   mode: TransitMode;
   color: string;
   kind: 'transfer' | 'hail';
+}
+
+export function resolveLineTier(line: Pick<TransitLine, 'mode' | 'code' | 'tier'>): LineTier {
+  if (line.tier) return line.tier;
+  if (line.mode === 'mrt' || line.mode === 'lrt' || line.mode === 'krl') return 'rail';
+  if (line.mode === 'mikrotrans') return 'mikrotrans';
+  if (line.mode === 'tj') {
+    const code = line.code.trim().toUpperCase();
+    // Main BRT corridors are numeric (e.g. "1".."14"); letter-suffixed routes are cross/feeder
+    if (/^\d{1,2}$/.test(code)) return 'brt';
+    if (/^\d{1,2}[A-Z]$/.test(code)) return 'cross';
+    return 'feeder';
+  }
+  return 'brt';
 }
 
 export function isValidCoord(c: unknown): c is Coord {
@@ -206,14 +255,20 @@ export function emptyFeatureCollection<G, P>(): GeoFeatureCollection<G, P> {
   return { type: 'FeatureCollection', features: [] };
 }
 
+/**
+ * Builds the full transit lines FeatureCollection once per dataset.
+ * Mode filtering is done on the GPU via `map.setFilter()` so toggling pills
+ * over 200+ lines stays instantaneous without re-serializing GeoJSON.
+ */
 export function buildLinesGeoJson(
   lines: TransitLine[],
-  enabledModes: Set<FilterableTransitMode>,
+  enabledModes?: Set<FilterableTransitMode>,
 ): GeoFeatureCollection<GeoLineString, LineFeatureProps> {
   const features: GeoFeature<GeoLineString, LineFeatureProps>[] = [];
 
   for (const line of lines) {
-    if (isFilterableMode(line.mode) && !enabledModes.has(line.mode)) continue;
+    if (enabledModes && isFilterableMode(line.mode) && !enabledModes.has(line.mode)) continue;
+    const tier = resolveLineTier(line);
 
     line.paths.forEach((rawPath, idx) => {
       const coords = rawPath.filter(isValidCoord);
@@ -228,6 +283,7 @@ export function buildLinesGeoJson(
           code: line.code,
           name: line.name,
           mode: line.mode,
+          tier,
           color: line.color || MODE_COLORS[line.mode],
           isLoop: Boolean(line.isLoop),
           oneWay: Boolean(line.oneWay),
@@ -240,11 +296,14 @@ export function buildLinesGeoJson(
   return { type: 'FeatureCollection', features };
 }
 
+/**
+ * Builds directional Mikrotrans loop/corridor geometry once per dataset.
+ */
 export function buildMikrotransLoopsGeoJson(
   lines: TransitLine[],
-  enabledModes: Set<FilterableTransitMode>,
+  enabledModes?: Set<FilterableTransitMode>,
 ): GeoFeatureCollection<GeoLineString, LineFeatureProps> {
-  if (!enabledModes.has('mikrotrans')) {
+  if (enabledModes && !enabledModes.has('mikrotrans')) {
     return emptyFeatureCollection();
   }
 
@@ -267,6 +326,7 @@ export function buildMikrotransLoopsGeoJson(
           code: line.code,
           name: line.name,
           mode: line.mode,
+          tier: 'mikrotrans',
           color: line.color || MODE_COLORS.mikrotrans,
           isLoop: Boolean(line.isLoop),
           oneWay: Boolean(line.oneWay),
@@ -279,14 +339,19 @@ export function buildMikrotransLoopsGeoJson(
   return { type: 'FeatureCollection', features };
 }
 
+/**
+ * Builds the full stops FeatureCollection once per dataset, assigning each stop
+ * the highest-priority tier among lines serving it (`rail > brt > cross > feeder > mikrotrans`)
+ * plus boolean mode flags for fast GPU filtering.
+ */
 export function buildStopsGeoJson(
   stops: Stop[],
   lines: TransitLine[],
-  enabledModes: Set<FilterableTransitMode>,
+  enabledModes?: Set<FilterableTransitMode>,
 ): GeoFeatureCollection<GeoPoint, StopFeatureProps> {
-  const lineModeById = new Map<string, TransitMode>();
+  const lineMetaById = new Map<string, { mode: TransitMode; tier: LineTier }>();
   for (const line of lines) {
-    lineModeById.set(line.id, line.mode);
+    lineMetaById.set(line.id, { mode: line.mode, tier: resolveLineTier(line) });
   }
 
   const features: GeoFeature<GeoPoint, StopFeatureProps>[] = [];
@@ -294,13 +359,38 @@ export function buildStopsGeoJson(
   for (const stop of stops) {
     if (!isValidCoord(stop.coord)) continue;
 
-    const primaryEnabled = isFilterableMode(stop.mode) ? enabledModes.has(stop.mode) : true;
-    const anyLineEnabled = stop.lineIds.some((id) => {
-      const lm = lineModeById.get(id);
-      return lm ? (isFilterableMode(lm) ? enabledModes.has(lm) : true) : false;
-    });
+    let hasMrt = stop.mode === 'mrt';
+    let hasLrt = stop.mode === 'lrt';
+    let hasKrl = stop.mode === 'krl';
+    let hasBrt = false;
+    let hasTj = stop.mode === 'tj';
+    let hasMikro = stop.mode === 'mikrotrans';
+    let bestTier: LineTier = resolveLineTier({ mode: stop.mode, code: '' });
 
-    if (!primaryEnabled && !anyLineEnabled) continue;
+    for (const id of stop.lineIds) {
+      const meta = lineMetaById.get(id);
+      if (!meta) continue;
+      if (meta.mode === 'mrt') hasMrt = true;
+      else if (meta.mode === 'lrt') hasLrt = true;
+      else if (meta.mode === 'krl') hasKrl = true;
+      else if (meta.mode === 'tj') {
+        hasTj = true;
+        if (meta.tier === 'brt') hasBrt = true;
+      } else if (meta.mode === 'mikrotrans') hasMikro = true;
+      if (TIER_PRIORITY[meta.tier] > TIER_PRIORITY[bestTier]) {
+        bestTier = meta.tier;
+      }
+    }
+
+    if (enabledModes) {
+      const anyVisible =
+        (hasMrt && enabledModes.has('mrt')) ||
+        (hasLrt && enabledModes.has('lrt')) ||
+        (hasKrl && enabledModes.has('krl')) ||
+        (hasTj && enabledModes.has('tj')) ||
+        (hasMikro && enabledModes.has('mikrotrans'));
+      if (!anyVisible) continue;
+    }
 
     features.push({
       type: 'Feature',
@@ -309,10 +399,17 @@ export function buildStopsGeoJson(
         id: stop.id,
         name: stop.name,
         mode: stop.mode,
+        tier: bestTier,
         district: stop.district,
         isInterchange: Boolean(stop.isInterchange),
         lineIds: stop.lineIds.join(','),
         color: MODE_COLORS[stop.mode] || '#1d2530',
+        hasMrt,
+        hasLrt,
+        hasKrl,
+        hasBrt,
+        hasTj,
+        hasMikro,
       },
     });
   }
@@ -490,7 +587,6 @@ export function createArrowImageData(
   const backX = cx - size * 0.22;
   const tipX = cx + size * 0.24;
 
-  // Outer contrast halo so chevron reads cleanly over dashes & street labels
   ctx.beginPath();
   ctx.moveTo(backX, cy - halfH);
   ctx.lineTo(tipX, cy);
@@ -501,7 +597,6 @@ export function createArrowImageData(
   ctx.lineJoin = 'round';
   ctx.stroke();
 
-  // Crisp directional arrow stroke
   ctx.beginPath();
   ctx.moveTo(backX, cy - halfH);
   ctx.lineTo(tipX, cy);
@@ -516,31 +611,10 @@ export function createArrowImageData(
 }
 
 /**
- * Detects a font stack that already exists in the active basemap style so
- * OpenFreeMap Positron (Noto Sans) and Carto Positron (Open Sans) both render
- * crisp station labels without glyph 404 failures.
- */
-export function pickBasemapFont(map: MapLibreMap): string[] {
-  const layers = map.getStyle()?.layers ?? [];
-  for (const layer of layers) {
-    if (layer.type !== 'symbol') continue;
-    const layout = layer.layout as Record<string, unknown> | undefined;
-    const font = layout?.['text-font'];
-    if (Array.isArray(font) && font.every((f) => typeof f === 'string') && font.length > 0) {
-      return font as string[];
-    }
-  }
-  return ['Open Sans Regular', 'Noto Sans Regular'];
-}
-
-/**
  * Generates a delicate white forward chevron with subtle colored outline
  * for solid road-snapped GoRide/GrabBike & GoCar/GrabCar route legs.
  */
-export function createRoadArrowImageData(
-  edgeColor: string,
-  size = 24,
-): ImageData | null {
+export function createRoadArrowImageData(edgeColor: string, size = 24): ImageData | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -578,34 +652,120 @@ export function createRoadArrowImageData(
   return ctx.getImageData(0, 0, size, size);
 }
 
+/**
+ * Detects a font stack that already exists in the active basemap style so
+ * OpenFreeMap Positron (Noto Sans) and Carto Positron (Open Sans) both render
+ * crisp station labels without glyph 404 failures.
+ */
+export function pickBasemapFont(map: MapLibreMap): string[] {
+  const layers = map.getStyle()?.layers ?? [];
+  for (const layer of layers) {
+    if (layer.type !== 'symbol') continue;
+    const layout = layer.layout as Record<string, unknown> | undefined;
+    const font = layout?.['text-font'];
+    if (Array.isArray(font) && font.every((f) => typeof f === 'string') && font.length > 0) {
+      return font as string[];
+    }
+  }
+  return ['Open Sans Regular', 'Noto Sans Regular'];
+}
+
 export function ensureArrowImages(map: MapLibreMap): void {
   if (!map.hasImage(IMAGE_IDS.mikroArrow)) {
     const img = createArrowImageData('#9A4D00', 'rgba(255,255,255,0.96)', 28);
-    if (img) {
-      map.addImage(IMAGE_IDS.mikroArrow, img, { pixelRatio: 2 });
-    }
+    if (img) map.addImage(IMAGE_IDS.mikroArrow, img, { pixelRatio: 2 });
   }
   if (!map.hasImage(IMAGE_IDS.mikroArrowActive)) {
     const img = createArrowImageData('#7C2D12', 'rgba(255,255,255,1)', 30);
-    if (img) {
-      map.addImage(IMAGE_IDS.mikroArrowActive, img, { pixelRatio: 2 });
-    }
+    if (img) map.addImage(IMAGE_IDS.mikroArrowActive, img, { pixelRatio: 2 });
   }
   if (!map.hasImage(IMAGE_IDS.ojolMotoArrow)) {
     const img = createRoadArrowImageData('rgba(15, 90, 44, 0.55)', 24);
-    if (img) {
-      map.addImage(IMAGE_IDS.ojolMotoArrow, img, { pixelRatio: 2 });
-    }
+    if (img) map.addImage(IMAGE_IDS.ojolMotoArrow, img, { pixelRatio: 2 });
   }
   if (!map.hasImage(IMAGE_IDS.ojolCarArrow)) {
     const img = createRoadArrowImageData('rgba(11, 79, 73, 0.55)', 24);
-    if (img) {
-      map.addImage(IMAGE_IDS.ojolCarArrow, img, { pixelRatio: 2 });
-    }
+    if (img) map.addImage(IMAGE_IDS.ojolCarArrow, img, { pixelRatio: 2 });
   }
 }
 
-export function upsertTransitLayers(
+function buildLineModeFilter(enabledModes: Set<FilterableTransitMode>): ExpressionSpecification {
+  const arr = [...enabledModes];
+  if (arr.length === 0) {
+    return ['==', ['get', 'mode'], '__none__'];
+  }
+  return ['in', ['get', 'mode'], ['literal', arr]];
+}
+
+const MAJOR_HUB_EXPR: ExpressionSpecification = [
+  'all',
+  ['==', ['get', 'isInterchange'], true],
+  [
+    'any',
+    ['==', ['get', 'hasMrt'], true],
+    ['==', ['get', 'hasLrt'], true],
+    ['==', ['get', 'hasKrl'], true],
+    ['==', ['get', 'hasBrt'], true],
+  ],
+];
+
+function buildStopModeFilter(enabledModes: Set<FilterableTransitMode>): ExpressionSpecification {
+  const clauses: ExpressionSpecification[] = [];
+  if (enabledModes.has('mrt')) clauses.push(['==', ['get', 'hasMrt'], true]);
+  if (enabledModes.has('lrt')) clauses.push(['==', ['get', 'hasLrt'], true]);
+  if (enabledModes.has('krl')) clauses.push(['==', ['get', 'hasKrl'], true]);
+  if (enabledModes.has('tj')) clauses.push(['==', ['get', 'hasTj'], true]);
+  if (enabledModes.has('mikrotrans')) clauses.push(['==', ['get', 'hasMikro'], true]);
+
+  if (clauses.length === 0) return ['==', ['get', 'id'], '__none__'];
+  if (clauses.length === 1) return clauses[0];
+  return ['any', ...clauses] as ExpressionSpecification;
+}
+
+function upsertSourceData(map: MapLibreMap, id: string, data: unknown): void {
+  const existing = map.getSource(id) as GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(data as Parameters<GeoJSONSource['setData']>[0]);
+  } else {
+    map.addSource(id, {
+      type: 'geojson',
+      data: data as Parameters<GeoJSONSource['setData']>[0],
+    });
+  }
+}
+
+/** Updates only the lightweight active-route sources without touching 200+ network lines */
+export function syncActiveRouteSources(
+  map: MapLibreMap,
+  activeRouteGeo: ReturnType<typeof buildActiveRouteGeoJson>,
+): void {
+  upsertSourceData(map, SOURCE_IDS.activeLegs, activeRouteGeo.legs);
+  upsertSourceData(map, SOURCE_IDS.activeMikro, activeRouteGeo.mikroLegs);
+  upsertSourceData(map, SOURCE_IDS.activeOjol, activeRouteGeo.ojolLegs);
+  upsertSourceData(map, SOURCE_IDS.activeConnectors, activeRouteGeo.connectors);
+  upsertSourceData(map, SOURCE_IDS.activeTransfers, activeRouteGeo.transfers);
+}
+
+/** Updates only the full network sources when `lines`/`stops` datasets change */
+export function syncNetworkSources(
+  map: MapLibreMap,
+  options: {
+    linesData: GeoFeatureCollection<GeoLineString, LineFeatureProps>;
+    mikroLoopsData: GeoFeatureCollection<GeoLineString, LineFeatureProps>;
+    stopsData: GeoFeatureCollection<GeoPoint, StopFeatureProps>;
+  },
+): void {
+  upsertSourceData(map, SOURCE_IDS.lines, options.linesData);
+  upsertSourceData(map, SOURCE_IDS.mikroLoops, options.mikroLoopsData);
+  upsertSourceData(map, SOURCE_IDS.stops, options.stopsData);
+}
+
+/**
+ * Installs all base & active-route layers once per style load.
+ * Subsequent filter/route updates run via `applyNetworkFiltersAndOpacity`
+ * and `syncActiveRouteSources` with zero large GeoJSON re-uploads.
+ */
+export function ensureTransitLayers(
   map: MapLibreMap,
   options: {
     linesData: GeoFeatureCollection<GeoLineString, LineFeatureProps>;
@@ -616,154 +776,213 @@ export function upsertTransitLayers(
     activeOjolData: GeoFeatureCollection<GeoLineString, ActiveLegFeatureProps>;
     activeConnectorsData: GeoFeatureCollection<GeoLineString, ConnectorFeatureProps>;
     activeTransfersData: GeoFeatureCollection<GeoPoint, TransferFeatureProps>;
+    enabledModes: Set<FilterableTransitMode>;
     hasActiveRoute: boolean;
   },
 ): void {
   ensureArrowImages(map);
-
-  const upsertSource = (id: string, data: unknown) => {
-    const existing = map.getSource(id) as GeoJSONSource | undefined;
-    if (existing) {
-      existing.setData(data as Parameters<GeoJSONSource['setData']>[0]);
-    } else {
-      map.addSource(id, {
-        type: 'geojson',
-        data: data as Parameters<GeoJSONSource['setData']>[0],
-      });
-    }
-  };
-
-  upsertSource(SOURCE_IDS.lines, options.linesData);
-  upsertSource(SOURCE_IDS.mikroLoops, options.mikroLoopsData);
-  upsertSource(SOURCE_IDS.stops, options.stopsData);
-  upsertSource(SOURCE_IDS.activeLegs, options.activeLegsData);
-  upsertSource(SOURCE_IDS.activeMikro, options.activeMikroData);
-  upsertSource(SOURCE_IDS.activeOjol, options.activeOjolData);
-  upsertSource(SOURCE_IDS.activeConnectors, options.activeConnectorsData);
-  upsertSource(SOURCE_IDS.activeTransfers, options.activeTransfersData);
+  syncNetworkSources(map, options);
+  upsertSourceData(map, SOURCE_IDS.activeLegs, options.activeLegsData);
+  upsertSourceData(map, SOURCE_IDS.activeMikro, options.activeMikroData);
+  upsertSourceData(map, SOURCE_IDS.activeOjol, options.activeOjolData);
+  upsertSourceData(map, SOURCE_IDS.activeConnectors, options.activeConnectorsData);
+  upsertSourceData(map, SOURCE_IDS.activeTransfers, options.activeTransfersData);
 
   const textFont = pickBasemapFont(map);
 
   const layers: LayerSpecification[] = [
-    // Subtle white casing underneath network lines for crisp civic contrast over muted streets
+    // Subtle casings underneath network corridors (tiered so zoomed-out overview stays clean)
     {
-      id: LAYER_IDS.linesCasing,
+      id: LAYER_IDS.linesCasingCrossFeeder,
       type: 'line',
       source: SOURCE_IDS.lines,
+      filter: ['in', ['get', 'tier'], ['literal', ['cross', 'feeder']]],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': '#FFFFFF',
-        'line-opacity': options.hasActiveRoute ? 0.14 : 0.78,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.8, 13, 6.4, 16, 8.6],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 12.2, 0, 13.0, 0.48],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 2.8, 14, 4.6, 16, 6.2],
       },
     },
-    // Rail (MRT / LRT / KRL) — thickest solid civic lines
     {
-      id: LAYER_IDS.linesRail,
+      id: LAYER_IDS.linesCasingBrt,
       type: 'line',
       source: SOURCE_IDS.lines,
-      filter: ['in', ['get', 'mode'], ['literal', ['mrt', 'lrt', 'krl']]],
+      filter: ['==', ['get', 'tier'], 'brt'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#FFFFFF',
+        'line-opacity': 0.78,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.2, 12.5, 5.2, 15.5, 7.2],
+      },
+    },
+    {
+      id: LAYER_IDS.linesCasingRail,
+      type: 'line',
+      source: SOURCE_IDS.lines,
+      filter: ['==', ['get', 'tier'], 'rail'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#FFFFFF',
+        'line-opacity': 0.84,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.2, 12.5, 6.2, 15.5, 8.6],
+      },
+    },
+    // TransJakarta cross-corridors & inner-city feeders — fade in gently at zoom >= 12.3
+    {
+      id: LAYER_IDS.linesCrossFeeder,
+      type: 'line',
+      source: SOURCE_IDS.lines,
+      filter: ['in', ['get', 'tier'], ['literal', ['cross', 'feeder']]],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-opacity': options.hasActiveRoute ? 0.18 : 0.94,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.4, 12.5, 3.8, 15.5, 5.4],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 11.9, 0, 12.4, 0.42, 13.2, 0.72, 14.5, 0.82],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.1, 12.5, 2.0, 15.5, 3.4],
       },
     },
-    // TransJakarta BRT — crisp solid medium lines
+    // TransJakarta main 14 BRT corridors — always crisp at city overview
     {
       id: LAYER_IDS.linesBrt,
       type: 'line',
       source: SOURCE_IDS.lines,
-      filter: ['==', ['get', 'mode'], 'tj'],
+      filter: ['==', ['get', 'tier'], 'brt'],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-opacity': options.hasActiveRoute ? 0.16 : 0.86,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.8, 12.5, 3.0, 15.5, 4.4],
+        'line-opacity': 0.88,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.8, 12.5, 3.1, 15.5, 4.6],
       },
     },
-    // Mikrotrans (JakLingko) — crisp orange dashed loops
+    // Rail (MRT / LRT / KRL) — thickest solid civic backbone, always visible
+    {
+      id: LAYER_IDS.linesRail,
+      type: 'line',
+      source: SOURCE_IDS.lines,
+      filter: ['==', ['get', 'tier'], 'rail'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-opacity': 0.94,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.4, 12.5, 3.8, 15.5, 5.4],
+      },
+    },
+    // Mikrotrans (JakLingko) — hidden at wide overview to prevent spaghetti, fades in >= 12.6
     {
       id: LAYER_IDS.linesMikro,
       type: 'line',
       source: SOURCE_IDS.lines,
-      filter: ['==', ['get', 'mode'], 'mikrotrans'],
+      filter: ['==', ['get', 'tier'], 'mikrotrans'],
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-opacity': options.hasActiveRoute ? 0.18 : 0.92,
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 12.5, 0, 12.9, 0.55, 13.6, 0.86],
         'line-dasharray': [2.2, 1.6],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.7, 12.5, 2.6, 15.5, 3.8],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 12.8, 2.1, 15.5, 3.5],
       },
     },
-    // Directional arrows along Mikrotrans loops
+    // Directional arrows along Mikrotrans one-way loops / corridors
     {
       id: LAYER_IDS.mikroArrows,
       type: 'symbol',
       source: SOURCE_IDS.mikroLoops,
-      minzoom: 10.6,
+      minzoom: 12.6,
       layout: {
         'symbol-placement': 'line',
-        'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 11, 86, 13, 62, 15.5, 48],
+        'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 12.6, 108, 14, 74, 16, 52],
         'icon-image': IMAGE_IDS.mikroArrow,
-        'icon-size': ['interpolate', ['linear'], ['zoom'], 10.6, 0.78, 13.5, 0.95, 16, 1.08],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 12.6, 0.72, 14.5, 0.92, 16, 1.06],
         'icon-allow-overlap': true,
         'icon-ignore-placement': true,
         'icon-rotation-alignment': 'map',
         'icon-keep-upright': false,
       },
       paint: {
-        'icon-opacity': options.hasActiveRoute ? 0.16 : 0.96,
+        'icon-opacity': ['interpolate', ['linear'], ['zoom'], 12.6, 0, 13.1, 0.75, 13.8, 0.94],
       },
     },
-    // Visible station & stop circles (interchanges slightly larger; zoom interpolate at top level)
+    // Zoom-tiered stop circles (prevents dot smudges across thousands of GTFS stops)
     {
-      id: LAYER_IDS.stopsCircle,
+      id: LAYER_IDS.stopsMikro,
       type: 'circle',
       source: SOURCE_IDS.stops,
+      minzoom: 13.7,
+      filter: ['all', ['==', ['get', 'tier'], 'mikrotrans'], ['!', MAJOR_HUB_EXPR]],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.7, 2.0, 15.5, 3.8],
+        'circle-color': '#FFFFFF',
+        'circle-stroke-color': ['get', 'color'],
+        'circle-stroke-width': 1.5,
+        'circle-opacity': ['interpolate', ['linear'], ['zoom'], 13.7, 0, 14.1, 0.94],
+        'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], 13.7, 0, 14.1, 0.94],
+      },
+    },
+    {
+      id: LAYER_IDS.stopsCrossFeeder,
+      type: 'circle',
+      source: SOURCE_IDS.stops,
+      minzoom: 13.0,
+      filter: [
+        'all',
+        ['in', ['get', 'tier'], ['literal', ['cross', 'feeder']]],
+        ['!', MAJOR_HUB_EXPR],
+      ],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.0, 2.2, 15.5, 4.2],
+        'circle-color': '#FFFFFF',
+        'circle-stroke-color': ['get', 'color'],
+        'circle-stroke-width': 1.6,
+        'circle-opacity': ['interpolate', ['linear'], ['zoom'], 13.0, 0, 13.4, 0.95],
+        'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], 13.0, 0, 13.4, 0.95],
+      },
+    },
+    {
+      id: LAYER_IDS.stopsBrt,
+      type: 'circle',
+      source: SOURCE_IDS.stops,
+      minzoom: 12.2,
+      filter: ['all', ['==', ['get', 'tier'], 'brt'], ['!', MAJOR_HUB_EXPR]],
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 12.2, 2.3, 14, 3.6, 16, 5.0],
+        'circle-color': '#FFFFFF',
+        'circle-stroke-color': ['get', 'color'],
+        'circle-stroke-width': 1.7,
+        'circle-opacity': ['interpolate', ['linear'], ['zoom'], 12.2, 0, 12.6, 0.96],
+        'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], 12.2, 0, 12.6, 0.96],
+      },
+    },
+    {
+      id: LAYER_IDS.stopsRailInterchange,
+      type: 'circle',
+      source: SOURCE_IDS.stops,
+      minzoom: 10.8,
+      filter: ['any', MAJOR_HUB_EXPR, ['==', ['get', 'tier'], 'rail']],
       paint: {
         'circle-radius': [
           'interpolate',
           ['linear'],
           ['zoom'],
-          10,
-          ['case', ['==', ['get', 'isInterchange'], true], 3.8, 2.2],
-          12.5,
-          ['case', ['==', ['get', 'isInterchange'], true], 5.6, 3.6],
+          10.8,
+          ['case', MAJOR_HUB_EXPR, 3.6, 2.3],
+          12.8,
+          ['case', MAJOR_HUB_EXPR, 5.2, 3.7],
           15.5,
-          ['case', ['==', ['get', 'isInterchange'], true], 7.4, 5.2],
+          ['case', MAJOR_HUB_EXPR, 7.0, 5.3],
         ],
         'circle-color': '#FFFFFF',
-        'circle-stroke-color': [
-          'case',
-          ['==', ['get', 'isInterchange'], true],
-          '#1d2530',
-          ['get', 'color'],
-        ],
-        'circle-stroke-width': ['case', ['==', ['get', 'isInterchange'], true], 2.4, 1.7],
-        'circle-opacity': options.hasActiveRoute ? 0.24 : 0.98,
-        'circle-stroke-opacity': options.hasActiveRoute ? 0.26 : 0.98,
+        'circle-stroke-color': ['case', MAJOR_HUB_EXPR, '#1d2530', ['get', 'color']],
+        'circle-stroke-width': ['case', MAJOR_HUB_EXPR, 2.2, 1.8],
+        'circle-opacity': 0.98,
+        'circle-stroke-opacity': 0.98,
       },
     },
-    // Generous invisible hit circle so tapping stops on phones feels reliable
-    {
-      id: LAYER_IDS.stopsHit,
-      type: 'circle',
-      source: SOURCE_IDS.stops,
-      paint: {
-        'circle-radius': ['case', ['==', ['get', 'isInterchange'], true], 18, 14],
-        'circle-color': '#000000',
-        'circle-opacity': 0,
-      },
-    },
-    // Zoom-aware clean station labels — split layers so no illegal ['zoom'] in filter
+    // Zoom-tiered clean station labels (split layers so zero illegal ['zoom'] in filter)
     {
       id: LAYER_IDS.stopsLabelInterchange,
       type: 'symbol',
       source: SOURCE_IDS.stops,
       minzoom: 11.7,
-      filter: ['==', ['get', 'isInterchange'], true],
+      filter: MAJOR_HUB_EXPR,
       layout: {
         'text-field': ['get', 'name'],
         'text-font': textFont,
@@ -775,18 +994,22 @@ export function upsertTransitLayers(
       },
       paint: {
         'text-color': '#1d2530',
-        'text-opacity': options.hasActiveRoute ? 0.35 : 0.94,
+        'text-opacity': 0.94,
         'text-halo-color': 'rgba(255,255,255,0.96)',
         'text-halo-width': 1.6,
         'text-halo-blur': 0.2,
       },
     },
     {
-      id: LAYER_IDS.stopsLabelRegular,
+      id: LAYER_IDS.stopsLabelRailBrt,
       type: 'symbol',
       source: SOURCE_IDS.stops,
-      minzoom: 13.0,
-      filter: ['!=', ['get', 'isInterchange'], true],
+      minzoom: 13.1,
+      filter: [
+        'all',
+        ['!', MAJOR_HUB_EXPR],
+        ['in', ['get', 'tier'], ['literal', ['rail', 'brt']]],
+      ],
       layout: {
         'text-field': ['get', 'name'],
         'text-font': textFont,
@@ -798,9 +1021,36 @@ export function upsertTransitLayers(
       },
       paint: {
         'text-color': '#1d2530',
-        'text-opacity': options.hasActiveRoute ? 0.35 : 0.94,
+        'text-opacity': 0.92,
         'text-halo-color': 'rgba(255,255,255,0.96)',
-        'text-halo-width': 1.6,
+        'text-halo-width': 1.5,
+        'text-halo-blur': 0.2,
+      },
+    },
+    {
+      id: LAYER_IDS.stopsLabelLocal,
+      type: 'symbol',
+      source: SOURCE_IDS.stops,
+      minzoom: 14.2,
+      filter: [
+        'all',
+        ['!', MAJOR_HUB_EXPR],
+        ['in', ['get', 'tier'], ['literal', ['cross', 'feeder', 'mikrotrans']]],
+      ],
+      layout: {
+        'text-field': ['get', 'name'],
+        'text-font': textFont,
+        'text-size': 10,
+        'text-offset': [0, 0.9],
+        'text-anchor': 'top',
+        'text-max-width': 9,
+        'text-optional': true,
+      },
+      paint: {
+        'text-color': '#3f4752',
+        'text-opacity': 0.9,
+        'text-halo-color': 'rgba(255,255,255,0.96)',
+        'text-halo-width': 1.4,
         'text-halo-blur': 0.2,
       },
     },
@@ -852,7 +1102,7 @@ export function upsertTransitLayers(
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5.4, 13, 7.2, 16, 8.8],
       },
     },
-    // Active route solid Rail & BRT legs
+    // Active route solid Rail & BRT legs (always visible at any zoom)
     {
       id: LAYER_IDS.activeSolid,
       type: 'line',
@@ -864,7 +1114,7 @@ export function upsertTransitLayers(
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.6, 13, 6.4, 16, 8.0],
       },
     },
-    // Active route Mikrotrans dashed orange leg
+    // Active route Mikrotrans dashed orange leg (always boldly drawn at any zoom!)
     {
       id: LAYER_IDS.activeMikro,
       type: 'line',
@@ -972,44 +1222,179 @@ export function upsertTransitLayers(
       map.addLayer(layer);
     }
   }
+
+  applyNetworkFiltersAndOpacity(map, {
+    enabledModes: options.enabledModes,
+    hasActiveRoute: options.hasActiveRoute,
+  });
 }
 
-export function updateActiveRoutePaint(map: MapLibreMap, hasActiveRoute: boolean): void {
-  const setLineOp = (layerId: string, val: number) => {
-    if (map.getLayer(layerId)) {
-      map.setPaintProperty(layerId, 'line-opacity', val);
+/**
+ * Applies fast GPU-side mode filters, solo-mode overrides, zoom-aware fades,
+ * and active-route dimming without rebuilding GeoJSON sources.
+ */
+export function applyNetworkFiltersAndOpacity(
+  map: MapLibreMap,
+  options: {
+    enabledModes: Set<FilterableTransitMode>;
+    hasActiveRoute: boolean;
+  },
+): void {
+  const { enabledModes, hasActiveRoute } = options;
+  const lineModeFilter = buildLineModeFilter(enabledModes);
+  const stopModeFilter = buildStopModeFilter(enabledModes);
+
+  const tjSolo = enabledModes.size === 1 && enabledModes.has('tj');
+  const mikroSolo = enabledModes.size === 1 && enabledModes.has('mikrotrans');
+  const mikroEnabled = enabledModes.has('mikrotrans');
+
+  const setFilterSafe = (id: string, filter: ExpressionSpecification) => {
+    if (map.getLayer(id)) map.setFilter(id, filter);
+  };
+
+  setFilterSafe(LAYER_IDS.linesCasingRail, ['all', ['==', ['get', 'tier'], 'rail'], lineModeFilter]);
+  setFilterSafe(LAYER_IDS.linesRail, ['all', ['==', ['get', 'tier'], 'rail'], lineModeFilter]);
+  setFilterSafe(LAYER_IDS.linesCasingBrt, ['all', ['==', ['get', 'tier'], 'brt'], lineModeFilter]);
+  setFilterSafe(LAYER_IDS.linesBrt, ['all', ['==', ['get', 'tier'], 'brt'], lineModeFilter]);
+  setFilterSafe(LAYER_IDS.linesCasingCrossFeeder, [
+    'all',
+    ['in', ['get', 'tier'], ['literal', ['cross', 'feeder']]],
+    lineModeFilter,
+  ]);
+  setFilterSafe(LAYER_IDS.linesCrossFeeder, [
+    'all',
+    ['in', ['get', 'tier'], ['literal', ['cross', 'feeder']]],
+    lineModeFilter,
+  ]);
+  setFilterSafe(LAYER_IDS.linesMikro, [
+    'all',
+    ['==', ['get', 'tier'], 'mikrotrans'],
+    lineModeFilter,
+  ]);
+
+  if (map.getLayer(LAYER_IDS.mikroArrows)) {
+    map.setLayoutProperty(LAYER_IDS.mikroArrows, 'visibility', mikroEnabled ? 'visible' : 'none');
+    map.setLayerZoomRange(LAYER_IDS.mikroArrows, mikroSolo ? 11.5 : 12.6, 24);
+  }
+
+  setFilterSafe(LAYER_IDS.stopsRailInterchange, [
+    'all',
+    ['any', MAJOR_HUB_EXPR, ['==', ['get', 'tier'], 'rail']],
+    stopModeFilter,
+  ]);
+  setFilterSafe(LAYER_IDS.stopsBrt, [
+    'all',
+    ['==', ['get', 'tier'], 'brt'],
+    ['!', MAJOR_HUB_EXPR],
+    stopModeFilter,
+  ]);
+  setFilterSafe(LAYER_IDS.stopsCrossFeeder, [
+    'all',
+    ['in', ['get', 'tier'], ['literal', ['cross', 'feeder']]],
+    ['!', MAJOR_HUB_EXPR],
+    stopModeFilter,
+  ]);
+  setFilterSafe(LAYER_IDS.stopsMikro, [
+    'all',
+    ['==', ['get', 'tier'], 'mikrotrans'],
+    ['!', MAJOR_HUB_EXPR],
+    stopModeFilter,
+  ]);
+  setFilterSafe(LAYER_IDS.stopsLabelInterchange, ['all', MAJOR_HUB_EXPR, stopModeFilter]);
+  setFilterSafe(LAYER_IDS.stopsLabelRailBrt, [
+    'all',
+    ['!', MAJOR_HUB_EXPR],
+    ['in', ['get', 'tier'], ['literal', ['rail', 'brt']]],
+    stopModeFilter,
+  ]);
+  setFilterSafe(LAYER_IDS.stopsLabelLocal, [
+    'all',
+    ['!', MAJOR_HUB_EXPR],
+    ['in', ['get', 'tier'], ['literal', ['cross', 'feeder', 'mikrotrans']]],
+    stopModeFilter,
+  ]);
+
+  const setLineOp = (id: string, val: DataDrivenPropertyValueSpecification<number>) => {
+    if (map.getLayer(id)) {
+      map.setPaintProperty(id, 'line-opacity', val);
     }
   };
 
-  setLineOp(LAYER_IDS.linesCasing, hasActiveRoute ? 0.14 : 0.72);
-  setLineOp(LAYER_IDS.linesRail, hasActiveRoute ? 0.18 : 0.92);
-  setLineOp(LAYER_IDS.linesBrt, hasActiveRoute ? 0.16 : 0.84);
-  setLineOp(LAYER_IDS.linesMikro, hasActiveRoute ? 0.18 : 0.9);
+  setLineOp(LAYER_IDS.linesCasingRail, hasActiveRoute ? 0.14 : 0.84);
+  setLineOp(LAYER_IDS.linesRail, hasActiveRoute ? 0.18 : 0.94);
+  setLineOp(LAYER_IDS.linesCasingBrt, hasActiveRoute ? 0.12 : 0.78);
+  setLineOp(LAYER_IDS.linesBrt, hasActiveRoute ? 0.15 : 0.88);
+
+  setLineOp(
+    LAYER_IDS.linesCasingCrossFeeder,
+    hasActiveRoute
+      ? 0.04
+      : tjSolo
+        ? ['interpolate', ['linear'], ['zoom'], 10, 0.35, 13, 0.58]
+        : ['interpolate', ['linear'], ['zoom'], 12.2, 0, 13.0, 0.48],
+  );
+  setLineOp(
+    LAYER_IDS.linesCrossFeeder,
+    hasActiveRoute
+      ? 0.06
+      : tjSolo
+        ? ['interpolate', ['linear'], ['zoom'], 10, 0.58, 12.3, 0.74, 13.8, 0.84]
+        : ['interpolate', ['linear'], ['zoom'], 11.9, 0, 12.4, 0.42, 13.2, 0.72, 14.5, 0.82],
+  );
+  setLineOp(
+    LAYER_IDS.linesMikro,
+    hasActiveRoute
+      ? 0.05
+      : mikroSolo
+        ? ['interpolate', ['linear'], ['zoom'], 10, 0.62, 12.6, 0.82, 14, 0.92]
+        : ['interpolate', ['linear'], ['zoom'], 12.5, 0, 12.9, 0.55, 13.6, 0.86],
+  );
+
   if (map.getLayer(LAYER_IDS.mikroArrows)) {
-    map.setPaintProperty(LAYER_IDS.mikroArrows, 'icon-opacity', hasActiveRoute ? 0.16 : 0.96);
+    const iconOp: DataDrivenPropertyValueSpecification<number> = hasActiveRoute
+      ? 0.05
+      : mikroSolo
+        ? ['interpolate', ['linear'], ['zoom'], 11.5, 0.65, 13.2, 0.94]
+        : ['interpolate', ['linear'], ['zoom'], 12.6, 0, 13.1, 0.75, 13.8, 0.94];
+    map.setPaintProperty(LAYER_IDS.mikroArrows, 'icon-opacity', iconOp);
   }
-  if (map.getLayer(LAYER_IDS.stopsCircle)) {
-    map.setPaintProperty(LAYER_IDS.stopsCircle, 'circle-opacity', hasActiveRoute ? 0.24 : 0.98);
-    map.setPaintProperty(
-      LAYER_IDS.stopsCircle,
-      'circle-stroke-opacity',
-      hasActiveRoute ? 0.26 : 0.98,
-    );
-  }
-  if (map.getLayer(LAYER_IDS.stopsLabelInterchange)) {
-    map.setPaintProperty(
-      LAYER_IDS.stopsLabelInterchange,
-      'text-opacity',
-      hasActiveRoute ? 0.35 : 0.94,
-    );
-  }
-  if (map.getLayer(LAYER_IDS.stopsLabelRegular)) {
-    map.setPaintProperty(
-      LAYER_IDS.stopsLabelRegular,
-      'text-opacity',
-      hasActiveRoute ? 0.35 : 0.94,
-    );
-  }
+
+  const setCircleOp = (id: string, val: DataDrivenPropertyValueSpecification<number>) => {
+    if (map.getLayer(id)) {
+      map.setPaintProperty(id, 'circle-opacity', val);
+      map.setPaintProperty(id, 'circle-stroke-opacity', val);
+    }
+  };
+
+  setCircleOp(LAYER_IDS.stopsRailInterchange, hasActiveRoute ? 0.14 : 0.98);
+  setCircleOp(
+    LAYER_IDS.stopsBrt,
+    hasActiveRoute ? 0.08 : ['interpolate', ['linear'], ['zoom'], 12.2, 0, 12.6, 0.96],
+  );
+  setCircleOp(
+    LAYER_IDS.stopsCrossFeeder,
+    hasActiveRoute ? 0.04 : ['interpolate', ['linear'], ['zoom'], 13.0, 0, 13.4, 0.95],
+  );
+  setCircleOp(
+    LAYER_IDS.stopsMikro,
+    hasActiveRoute ? 0.03 : ['interpolate', ['linear'], ['zoom'], 13.7, 0, 14.1, 0.94],
+  );
+
+  const setTextOp = (id: string, val: number) => {
+    if (map.getLayer(id)) map.setPaintProperty(id, 'text-opacity', val);
+  };
+  setTextOp(LAYER_IDS.stopsLabelInterchange, hasActiveRoute ? 0.24 : 0.94);
+  setTextOp(LAYER_IDS.stopsLabelRailBrt, hasActiveRoute ? 0.14 : 0.92);
+  setTextOp(LAYER_IDS.stopsLabelLocal, hasActiveRoute ? 0.08 : 0.9);
+}
+
+/** Backwards-compatible wrapper */
+export function updateActiveRoutePaint(map: MapLibreMap, hasActiveRoute: boolean): void {
+  const setLineOp = (id: string, val: number) => {
+    if (map.getLayer(id)) map.setPaintProperty(id, 'line-opacity', val);
+  };
+  setLineOp(LAYER_IDS.linesRail, hasActiveRoute ? 0.18 : 0.94);
+  setLineOp(LAYER_IDS.linesBrt, hasActiveRoute ? 0.15 : 0.88);
 }
 
 /**
@@ -1027,8 +1412,8 @@ export function createJakartaSchematicProjection(
   height: number,
   insets: { left: number; right: number; top: number; bottom: number },
   bounds: [[number, number], [number, number]] = [
-    [106.752, -6.322],
-    [106.932, -6.108],
+    [106.675, -6.382],
+    [107.005, -6.082],
   ],
 ): SchematicProjection {
   const [[minLng, minLat], [maxLng, maxLat]] = bounds;
@@ -1061,9 +1446,9 @@ export function createJakartaSchematicProjection(
 
 /** Approximate Core DKI Jakarta Bay coastline polygon (north edge) for schematic context */
 export const JAKARTA_BAY_COASTLINE: Coord[] = [
-  [106.66, -6.04],
-  [107.02, -6.04],
-  [107.02, -6.105],
+  [106.64, -6.04],
+  [107.04, -6.04],
+  [107.04, -6.105],
   [106.94, -6.102],
   [106.895, -6.108],
   [106.868, -6.118],
@@ -1072,7 +1457,7 @@ export const JAKARTA_BAY_COASTLINE: Coord[] = [
   [106.798, -6.11],
   [106.768, -6.102],
   [106.725, -6.1],
-  [106.66, -6.09],
+  [106.64, -6.09],
 ];
 
 export function prefersReducedMotion(): boolean {

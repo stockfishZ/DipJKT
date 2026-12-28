@@ -240,6 +240,8 @@
     "stopGoHere": "Go here",
     "interchange": "Interchange",
     "loopDirectionNote": "Arrows mark one-way Mikrotrans travel direction.",
+    "zoomForLocalRoutes": "Zoom in for all feeders & Mikrotrans loops",
+    "networkCount": "{{lines}} routes · {{stops}} stops",
     "lineWidthRail": "Solid thick lines: MRT, LRT, KRL",
     "lineWidthBrt": "Solid blue lines: TransJakarta BRT and feeders",
     "lineWidthMikro": "Dashed amber loops: Mikrotrans (JakLingko)",

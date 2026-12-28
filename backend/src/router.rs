@@ -171,10 +171,23 @@ enum GraphEdge {
     },
 }
 
+const GRID_CELL_DEG: f64 = 0.005;
+const MAX_DIJKSTRA_POPS: usize = 25_000;
+
+fn grid_cell_of(coord: Coord) -> (i32, i32) {
+    (
+        (coord[0] / GRID_CELL_DEG).floor() as i32,
+        (coord[1] / GRID_CELL_DEG).floor() as i32,
+    )
+}
+
 /// Precomputed static stop adjacency graph (built once at startup, shared immutably via Arc).
 #[derive(Debug, Clone)]
 pub struct RoutingGraph {
     adjacency: Vec<Vec<GraphEdge>>,
+    grid: HashMap<(i32, i32), Vec<usize>>,
+    stop_line_indices: Vec<Vec<usize>>,
+    ojol_hub_indices: Vec<usize>,
 }
 
 impl RoutingGraph {
@@ -182,6 +195,37 @@ impl RoutingGraph {
         let stops = network.stops();
         let lines = network.lines();
         let mut adjacency: Vec<Vec<GraphEdge>> = vec![Vec::new(); stops.len()];
+
+        let stop_line_indices: Vec<Vec<usize>> = stops
+            .iter()
+            .map(|s| {
+                s.line_ids
+                    .iter()
+                    .filter_map(|lid| network.line_by_id.get(lid).copied())
+                    .collect()
+            })
+            .collect();
+
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (idx, stop) in stops.iter().enumerate() {
+            grid.entry(grid_cell_of(stop.coord)).or_default().push(idx);
+        }
+
+        let ojol_hub_indices: Vec<usize> = stops
+            .iter()
+            .enumerate()
+            .filter(|(i, stop)| {
+                matches!(
+                    stop.mode,
+                    TransitMode::Mrt | TransitMode::Lrt | TransitMode::Krl
+                ) || stop.is_interchange == Some(true)
+                    || (stop.mode == TransitMode::Tj
+                        && stop_line_indices[*i]
+                            .iter()
+                            .any(|&li| matches!(lines[li].tier.as_deref(), Some("brt" | "cross"))))
+            })
+            .map(|(i, _)| i)
+            .collect();
 
         // 1. Stop-to-stop transit edges along every line
         for (line_idx, line) in lines.iter().enumerate() {
@@ -224,32 +268,48 @@ impl RoutingGraph {
             }
         }
 
-        // 2. Pedestrian transfer links across nearby stops on different lines
+        // 2. Pedestrian transfer links across nearby stops on different lines via spatial grid.
+        // At Jakarta's latitude (-6.2 deg), 0.005 deg is ~553m in both axes, so checking 3x3
+        // neighboring cells is guaranteed to cover every stop within INTERCHANGE_TRANSFER_RADIUS_M (520m).
+        let mut candidates: Vec<usize> = Vec::new();
         for (i, a) in stops.iter().enumerate() {
-            let mut best_per_line: Vec<(String, usize, f64)> = Vec::new();
+            let (cx, cy) = grid_cell_of(a.coord);
+            candidates.clear();
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy)) {
+                        candidates.extend_from_slice(bucket);
+                    }
+                }
+            }
+            candidates.sort_unstable();
 
-            for (j, b) in stops.iter().enumerate() {
+            let a_lines = &stop_line_indices[i];
+            let mut best_per_line: Vec<(usize, usize, f64)> = Vec::new();
+
+            for &j in &candidates {
                 if i == j {
                     continue;
                 }
-                let shares_line = a.line_ids.iter().any(|lid| b.line_ids.contains(lid));
+                let b_lines = &stop_line_indices[j];
+                let shares_line = a_lines.iter().any(|lid| b_lines.contains(lid));
                 if shares_line {
                     continue;
                 }
 
-                let dist = haversine_meters(a.coord, b.coord);
+                let dist = haversine_meters(a.coord, stops[j].coord);
                 if dist > INTERCHANGE_TRANSFER_RADIUS_M {
                     continue;
                 }
 
-                for lid in &b.line_ids {
-                    if let Some(entry) = best_per_line.iter_mut().find(|(k, _, _)| k == lid) {
+                for &lid in b_lines {
+                    if let Some(entry) = best_per_line.iter_mut().find(|(k, _, _)| *k == lid) {
                         if dist < entry.2 {
                             entry.1 = j;
                             entry.2 = dist;
                         }
                     } else {
-                        best_per_line.push((lid.clone(), j, dist));
+                        best_per_line.push((lid, j, dist));
                     }
                 }
             }
@@ -267,7 +327,25 @@ impl RoutingGraph {
             }
         }
 
-        Self { adjacency }
+        Self {
+            adjacency,
+            grid,
+            stop_line_indices,
+            ojol_hub_indices,
+        }
+    }
+
+    fn query_grid_radius(&self, coord: Coord, radius_cells: i32) -> Vec<usize> {
+        let (cx, cy) = grid_cell_of(coord);
+        let mut out = Vec::new();
+        for dx in -radius_cells..=radius_cells {
+            for dy in -radius_cells..=radius_cells {
+                if let Some(bucket) = self.grid.get(&(cx + dx, cy + dy)) {
+                    out.extend_from_slice(bucket);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -337,8 +415,33 @@ struct AccessOption {
     fare_idr: [u64; 2],
 }
 
+fn dedupe_by_line_coverage(
+    graph: &RoutingGraph,
+    sorted: Vec<(usize, f64)>,
+    limit: usize,
+) -> Vec<(usize, f64)> {
+    let mut picked = Vec::with_capacity(limit);
+    let mut covered_lines: HashSet<usize> = HashSet::new();
+    for (stop_idx, dist) in sorted {
+        let line_idxs = &graph.stop_line_indices[stop_idx];
+        let has_new_line = line_idxs.iter().any(|li| !covered_lines.contains(li));
+        if !has_new_line {
+            continue;
+        }
+        picked.push((stop_idx, dist));
+        for &li in line_idxs {
+            covered_lines.insert(li);
+        }
+        if picked.len() >= limit {
+            break;
+        }
+    }
+    picked
+}
+
 fn build_access_options(
     network: &TransitNetwork,
+    graph: &RoutingGraph,
     coord: Coord,
     kind: AccessKind,
     conditions: &HashSet<ConditionId>,
@@ -350,21 +453,31 @@ fn build_access_options(
     let in_hurry = conditions.contains(&ConditionId::InHurry);
 
     if kind == AccessKind::Walk {
-        let mut sorted: Vec<(usize, f64)> = stops
-            .iter()
-            .enumerate()
-            .map(|(i, stop)| (i, haversine_meters(coord, stop.coord)))
-            .collect();
-        sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let local_indices = graph.query_grid_radius(coord, 4); // ~2.2km window
+        let mut sorted: Vec<(usize, f64)> = if !local_indices.is_empty() {
+            local_indices
+                .into_iter()
+                .map(|i| (i, haversine_meters(coord, stops[i].coord)))
+                .collect()
+        } else {
+            stops
+                .iter()
+                .enumerate()
+                .map(|(i, stop)| (i, haversine_meters(coord, stop.coord)))
+                .collect()
+        };
+        sorted.sort_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| stops[a.0].id.cmp(&stops[b.0].id))
+        });
 
         let in_radius: Vec<(usize, f64)> = sorted
             .iter()
             .copied()
             .filter(|&(_, dist)| dist <= MAX_WALK_ACCESS_M)
-            .take(6)
             .collect();
         let picked = if !in_radius.is_empty() {
-            in_radius
+            dedupe_by_line_coverage(graph, in_radius, 8)
         } else {
             sorted.into_iter().take(3).collect()
         };
@@ -390,30 +503,40 @@ fn build_access_options(
             .collect();
     }
 
-    let mut eligible: Vec<(usize, f64, f64)> = stops
+    let mut eligible: Vec<(usize, f64, f64)> = graph
+        .ojol_hub_indices
         .iter()
-        .enumerate()
-        .filter(|(_, stop)| {
-            stop.mode != TransitMode::Mikrotrans || stop.is_interchange == Some(true)
-        })
-        .map(|(i, stop)| {
+        .copied()
+        .filter_map(|i| {
+            let stop = &stops[i];
             let dist = haversine_meters(coord, stop.coord);
-            let bonus = if stop.is_interchange == Some(true) {
-                450.0
+            if !(OJOL_BRIDGE_THRESHOLD_M..=OJOL_HUB_RADIUS_M).contains(&dist) {
+                return None;
+            }
+            let bonus = if matches!(
+                stop.mode,
+                TransitMode::Mrt | TransitMode::Krl | TransitMode::Lrt
+            ) {
+                600.0
+            } else if stop.is_interchange == Some(true) {
+                350.0
             } else {
                 0.0
             };
-            (i, dist, dist - bonus)
+            Some((i, dist, dist - bonus))
         })
-        .filter(|&(_, dist, _)| (OJOL_BRIDGE_THRESHOLD_M..=OJOL_HUB_RADIUS_M).contains(&dist))
         .collect();
 
-    eligible.sort_by(|a, b| a.2.total_cmp(&b.2));
+    eligible.sort_by(|a, b| {
+        a.2.total_cmp(&b.2)
+            .then_with(|| stops[a.0].id.cmp(&stops[b.0].id))
+    });
 
-    eligible
+    let eligible_pairs: Vec<(usize, f64)> = eligible.into_iter().map(|(i, d, _)| (i, d)).collect();
+    let picked = dedupe_by_line_coverage(graph, eligible_pairs, 6);
+    picked
         .into_iter()
-        .take(5)
-        .map(|(stop_idx, dist, _)| {
+        .map(|(stop_idx, dist)| {
             let est = match kind {
                 AccessKind::OjolMoto => estimate_ojol_moto(
                     dist,
@@ -661,8 +784,13 @@ fn search_graph(
     }
 
     let mut best_solution: Option<(usize, usize, f64)> = None;
+    let mut pops: usize = 0;
 
     while let Some(HeapEntry { cost, node_idx }) = heap.pop() {
+        if pops >= MAX_DIJKSTRA_POPS {
+            break;
+        }
+        pops += 1;
         let cur = nodes[node_idx].clone();
         let cur_key = (cur.stop_idx, cur.slot);
         if cost > best_cost.get(&cur_key).copied().unwrap_or(f64::INFINITY) {
@@ -1741,6 +1869,7 @@ pub fn route_trip_with_graph(
     // Family C: Multimodal transit graph search across access combinations
     let walk_origin = build_access_options(
         network,
+        graph,
         request.origin.coord,
         AccessKind::Walk,
         &conditions,
@@ -1748,6 +1877,7 @@ pub fn route_trip_with_graph(
     );
     let walk_dest = build_access_options(
         network,
+        graph,
         request.destination.coord,
         AccessKind::Walk,
         &conditions,
@@ -1755,6 +1885,7 @@ pub fn route_trip_with_graph(
     );
     let moto_origin = build_access_options(
         network,
+        graph,
         request.origin.coord,
         AccessKind::OjolMoto,
         &conditions,
@@ -1762,6 +1893,7 @@ pub fn route_trip_with_graph(
     );
     let moto_dest = build_access_options(
         network,
+        graph,
         request.destination.coord,
         AccessKind::OjolMoto,
         &conditions,
@@ -1769,6 +1901,7 @@ pub fn route_trip_with_graph(
     );
     let car_origin = build_access_options(
         network,
+        graph,
         request.origin.coord,
         AccessKind::OjolCar,
         &conditions,
@@ -1776,6 +1909,7 @@ pub fn route_trip_with_graph(
     );
     let car_dest = build_access_options(
         network,
+        graph,
         request.destination.coord,
         AccessKind::OjolCar,
         &conditions,
@@ -2021,6 +2155,8 @@ mod tests {
                 ]],
                 stop_ids: vec!["mik-b".to_string(), "mik-a".to_string()],
                 direction_note: Some(LocalizedText::new("One-way clockwise.", "Satu arah.")),
+                tier: Some("mikrotrans".to_string()),
+                source: Some("osm-curated".to_string()),
             },
             TransitLine {
                 id: "tj-1".to_string(),
@@ -2041,6 +2177,8 @@ mod tests {
                 paths: vec![vec![[106.7995, -6.2435], [106.8231, -6.1916]]],
                 stop_ids: vec!["tj-blok-m".to_string(), "tj-hi".to_string()],
                 direction_note: None,
+                tier: Some("brt".to_string()),
+                source: Some("tj-gtfs".to_string()),
             },
             TransitLine {
                 id: "mrt-ns".to_string(),
@@ -2061,6 +2199,8 @@ mod tests {
                 paths: vec![vec![[106.7981, -6.2445], [106.8230, -6.1919]]],
                 stop_ids: vec!["mrt-blok-m".to_string(), "mrt-hi".to_string()],
                 direction_note: None,
+                tier: Some("rail".to_string()),
+                source: Some("osm-curated".to_string()),
             },
         ];
 
@@ -2254,19 +2394,43 @@ mod tests {
 
     #[test]
     fn canonical_json_loads_and_routes_all_quick_trips() {
+        use std::time::Instant;
+
         let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("data");
+        let load_start = Instant::now();
         let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
         let places =
             crate::data::PlacesData::load_from_dir(&data_dir).expect("load canonical places");
-        let graph = RoutingGraph::build(&net);
+        let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
 
-        assert_eq!(net.lines().len(), 16);
-        assert_eq!(net.stops().len(), 137);
-        assert_eq!(net.crowded_hub_ids.len(), 8);
+        let build_start = Instant::now();
+        let graph = RoutingGraph::build(&net);
+        let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(net.lines().len(), 202);
+        assert_eq!(net.stops().len(), 6807);
+        assert_eq!(net.crowded_hub_ids.len(), 5);
         assert_eq!(places.places().len(), 54);
         assert_eq!(places.quick_trips().len(), 4);
+
+        let count_tier = |t: &str| {
+            net.lines()
+                .iter()
+                .filter(|l| l.tier.as_deref() == Some(t))
+                .count()
+        };
+        assert_eq!(count_tier("rail"), 9);
+        assert_eq!(count_tier("brt"), 14);
+        assert_eq!(count_tier("cross"), 17);
+        assert_eq!(count_tier("feeder"), 64);
+        assert_eq!(count_tier("mikrotrans"), 98);
+
+        eprintln!(
+            "BENCH full-city: load+validate={load_ms:.1}ms, RoutingGraph::build={build_ms:.1}ms, ojol_hubs={}",
+            graph.ojol_hub_indices.len()
+        );
 
         for qt in places.quick_trips() {
             let req = RouteRequest {
@@ -2276,7 +2440,15 @@ mod tests {
                 conditions: vec![],
                 departure_hour: Some(10.0),
             };
+            let t0 = Instant::now();
             let resp = route_trip_with_graph(&net, &graph, &req).expect("quick trip route ok");
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "BENCH quick_trip {}: {:.1}ms ({} routes)",
+                qt.id,
+                ms,
+                resp.routes.len()
+            );
             assert!(!resp.routes.is_empty(), "empty routes for {}", qt.id);
             assert_eq!(resp.engine, "rust-axum-v1");
             let mut ids = HashSet::new();
@@ -2288,6 +2460,41 @@ mod tests {
                     qt.id
                 );
             }
+        }
+
+        // Route newly imported KRL/LRT corridors
+        for (name, origin, dest) in [
+            ("priok-blokm", [106.8810, -6.1110], [106.7985, -6.2442]),
+            ("kalideres-hi", [106.7043, -6.1656], [106.8230, -6.1919]),
+            ("cakung-scbd", [106.9522, -6.2194], [106.8098, -6.2248]),
+            ("harjamukti-dukuh", [106.8973, -6.3733], [106.8230, -6.2016]),
+        ] {
+            let req = RouteRequest {
+                origin: RouteEndpoint {
+                    label: name.to_string(),
+                    coord: origin,
+                    place_id: None,
+                    is_pin_drop: Some(true),
+                },
+                destination: RouteEndpoint {
+                    label: "dest".to_string(),
+                    coord: dest,
+                    place_id: None,
+                    is_pin_drop: Some(true),
+                },
+                preferences: DEFAULT_PREFERENCES,
+                conditions: vec![],
+                departure_hour: Some(10.0),
+            };
+            let t0 = Instant::now();
+            let resp = route_trip_with_graph(&net, &graph, &req).expect("new corridor route ok");
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "BENCH corridor {name}: {:.1}ms ({} routes)",
+                ms,
+                resp.routes.len()
+            );
+            assert!(!resp.routes.is_empty(), "empty routes for {name}");
         }
 
         // Verify fractional operating hour parity (lrt-jkt opens 5.5)

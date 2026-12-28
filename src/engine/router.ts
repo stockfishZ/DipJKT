@@ -80,7 +80,54 @@ function pushEdge(fromId: string, edge: GraphEdge): void {
   else ADJACENCY.set(fromId, [edge]);
 }
 
+const GRID_CELL_DEG = 0.005; // ~555m at Jakarta latitude (-6.2), covers 520m radius in 3x3 cells
+const STOP_GRID = new Map<string, Stop[]>();
+const OJOL_HUB_STOPS: Stop[] = STOPS.filter(
+  (stop) =>
+    stop.mode === 'mrt' ||
+    stop.mode === 'lrt' ||
+    stop.mode === 'krl' ||
+    stop.isInterchange ||
+    (stop.mode === 'tj' &&
+      stop.lineIds.some((lid) => {
+        const tier = LINE_BY_ID.get(lid)?.tier;
+        return tier === 'brt' || tier === 'cross';
+      })),
+);
+
+function gridKey(cx: number, cy: number): string {
+  return `${cx}|${cy}`;
+}
+
+function populateStopGrid(): void {
+  for (const stop of STOPS) {
+    const cx = Math.floor(stop.coord[0] / GRID_CELL_DEG);
+    const cy = Math.floor(stop.coord[1] / GRID_CELL_DEG);
+    const k = gridKey(cx, cy);
+    const bucket = STOP_GRID.get(k);
+    if (bucket) bucket.push(stop);
+    else STOP_GRID.set(k, [stop]);
+  }
+}
+
+function queryGridRadius(coord: Coord, radiusCells: number): Stop[] {
+  const cx = Math.floor(coord[0] / GRID_CELL_DEG);
+  const cy = Math.floor(coord[1] / GRID_CELL_DEG);
+  const out: Stop[] = [];
+  for (let dx = -radiusCells; dx <= radiusCells; dx++) {
+    for (let dy = -radiusCells; dy <= radiusCells; dy++) {
+      const bucket = STOP_GRID.get(gridKey(cx + dx, cy + dy));
+      if (bucket) {
+        for (const s of bucket) out.push(s);
+      }
+    }
+  }
+  return out;
+}
+
 function buildStaticGraph(): void {
+  populateStopGrid();
+
   // 1. Stop-to-stop transit edges along every line
   for (const line of TRANSIT_LINES) {
     const ids = line.stopIds;
@@ -110,14 +157,15 @@ function buildStaticGraph(): void {
     }
   }
 
-  // 2. Pedestrian transfer links across nearby stops on different lines
+  // 2. Pedestrian transfer links across nearby stops on different lines via spatial grid
   for (let i = 0; i < STOPS.length; i++) {
     const a = STOPS[i];
+    const neighbors = queryGridRadius(a.coord, 1);
     const bestPerLine = new Map<string, { stop: Stop; dist: number }>();
 
-    for (let j = 0; j < STOPS.length; j++) {
-      if (i === j) continue;
-      const b = STOPS[j];
+    for (let j = 0; j < neighbors.length; j++) {
+      const b = neighbors[j];
+      if (b.id === a.id) continue;
       const sharesLine = a.lineIds.some((lid) => b.lineIds.includes(lid));
       if (sharesLine) continue;
 
@@ -226,6 +274,22 @@ interface AccessOption {
   fareIdr: [number, number];
 }
 
+function dedupeByLineCoverage<T extends { stop: Stop; dist: number }>(
+  sorted: T[],
+  limit: number,
+): T[] {
+  const picked: T[] = [];
+  const coveredLines = new Set<string>();
+  for (const entry of sorted) {
+    const hasNewLine = entry.stop.lineIds.some((lid) => !coveredLines.has(lid));
+    if (!hasNewLine) continue;
+    picked.push(entry);
+    for (const lid of entry.stop.lineIds) coveredLines.add(lid);
+    if (picked.length >= limit) break;
+  }
+  return picked;
+}
+
 function buildAccessOptions(
   coord: Coord,
   kind: AccessKind,
@@ -238,11 +302,16 @@ function buildAccessOptions(
   const inHurry = conditions.has('inHurry');
 
   if (kind === 'walk') {
-    const sorted = STOPS.map((stop) => ({ stop, dist: haversineMeters(coord, stop.coord) })).sort(
-      (a, b) => a.dist - b.dist,
-    );
-    const inRadius = sorted.filter((s) => s.dist <= MAX_WALK_ACCESS_M).slice(0, 6);
-    const picked = inRadius.length > 0 ? inRadius : sorted.slice(0, 3);
+    const localStops = queryGridRadius(coord, 4); // ~2.2km window
+    const source = localStops.length > 0 ? localStops : STOPS;
+    const sorted = source
+      .map((stop) => ({ stop, dist: haversineMeters(coord, stop.coord) }))
+      .sort((a, b) => a.dist - b.dist || a.stop.id.localeCompare(b.stop.id));
+    const inRadius = sorted.filter((s) => s.dist <= MAX_WALK_ACCESS_M);
+    const picked =
+      inRadius.length > 0
+        ? dedupeByLineCoverage(inRadius, 8)
+        : sorted.slice(0, 3);
     return picked.map(({ stop, dist }) => {
       const dm = Math.round(dist);
       return {
@@ -255,21 +324,17 @@ function buildAccessOptions(
     });
   }
 
-  // Ojol bridge prefers major rail/BRT hubs (MRT, KRL, LRT, TJ) when distance > 260m
-  const eligible = STOPS.filter(
-    (stop) => stop.mode !== 'mikrotrans' || stop.isInterchange,
-  )
+  // Ojol bridge prefers major rail/BRT/interchange hubs when distance >= 260m
+  const eligible = OJOL_HUB_STOPS
     .map((stop) => ({ stop, dist: haversineMeters(coord, stop.coord) }))
     .filter(({ dist }) => dist >= OJOL_BRIDGE_THRESHOLD_M && dist <= OJOL_HUB_RADIUS_M)
     .sort((a, b) => {
-      // Slightly prefer MRT/KRL/interchange hubs for ojol bridges
-      const bonusA = a.stop.isInterchange ? 450 : 0;
-      const bonusB = b.stop.isInterchange ? 450 : 0;
-      return a.dist - bonusA - (b.dist - bonusB);
+      const bonusA = a.stop.mode === 'mrt' || a.stop.mode === 'krl' || a.stop.mode === 'lrt' ? 600 : a.stop.isInterchange ? 350 : 0;
+      const bonusB = b.stop.mode === 'mrt' || b.stop.mode === 'krl' || b.stop.mode === 'lrt' ? 600 : b.stop.isInterchange ? 350 : 0;
+      return a.dist - bonusA - (b.dist - bonusB) || a.stop.id.localeCompare(b.stop.id);
     });
 
-  // Fallback if remote point has no stop >= 260m (unlikely) or > 6.8km
-  const picked = eligible.slice(0, 5);
+  const picked = dedupeByLineCoverage(eligible, 6);
   return picked.map(({ stop, dist }) => {
     const est =
       kind === 'ojol_moto'
@@ -414,7 +479,40 @@ function searchGraph(
   }
 
   const bestCost = new Map<string, number>();
-  const open: SearchState[] = [];
+  const heap: SearchState[] = [];
+  const pushHeap = (node: SearchState) => {
+    heap.push(node);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heap[p].cost <= heap[i].cost) break;
+      const tmp = heap[p];
+      heap[p] = heap[i];
+      heap[i] = tmp;
+      i = p;
+    }
+  };
+  const popHeap = (): SearchState => {
+    const top = heap[0];
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let i = 0;
+      while (true) {
+        const l = (i << 1) + 1;
+        const r = l + 1;
+        let smallest = i;
+        if (l < heap.length && heap[l].cost < heap[smallest].cost) smallest = l;
+        if (r < heap.length && heap[r].cost < heap[smallest].cost) smallest = r;
+        if (smallest === i) break;
+        const tmp = heap[i];
+        heap[i] = heap[smallest];
+        heap[smallest] = tmp;
+        i = smallest;
+      }
+    }
+    return top;
+  };
 
   for (const acc of origins) {
     const avgDur = (acc.durationMin[0] + acc.durationMin[1]) / 2;
@@ -427,7 +525,7 @@ function searchGraph(
     const key = `${acc.stop.id}|START`;
     if ((bestCost.get(key) ?? Infinity) <= initCost) continue;
     bestCost.set(key, initCost);
-    open.push({
+    pushHeap({
       key,
       stopId: acc.stop.id,
       lineId: null,
@@ -440,14 +538,11 @@ function searchGraph(
   }
 
   let bestSolution: { state: SearchState; egress: AccessOption; totalCost: number } | null = null;
+  let pops = 0;
+  const MAX_POPS = 25000;
 
-  while (open.length > 0) {
-    // Simple min extraction — graph has ~150 states so linear scan is <0.3ms
-    let minIdx = 0;
-    for (let i = 1; i < open.length; i++) {
-      if (open[i].cost < open[minIdx].cost) minIdx = i;
-    }
-    const cur = open.splice(minIdx, 1)[0];
+  while (heap.length > 0 && pops++ < MAX_POPS) {
+    const cur = popHeap();
 
     if (cur.cost > (bestCost.get(cur.key) ?? Infinity)) continue;
     if (bestSolution && cur.cost >= bestSolution.totalCost) break;
@@ -483,7 +578,7 @@ function searchGraph(
         const nextKey = `${edge.toId}|XFER`;
         if (nextCost < (bestCost.get(nextKey) ?? Infinity)) {
           bestCost.set(nextKey, nextCost);
-          open.push({
+          pushHeap({
             key: nextKey,
             stopId: edge.toId,
             lineId: null,
@@ -530,7 +625,7 @@ function searchGraph(
       const nextKey = `${edge.toId}|${edge.lineId}`;
       if (nextCost < (bestCost.get(nextKey) ?? Infinity)) {
         bestCost.set(nextKey, nextCost);
-        open.push({
+        pushHeap({
           key: nextKey,
           stopId: edge.toId,
           lineId: edge.lineId,

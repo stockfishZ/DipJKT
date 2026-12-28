@@ -71,6 +71,9 @@ export default defineConfig({
           if (/[\\/]node_modules[\\/](?:i18next|react-i18next)[\\/]/.test(id)) {
             return 'i18n';
           }
+          if (/(?:^|[\\/])data[\\/]transit_network\.json(?:\?.*)?$/.test(id)) {
+            return 'transit-data';
+          }
           return undefined;
         },
       },

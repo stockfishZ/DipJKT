@@ -30,6 +30,8 @@ export interface MapControlsProps {
   bottomInsetPx?: number;
   isSchematicMode?: boolean;
   onRetryTiles?: () => void;
+  lineCount?: number;
+  stopCount?: number;
 }
 
 export function MapControls({
@@ -44,8 +46,11 @@ export function MapControls({
   bottomInsetPx = 0,
   isSchematicMode = false,
   onRetryTiles,
+  lineCount,
+  stopCount,
 }: MapControlsProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const localeTag = i18n.language === 'id' ? 'id-ID' : 'en-US';
   const [legendOpen, setLegendOpen] = useState(false);
   const legendRef = useRef<HTMLDivElement | null>(null);
   const legendButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -150,207 +155,222 @@ export function MapControls({
         </div>
       </div>
 
+      {/* Legend popover — bounded & scrollable between header and controls on mobile, side-anchored on desktop */}
+      {legendOpen && (
+        <div
+          ref={legendRef}
+          role="dialog"
+          aria-label={t('map.legendTitle')}
+          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] backdrop-blur-sm max-lg:inset-x-3 max-lg:top-[128px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-196px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-10 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto"
+        >
+          <div className="mb-2.5 flex items-center justify-between border-b border-[#1d2530]/10 pb-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#3F4752]">
+              {t('map.legendTitle')}
+            </h3>
+            <button
+              type="button"
+              aria-label={t('map.legendClose')}
+              onClick={() => setLegendOpen(false)}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-[#5a6270] transition hover:bg-[#e6e2d9]/60 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-[#2c5877] lg:h-8 lg:w-8"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <ul className="flex flex-col gap-2 text-xs text-[#2B3139]">
+            <li className="flex items-center gap-2.5">
+              <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                <line
+                  x1="1"
+                  y1="5"
+                  x2="27"
+                  y2="5"
+                  stroke={MODE_COLORS.mrt}
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>{t('modes.mrt')}</span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                <line
+                  x1="1"
+                  y1="5"
+                  x2="27"
+                  y2="5"
+                  stroke={MODE_COLORS.lrt}
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>{t('modes.lrt')}</span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                <line
+                  x1="1"
+                  y1="5"
+                  x2="27"
+                  y2="5"
+                  stroke={MODE_COLORS.krl}
+                  strokeWidth="3.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>{t('modes.krl')}</span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                <line
+                  x1="1"
+                  y1="5"
+                  x2="27"
+                  y2="5"
+                  stroke={MODE_COLORS.tj}
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>{t('modes.tj')}</span>
+            </li>
+            <li className="flex items-start gap-2.5">
+              <svg width="28" height="12" aria-hidden="true" className="mt-0.5 shrink-0">
+                <line
+                  x1="1"
+                  y1="6"
+                  x2="20"
+                  y2="6"
+                  stroke={MODE_COLORS.mikrotrans}
+                  strokeWidth="2.8"
+                  strokeDasharray="4 3"
+                />
+                <path
+                  d="M17 2.5 L23 6 L17 9.5"
+                  fill="none"
+                  stroke="#9A4D00"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <div>
+                <div>{t('modes.mikrotrans')}</div>
+                <div className="text-[11px] leading-snug text-[#64707D]">
+                  {t('map.loopDirectionNote')}
+                </div>
+              </div>
+            </li>
+
+            <li className="my-0.5 flex items-center gap-2.5 border-t border-[#1d2530]/10 pt-2">
+              <svg width="28" height="12" aria-hidden="true" className="shrink-0">
+                <line
+                  x1="1"
+                  y1="6"
+                  x2="27"
+                  y2="6"
+                  stroke={MODE_COLORS.ojol_moto}
+                  strokeWidth="4.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M12.5 3.6 L16 6 L12.5 8.4"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>{t('modes.ojol_moto')}</span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <svg width="28" height="12" aria-hidden="true" className="shrink-0">
+                <line
+                  x1="1"
+                  y1="6"
+                  x2="27"
+                  y2="6"
+                  stroke={MODE_COLORS.ojol_car}
+                  strokeWidth="4.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M12.5 3.6 L16 6 L12.5 8.4"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>{t('modes.ojol_car')}</span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                <line
+                  x1="2"
+                  y1="5"
+                  x2="26"
+                  y2="5"
+                  stroke={MODE_COLORS.walk}
+                  strokeWidth="2.8"
+                  strokeDasharray="0.5 5"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>{t('modes.walk')}</span>
+            </li>
+
+            <li className="my-0.5 flex items-center gap-2.5 border-t border-[#1d2530]/10 pt-2">
+              <span className="inline-flex w-[28px] justify-center">
+                <span className="h-3.5 w-3.5 rounded-full border-[2.5px] border-[#1d2530] bg-[#fcfbf9]" />
+              </span>
+              <span>{t('map.interchange')}</span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="inline-flex w-[28px] justify-center gap-1">
+                <span
+                  className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9px] font-bold text-white"
+                  style={{ backgroundColor: PIN_COLORS.origin }}
+                >
+                  {t('map.startPinLabel')}
+                </span>
+                <span
+                  className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9px] font-bold text-white"
+                  style={{ backgroundColor: PIN_COLORS.destination }}
+                >
+                  {t('map.endPinLabel')}
+                </span>
+              </span>
+              <span>
+                {t('common.from')} / {t('common.to')}
+              </span>
+            </li>
+          </ul>
+
+          <div className="mt-2.5 flex flex-col gap-1 border-t border-[#1d2530]/10 pt-2">
+            <p className="text-[11px] leading-snug text-[#5a6270]">
+              {t('map.zoomForLocalRoutes')}
+            </p>
+            {typeof lineCount === 'number' && typeof stopCount === 'number' && (
+              <p className="font-mono text-[10px] font-medium tabular-nums text-[#5a6270]">
+                {t('map.networkCount', {
+                  lines: lineCount.toLocaleString(localeTag),
+                  stops: stopCount.toLocaleString(localeTag),
+                })}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Right-side compact map action buttons (Legend, GPS, Reset Jakarta, Zoom +/-) */}
       <div
         className={`pointer-events-auto absolute right-3 flex flex-col items-end gap-2 transition-opacity duration-200 max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:right-3.5 lg:bottom-10 ${
           isSheetCoveringScreen ? 'max-lg:pointer-events-none max-lg:opacity-0' : 'opacity-100'
         }`}
       >
-        {/* Legend popover anchored to right button stack */}
-        {legendOpen && (
-          <div
-            ref={legendRef}
-            role="dialog"
-            aria-label={t('map.legendTitle')}
-            className="w-[264px] rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.12)] backdrop-blur-sm"
-          >
-            <div className="mb-2.5 flex items-center justify-between border-b border-[#1d2530]/10 pb-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#3F4752]">
-                {t('map.legendTitle')}
-              </h3>
-              <button
-                type="button"
-                aria-label={t('map.legendClose')}
-                onClick={() => setLegendOpen(false)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#5a6270] transition hover:bg-[#e6e2d9]/60 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-[#2c5877]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <ul className="space-y-2 text-xs text-[#2B3139]">
-              <li className="flex items-center gap-2.5">
-                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
-                  <line
-                    x1="1"
-                    y1="5"
-                    x2="27"
-                    y2="5"
-                    stroke={MODE_COLORS.mrt}
-                    strokeWidth="4"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <span>{t('modes.mrt')}</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
-                  <line
-                    x1="1"
-                    y1="5"
-                    x2="27"
-                    y2="5"
-                    stroke={MODE_COLORS.lrt}
-                    strokeWidth="3.5"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <span>{t('modes.lrt')}</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
-                  <line
-                    x1="1"
-                    y1="5"
-                    x2="27"
-                    y2="5"
-                    stroke={MODE_COLORS.krl}
-                    strokeWidth="3.5"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <span>{t('modes.krl')}</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
-                  <line
-                    x1="1"
-                    y1="5"
-                    x2="27"
-                    y2="5"
-                    stroke={MODE_COLORS.tj}
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <span>{t('modes.tj')}</span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <svg width="28" height="12" aria-hidden="true" className="mt-0.5 shrink-0">
-                  <line
-                    x1="1"
-                    y1="6"
-                    x2="20"
-                    y2="6"
-                    stroke={MODE_COLORS.mikrotrans}
-                    strokeWidth="2.8"
-                    strokeDasharray="4 3"
-                  />
-                  <path
-                    d="M17 2.5 L23 6 L17 9.5"
-                    fill="none"
-                    stroke="#9A4D00"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                <div>
-                  <div>{t('modes.mikrotrans')}</div>
-                  <div className="text-[11px] leading-snug text-[#64707D]">
-                    {t('map.loopDirectionNote')}
-                  </div>
-                </div>
-              </li>
-
-              <li className="my-1.5 flex items-center gap-2.5 border-t border-[#1d2530]/10 pt-2">
-                <svg width="28" height="12" aria-hidden="true" className="shrink-0">
-                  <line
-                    x1="1"
-                    y1="6"
-                    x2="27"
-                    y2="6"
-                    stroke={MODE_COLORS.ojol_moto}
-                    strokeWidth="4.2"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M12.5 3.6 L16 6 L12.5 8.4"
-                    fill="none"
-                    stroke="#FFFFFF"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                <span>{t('modes.ojol_moto')}</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <svg width="28" height="12" aria-hidden="true" className="shrink-0">
-                  <line
-                    x1="1"
-                    y1="6"
-                    x2="27"
-                    y2="6"
-                    stroke={MODE_COLORS.ojol_car}
-                    strokeWidth="4.2"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M12.5 3.6 L16 6 L12.5 8.4"
-                    fill="none"
-                    stroke="#FFFFFF"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                <span>{t('modes.ojol_car')}</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
-                  <line
-                    x1="2"
-                    y1="5"
-                    x2="26"
-                    y2="5"
-                    stroke={MODE_COLORS.walk}
-                    strokeWidth="2.8"
-                    strokeDasharray="0.5 5"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                <span>{t('modes.walk')}</span>
-              </li>
-
-              <li className="my-1.5 flex items-center gap-2.5 border-t border-[#1d2530]/10 pt-2">
-                <span className="inline-flex w-[28px] justify-center">
-                  <span className="h-3.5 w-3.5 rounded-full border-[2.5px] border-[#1d2530] bg-[#fcfbf9]" />
-                </span>
-                <span>{t('map.interchange')}</span>
-              </li>
-              <li className="flex items-center gap-2.5">
-                <span className="inline-flex w-[28px] justify-center gap-1">
-                  <span
-                    className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                    style={{ backgroundColor: PIN_COLORS.origin }}
-                  >
-                    {t('map.startPinLabel')}
-                  </span>
-                  <span
-                    className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                    style={{ backgroundColor: PIN_COLORS.destination }}
-                  >
-                    {t('map.endPinLabel')}
-                  </span>
-                </span>
-                <span>
-                  {t('common.from')} / {t('common.to')}
-                </span>
-              </li>
-            </ul>
-          </div>
-        )}
 
         {/* Legend toggle */}
         <button

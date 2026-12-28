@@ -31,11 +31,12 @@ import {
   JAKARTA_MAX_BOUNDS,
   JAKARTA_MAX_ZOOM,
   JAKARTA_MIN_ZOOM,
-  LAYER_IDS,
   MAP_STYLE_URLS,
   MODE_COLORS,
   MODE_SHORT_LABELS,
   PIN_COLORS,
+  VISIBLE_STOP_LAYER_IDS,
+  applyNetworkFiltersAndOpacity,
   buildActiveRouteGeoJson,
   buildLinesGeoJson,
   buildMikrotransLoopsGeoJson,
@@ -43,11 +44,13 @@ import {
   computeBounds,
   createJakartaSchematicProjection,
   ensureArrowImages,
+  ensureTransitLayers,
   isFilterableMode,
   isValidCoord,
   prefersReducedMotion,
-  updateActiveRoutePaint,
-  upsertTransitLayers,
+  resolveLineTier,
+  syncActiveRouteSources,
+  syncNetworkSources,
   type FilterableTransitMode,
 } from './mapStyles';
 
@@ -230,19 +233,10 @@ export function TransitMap({
     };
   }, [selectedRoute]);
 
-  // Derived GeoJSON payloads
-  const linesGeoJson = useMemo(
-    () => buildLinesGeoJson(lines, enabledModes),
-    [lines, enabledModes],
-  );
-  const mikroLoopsGeoJson = useMemo(
-    () => buildMikrotransLoopsGeoJson(lines, enabledModes),
-    [lines, enabledModes],
-  );
-  const stopsGeoJson = useMemo(
-    () => buildStopsGeoJson(stops, lines, enabledModes),
-    [stops, lines, enabledModes],
-  );
+  // Full network GeoJSON memoized strictly on [lines, stops] — zero re-serialization on toggles!
+  const linesGeoJson = useMemo(() => buildLinesGeoJson(lines), [lines]);
+  const mikroLoopsGeoJson = useMemo(() => buildMikrotransLoopsGeoJson(lines), [lines]);
+  const stopsGeoJson = useMemo(() => buildStopsGeoJson(stops, lines), [stops, lines]);
   const activeRouteGeo = useMemo(
     () => buildActiveRouteGeoJson(selectedRoute, activeSnappedLegs),
     [selectedRoute, activeSnappedLegs],
@@ -253,6 +247,7 @@ export function TransitMap({
     mikroLoopsGeoJson,
     stopsGeoJson,
     activeRouteGeo,
+    enabledModes,
     hasActiveRoute: Boolean(selectedRoute),
   });
   latestDataRef.current = {
@@ -260,6 +255,7 @@ export function TransitMap({
     mikroLoopsGeoJson,
     stopsGeoJson,
     activeRouteGeo,
+    enabledModes,
     hasActiveRoute: Boolean(selectedRoute),
   };
 
@@ -325,12 +321,12 @@ export function TransitMap({
     }
   }, [useSchematic]);
 
-  // Apply transit layers cleanly to whichever style just finished loading
-  const syncLayersNow = useCallback((map: MapLibreMap) => {
+  // Apply all transit layers once per style load
+  const initLayersNow = useCallback((map: MapLibreMap) => {
     if (!styleReadyRef.current) return;
     const d = latestDataRef.current;
     try {
-      upsertTransitLayers(map, {
+      ensureTransitLayers(map, {
         linesData: d.linesGeoJson,
         mikroLoopsData: d.mikroLoopsGeoJson,
         stopsData: d.stopsGeoJson,
@@ -339,9 +335,9 @@ export function TransitMap({
         activeOjolData: d.activeRouteGeo.ojolLegs,
         activeConnectorsData: d.activeRouteGeo.connectors,
         activeTransfersData: d.activeRouteGeo.transfers,
+        enabledModes: d.enabledModes,
         hasActiveRoute: d.hasActiveRoute,
       });
-      updateActiveRoutePaint(map, d.hasActiveRoute);
     } catch (err) {
       if (import.meta.env.DEV) {
         console.warn('[DipJKT map] Failed to upsert transit layers', err);
@@ -439,7 +435,7 @@ export function TransitMap({
       if (cancelled) return;
       clearLoadTimer();
       styleReadyRef.current = true;
-      syncLayersNow(map);
+      initLayersNow(map);
     };
 
     const handleImageMissing = (e: { id: string }) => {
@@ -490,11 +486,14 @@ export function TransitMap({
         return;
       }
 
-      const layersToQuery = [LAYER_IDS.stopsHit, LAYER_IDS.stopsCircle].filter((id) =>
-        Boolean(map.getLayer(id)),
-      );
+      const layersToQuery = VISIBLE_STOP_LAYER_IDS.filter((id) => Boolean(map.getLayer(id)));
       if (layersToQuery.length > 0) {
-        const hits = map.queryRenderedFeatures(e.point, { layers: layersToQuery });
+        const hitPad = 12;
+        const bbox: [[number, number], [number, number]] = [
+          [e.point.x - hitPad, e.point.y - hitPad],
+          [e.point.x + hitPad, e.point.y + hitPad],
+        ];
+        const hits = map.queryRenderedFeatures(bbox, { layers: layersToQuery });
         const hitId = hits[0]?.properties?.id;
         if (typeof hitId === 'string') {
           const stop = stopsByIdRef.current.get(hitId);
@@ -516,11 +515,14 @@ export function TransitMap({
         map.getCanvas().style.cursor = 'crosshair';
         return;
       }
-      const layersToQuery = [LAYER_IDS.stopsHit, LAYER_IDS.stopsCircle].filter((id) =>
-        Boolean(map.getLayer(id)),
-      );
+      const layersToQuery = VISIBLE_STOP_LAYER_IDS.filter((id) => Boolean(map.getLayer(id)));
       if (layersToQuery.length === 0) return;
-      const hits = map.queryRenderedFeatures(e.point, { layers: layersToQuery });
+      const hitPad = 8;
+      const bbox: [[number, number], [number, number]] = [
+        [e.point.x - hitPad, e.point.y - hitPad],
+        [e.point.x + hitPad, e.point.y + hitPad],
+      ];
+      const hits = map.queryRenderedFeatures(bbox, { layers: layersToQuery });
       map.getCanvas().style.cursor = hits.length > 0 ? 'pointer' : '';
     };
 
@@ -573,7 +575,7 @@ export function TransitMap({
       mapRef.current = null;
       styleReadyRef.current = false;
     };
-  }, [useSchematic, mapRetryCount, syncLayersNow]);
+  }, [useSchematic, mapRetryCount, initLayersNow]);
 
   // Sync cursor state immediately when pin-drop toggles
   useEffect(() => {
@@ -582,12 +584,45 @@ export function TransitMap({
     map.getCanvas().style.cursor = pinDropTarget !== null ? 'crosshair' : '';
   }, [pinDropTarget, useSchematic]);
 
-  // Push GeoJSON updates whenever lines, stops, enabledModes, or selectedRoute change
+  // Update heavy network sources strictly when `lines`/`stops` dataset changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || useSchematic || !styleReadyRef.current) return;
-    syncLayersNow(map);
-  }, [linesGeoJson, mikroLoopsGeoJson, stopsGeoJson, activeRouteGeo, selectedRoute, useSchematic, syncLayersNow]);
+    try {
+      syncNetworkSources(map, {
+        linesData: linesGeoJson,
+        mikroLoopsData: mikroLoopsGeoJson,
+        stopsData: stopsGeoJson,
+      });
+    } catch (err) {
+      console.warn('[DipJKT map] Network source sync error:', err instanceof Error ? err.message : err);
+    }
+  }, [linesGeoJson, mikroLoopsGeoJson, stopsGeoJson, useSchematic]);
+
+  // Update lightweight active route sources on route / road-snap change
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || useSchematic || !styleReadyRef.current) return;
+    try {
+      syncActiveRouteSources(map, activeRouteGeo);
+    } catch (err) {
+      console.warn('[DipJKT map] Active route sync error:', err instanceof Error ? err.message : err);
+    }
+  }, [activeRouteGeo, useSchematic]);
+
+  // Update GPU-side filters, solo-mode overrides, & opacity on mode toggle / route selection
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || useSchematic || !styleReadyRef.current) return;
+    try {
+      applyNetworkFiltersAndOpacity(map, {
+        enabledModes,
+        hasActiveRoute: Boolean(selectedRoute),
+      });
+    } catch (err) {
+      console.warn('[DipJKT map] Filter/opacity update error:', err instanceof Error ? err.message : err);
+    }
+  }, [enabledModes, selectedRoute, useSchematic]);
 
   // Sync custom HTML/DOM A & B markers on MapLibre
   useEffect(() => {
@@ -962,15 +997,20 @@ export function TransitMap({
             })}
           </g>
 
-          {/* Background transit lines */}
+          {/* Background transit lines (schematic prioritizes rail + BRT to prevent spaghetti) */}
           <g opacity={hasActiveRoute ? 0.2 : 1}>
             {lines.map((line) => {
               if (isFilterableMode(line.mode) && !enabledModes.has(line.mode)) return null;
-              const isRail =
-                line.mode === 'mrt' || line.mode === 'lrt' || line.mode === 'krl';
-              const isMikro = line.mode === 'mikrotrans';
+              const tier = resolveLineTier(line);
+              const mikroSolo = enabledModes.size === 1 && enabledModes.has('mikrotrans');
+              const tjSolo = enabledModes.size === 1 && enabledModes.has('tj');
+              if (tier === 'mikrotrans' && !mikroSolo) return null;
+              if ((tier === 'cross' || tier === 'feeder') && !tjSolo) return null;
+
+              const isRail = tier === 'rail';
+              const isMikro = tier === 'mikrotrans';
               const color = line.color || MODE_COLORS[line.mode];
-              const strokeWidth = isRail ? 3.8 : line.mode === 'tj' ? 2.8 : 2.5;
+              const strokeWidth = isRail ? 3.8 : tier === 'brt' ? 2.8 : 2.0;
 
               return line.paths.map((path, idx) => {
                 const pts = path
@@ -980,12 +1020,12 @@ export function TransitMap({
                 if (!pts) return null;
 
                 return (
-                  <g key={`${line.id}-${idx}`}>
+                  <g key={`${line.id}-${idx}`} opacity={isMikro || tier === 'feeder' ? 0.6 : 1}>
                     <polyline
                       points={pts}
                       fill="none"
                       stroke="#FFFFFF"
-                      strokeWidth={strokeWidth + 2.4}
+                      strokeWidth={strokeWidth + 2.2}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
@@ -1009,10 +1049,13 @@ export function TransitMap({
             })}
           </g>
 
-          {/* Background stops */}
+          {/* Background stops (schematic prioritizes rail + interchange nodes) */}
           <g opacity={hasActiveRoute ? 0.28 : 1}>
             {stops.map((stop) => {
               if (!isValidCoord(stop.coord)) return null;
+              const stopTier = resolveLineTier({ mode: stop.mode, code: '' });
+              if (!stop.isInterchange && stopTier !== 'rail') return null;
+
               const primaryEnabled = isFilterableMode(stop.mode)
                 ? enabledModes.has(stop.mode)
                 : true;
@@ -1350,6 +1393,8 @@ export function TransitMap({
         bottomInsetPx={bottomInsetPx}
         isSchematicMode={useSchematic}
         onRetryTiles={handleRetryTiles}
+        lineCount={lines.length}
+        stopCount={stops.length}
       />
     </div>
   );
