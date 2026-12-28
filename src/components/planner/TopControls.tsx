@@ -1,0 +1,135 @@
+import { useTranslation } from 'react-i18next';
+import { BookOpen, SlidersHorizontal } from 'lucide-react';
+import type { Lang } from '../../types';
+
+export interface TopControlsProps {
+  lang: Lang;
+  onChangeLang: (lang: Lang) => void;
+  onOpenPreferences: () => void;
+  onOpenTutorial: () => void;
+  hasCustomPreferences?: boolean;
+  variant?: 'desktop' | 'mobile';
+}
+
+export function TopControls({
+  lang,
+  onChangeLang,
+  onOpenPreferences,
+  onOpenTutorial,
+  hasCustomPreferences = false,
+  variant = 'desktop',
+}: TopControlsProps) {
+  const { t } = useTranslation();
+  const nextLang: Lang = lang === 'en' ? 'id' : 'en';
+
+  if (variant === 'mobile') {
+    return (
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onChangeLang(nextLang)}
+          aria-label={lang === 'en' ? t('nav.switchToId') : t('nav.switchToEn')}
+          className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-[10px] border border-line bg-card px-2.5 text-[12px] font-bold tracking-tight text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.985]"
+        >
+          <span className="font-mono-code">{lang === 'en' ? 'EN' : 'ID'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenPreferences}
+          aria-label={t('nav.preferencesAria')}
+          className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-line bg-card px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.985]"
+        >
+          <SlidersHorizontal className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
+          <span className="hidden min-[380px]:inline">{t('nav.preferences')}</span>
+          {hasCustomPreferences && (
+            <span
+              className="h-2 w-2 shrink-0 rounded-full bg-accent max-[379px]:absolute max-[379px]:right-1.5 max-[379px]:top-1.5"
+              aria-hidden="true"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenTutorial}
+          aria-label={t('nav.tutorialAria')}
+          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-line bg-card px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.985]"
+        >
+          <BookOpen className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
+          <span className="hidden min-[440px]:inline">{t('nav.tutorial')}</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <nav
+      aria-label={t('nav.menu')}
+      className="flex items-center gap-1.5 rounded-[14px] border border-line bg-card/95 p-1.5 backdrop-blur-md"
+      style={{ boxShadow: 'var(--shadow-float)' }}
+    >
+      {/* EN / ID segmented switch */}
+      <div
+        role="group"
+        aria-label={t('nav.languageToggle')}
+        className="flex items-center rounded-[10px] bg-surface/80 p-0.5"
+      >
+        <button
+          type="button"
+          aria-pressed={lang === 'en'}
+          aria-label={t('nav.switchToEn')}
+          onClick={() => onChangeLang('en')}
+          className={`inline-flex h-8 min-w-[36px] items-center justify-center rounded-[8px] px-2 text-[12px] font-bold tracking-tight transition-colors duration-150 ${
+            lang === 'en'
+              ? 'bg-ink text-card'
+              : 'text-muted hover:text-ink'
+          }`}
+        >
+          {t('nav.languageEn')}
+        </button>
+        <button
+          type="button"
+          aria-pressed={lang === 'id'}
+          aria-label={t('nav.switchToId')}
+          onClick={() => onChangeLang('id')}
+          className={`inline-flex h-8 min-w-[36px] items-center justify-center rounded-[8px] px-2 text-[12px] font-bold tracking-tight transition-colors duration-150 ${
+            lang === 'id'
+              ? 'bg-ink text-card'
+              : 'text-muted hover:text-ink'
+          }`}
+        >
+          {t('nav.languageId')}
+        </button>
+      </div>
+
+      <span className="mx-0.5 h-5 w-px bg-line" aria-hidden="true" />
+
+      <button
+        type="button"
+        onClick={onOpenPreferences}
+        aria-label={t('nav.preferencesAria')}
+        className="relative inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-semibold text-ink transition-all duration-150 hover:-translate-y-px hover:bg-surface active:translate-y-px active:scale-[0.985]"
+      >
+        <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+        <span>{t('nav.preferences')}</span>
+        {hasCustomPreferences && (
+          <span
+            className="h-1.5 w-1.5 rounded-full bg-accent"
+            aria-hidden="true"
+          />
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={onOpenTutorial}
+        aria-label={t('nav.tutorialAria')}
+        className="inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-semibold text-ink transition-all duration-150 hover:-translate-y-px hover:bg-surface active:translate-y-px active:scale-[0.985]"
+      >
+        <BookOpen className="h-4 w-4 text-muted" aria-hidden="true" />
+        <span>{t('nav.tutorialFull')}</span>
+      </button>
+    </nav>
+  );
+}

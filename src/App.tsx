@@ -1,0 +1,1352 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Flag,
+  PanelLeftClose,
+  PanelLeftOpen,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { TransitMap } from './components/map/TransitMap';
+import {
+  TRANSIT_FILTER_MODES,
+  type FilterableTransitMode,
+} from './components/map/mapStyles';
+import { PreferencesDrawer } from './components/modals/PreferencesDrawer';
+import { ReportModal } from './components/modals/ReportModal';
+import { TutorialDrawer } from './components/modals/TutorialDrawer';
+import { ConditionChips } from './components/planner/ConditionChips';
+import { RouteDetail } from './components/planner/RouteDetail';
+import { RouteList } from './components/planner/RouteList';
+import { SearchBar } from './components/planner/SearchBar';
+import { TopControls } from './components/planner/TopControls';
+import { QUICK_TRIPS, type QuickTrip } from './data/places';
+import { STOPS, TRANSIT_LINES } from './data/transitNetwork';
+import { formatIdrShort, haversineMeters } from './engine/geo';
+import { DEFAULT_PREFERENCES, routeTrip } from './engine/router';
+import { setLanguage } from './i18n';
+import {
+  ApiClientError,
+  fetchHealth,
+  fetchNetwork,
+  fetchReportCount,
+  routeTripApi,
+} from './lib/api';
+import {
+  clearRecentTrips,
+  loadLang,
+  loadMistakeReports,
+  loadPreferences,
+  loadRecentTrips,
+  resetPreferences,
+  savePreferences,
+  saveRecentTrip,
+  type RecentTrip,
+} from './lib/storage';
+import type {
+  ConditionId,
+  Coord,
+  Lang,
+  Preferences,
+  RouteEndpoint,
+  RouteOption,
+  RouteResponse,
+  Stop,
+  TransitLine,
+} from './types';
+
+type BackendStatus = 'checking' | 'connected' | 'offline';
+
+type SheetSnap = 'collapsed' | 'half' | 'expanded';
+
+function DipBrandMark({ size = 28 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect width="32" height="32" rx="8" fill="#1d2530" />
+      <path
+        d="M9.5 8.5H15.5C19.6421 8.5 23 11.8579 23 16C23 20.1421 19.6421 23.5 15.5 23.5H9.5V8.5Z"
+        stroke="#f3f1ec"
+        strokeWidth="2.8"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M14.5 13H16.2C17.8569 13 19.2 14.3431 19.2 16C19.2 17.6569 17.8569 19 16.2 19H14.5"
+        stroke="#d97706"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+      <circle cx="9.5" cy="8.5" r="2.1" fill="#2c5877" />
+      <circle cx="9.5" cy="23.5" r="2.1" fill="#f3f1ec" />
+    </svg>
+  );
+}
+
+function useViewport() {
+  const [size, setSize] = useState(() => ({
+    width: typeof window === 'undefined' ? 1280 : window.innerWidth,
+    height: typeof window === 'undefined' ? 800 : window.innerHeight,
+  }));
+
+  useEffect(() => {
+    const onResize = () => {
+      setSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  return size;
+}
+
+function buildRouteSummaryText(
+  route: RouteOption | null,
+  origin: RouteEndpoint | null,
+  destination: RouteEndpoint | null,
+): string | null {
+  if (!origin || !destination) return null;
+  if (!route) return `${origin.label} → ${destination.label}`;
+  const codes = route.legs
+    .filter((leg) => leg.mode !== 'walk')
+    .map((leg) => leg.lineCode || leg.mode.toUpperCase())
+    .join(' → ');
+  const fare = `${formatIdrShort(route.totalFareIdr[0])}–${formatIdrShort(route.totalFareIdr[1]).replace(/^Rp/, '')}`;
+  const dur = `${route.totalDurationMin[0]}–${route.totalDurationMin[1]} min`;
+  return `${origin.label} → ${destination.label} (${codes || 'Walk'}, ${dur}, ${fare})`;
+}
+
+function arePrefsCustom(prefs: Preferences): boolean {
+  return (
+    prefs.maxWalkMeters !== DEFAULT_PREFERENCES.maxWalkMeters ||
+    prefs.allowOjolMoto !== DEFAULT_PREFERENCES.allowOjolMoto ||
+    prefs.allowOjolCar !== DEFAULT_PREFERENCES.allowOjolCar ||
+    prefs.maxBudgetIdr !== DEFAULT_PREFERENCES.maxBudgetIdr ||
+    prefs.maxTransfers !== DEFAULT_PREFERENCES.maxTransfers
+  );
+}
+
+export default function App() {
+  const { t, i18n } = useTranslation();
+  const { width: viewportW, height: viewportH } = useViewport();
+  const isDesktop = viewportW >= 1024;
+
+  // Language & persisted state
+  const [lang, setLangState] = useState<Lang>(() => {
+    const stored = loadLang();
+    if (i18n.language === 'id' || i18n.language === 'en') return i18n.language;
+    return stored;
+  });
+  const [preferences, setPreferences] = useState<Preferences>(() => loadPreferences());
+  const [recentTrips, setRecentTrips] = useState<RecentTrip[]>(() => loadRecentTrips());
+  const [reportCount, setReportCount] = useState<number>(() => loadMistakeReports().length);
+  const [reportCountSource, setReportCountSource] = useState<'server' | 'local'>('local');
+
+  // Rust backend connectivity & canonical network refresh (zero-flash from bundled JSON)
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>('checking');
+  const [networkLines, setNetworkLines] = useState<TransitLine[]>(TRANSIT_LINES);
+  const [networkStops, setNetworkStops] = useState<Stop[]>(STOPS);
+  const [routeResponse, setRouteResponse] = useState<RouteResponse | null>(null);
+  const [routeErrorKind, setRouteErrorKind] = useState<'none' | 'outOfJakarta' | 'generic'>('none');
+  const [routeLoading, setRouteLoading] = useState(false);
+  const [routeUsingFallback, setRouteUsingFallback] = useState(false);
+
+  // Trip & planner state
+  const [origin, setOrigin] = useState<RouteEndpoint | null>(null);
+  const [destination, setDestination] = useState<RouteEndpoint | null>(null);
+  const [conditions, setConditions] = useState<ConditionId[]>([]);
+  const [enabledModes, setEnabledModes] = useState<Set<FilterableTransitMode>>(
+    () => new Set<FilterableTransitMode>(TRANSIT_FILTER_MODES),
+  );
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const [detailRouteId, setDetailRouteId] = useState<string | null>(null);
+  const [pinDropTarget, setPinDropTarget] = useState<'origin' | 'destination' | null>(null);
+
+  // Chrome & modal state
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileSearchFocus, setMobileSearchFocus] = useState<'origin' | 'destination' | null>(null);
+  const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed');
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportRoute, setReportRoute] = useState<RouteOption | null>(null);
+  const [searchCloseSignal, setSearchCloseSignal] = useState(0);
+
+  // GPS, offline & toast feedback
+  const [gpsStatus, setGpsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false,
+  );
+  const toastTimerRef = useRef<number | null>(null);
+  const dragStartYRef = useRef<number | null>(null);
+  const dragMovedRef = useRef(false);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false);
+      setBackendStatus('checking');
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+      setBackendStatus('offline');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Probe `/api/health` on mount and when returning online; hydrate report count & canonical network
+  useEffect(() => {
+    if (isOffline) {
+      setBackendStatus('offline');
+      setReportCount(loadMistakeReports().length);
+      setReportCountSource('local');
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const health = await fetchHealth(controller.signal);
+        if (cancelled) return;
+        setBackendStatus('connected');
+        setReportCount(health.reportCount);
+        setReportCountSource('server');
+
+        // Quiet background refresh from single-source-of-truth Rust server
+        try {
+          const network = await fetchNetwork(controller.signal);
+          if (!cancelled && network.lines.length > 0 && network.stops.length > 0) {
+            setNetworkLines(network.lines);
+            setNetworkStops(network.stops);
+          }
+        } catch {
+          // Bundled canonical JSON stays active if refresh fails
+        }
+      } catch (err) {
+        if (cancelled || (err instanceof ApiClientError && err.isAborted)) return;
+        setBackendStatus('offline');
+        setReportCount(loadMistakeReports().length);
+        setReportCountSource('local');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isOffline]);
+
+  const handleBackendReachability = useCallback((reachable: boolean) => {
+    if (reachable) {
+      setBackendStatus('connected');
+      void fetchReportCount()
+        .then((res) => {
+          setReportCount(res.totalCount);
+          setReportCountSource('server');
+        })
+        .catch(() => {
+          // Ignore transient count refresh failure
+        });
+    } else {
+      setBackendStatus('offline');
+      setReportCount(loadMistakeReports().length);
+      setReportCountSource('local');
+    }
+  }, []);
+
+  const handleServerUnreachable = useCallback(() => {
+    handleBackendReachability(false);
+  }, [handleBackendReachability]);
+
+  const isBackendOffline = backendStatus === 'offline';
+
+  // Cancel pin drop or mobile search overlay on Escape
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (prefsOpen || tutorialOpen || reportOpen) return;
+      if (mobileSearchOpen) {
+        setMobileSearchOpen(false);
+      } else if (pinDropTarget) {
+        setPinDropTarget(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [prefsOpen, tutorialOpen, reportOpen, mobileSearchOpen, pinDropTarget]);
+
+  const handleChangeLang = useCallback((next: Lang) => {
+    setLangState(next);
+    setLanguage(next);
+  }, []);
+
+  // Live route computation: Rust `/api/route` first with AbortController, honest offline fallback
+  const sameEndpoint = Boolean(
+    origin && destination && haversineMeters(origin.coord, destination.coord) < 40,
+  );
+
+  useEffect(() => {
+    if (!origin || !destination || sameEndpoint) {
+      setRouteResponse(null);
+      setRouteErrorKind('none');
+      setRouteLoading(false);
+      setRouteUsingFallback(false);
+      return;
+    }
+
+    const request = {
+      origin,
+      destination,
+      preferences,
+      conditions,
+    };
+
+    const runLocalFallback = () => {
+      try {
+        const localResponse = routeTrip(request);
+        setRouteResponse(localResponse);
+        setRouteErrorKind('none');
+        setRouteUsingFallback(true);
+      } catch {
+        setRouteResponse(null);
+        setRouteErrorKind('generic');
+        setRouteUsingFallback(true);
+      }
+    };
+
+    if (isOffline || isBackendOffline) {
+      setRouteLoading(false);
+      runLocalFallback();
+      return;
+    }
+
+    const controller = new AbortController();
+    setRouteLoading(true);
+    setRouteErrorKind('none');
+
+    void (async () => {
+      try {
+        const response = await routeTripApi(request, controller.signal);
+        if (controller.signal.aborted) return;
+        setRouteResponse(response);
+        setRouteErrorKind('none');
+        setRouteUsingFallback(false);
+        setBackendStatus('connected');
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof ApiClientError && err.isAborted)) {
+          return;
+        }
+        if (
+          err instanceof ApiClientError &&
+          !err.isNetworkError &&
+          (err.status === 422 || err.code.toLowerCase().includes('jakarta'))
+        ) {
+          setRouteResponse(null);
+          setRouteErrorKind('outOfJakarta');
+          setRouteUsingFallback(false);
+          setBackendStatus('connected');
+          return;
+        }
+        if (err instanceof ApiClientError && !err.isNetworkError && err.status === 400) {
+          setRouteResponse(null);
+          setRouteErrorKind('generic');
+          setRouteUsingFallback(false);
+          setBackendStatus('connected');
+          return;
+        }
+        setBackendStatus('offline');
+        setReportCount(loadMistakeReports().length);
+        setReportCountSource('local');
+        runLocalFallback();
+      } finally {
+        if (!controller.signal.aborted) {
+          setRouteLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [origin, destination, sameEndpoint, preferences, conditions, isOffline, isBackendOffline]);
+
+  const routeFailed = routeErrorKind === 'generic';
+  const routeOutOfJakarta = routeErrorKind === 'outOfJakarta';
+
+  // Keep selectedRoute synced with latest re-ranked results
+  const activeRoute = useMemo(() => {
+    if (!routeResponse || routeResponse.routes.length === 0) return null;
+    if (detailRouteId) {
+      const found = routeResponse.routes.find((r) => r.id === detailRouteId);
+      if (found) return found;
+    }
+    if (selectedRouteId) {
+      const found = routeResponse.routes.find((r) => r.id === selectedRouteId);
+      if (found) return found;
+    }
+    return routeResponse.routes[0];
+  }, [routeResponse, detailRouteId, selectedRouteId]);
+
+  const detailRoute = useMemo(() => {
+    if (!detailRouteId || !routeResponse) return null;
+    return routeResponse.routes.find((r) => r.id === detailRouteId) ?? routeResponse.routes[0] ?? null;
+  }, [detailRouteId, routeResponse]);
+
+  // Persist valid trip pairs into recent trips
+  useEffect(() => {
+    if (origin && destination && !sameEndpoint && routeResponse) {
+      setRecentTrips(saveRecentTrip(origin, destination));
+    }
+    // Only record when endpoints change, not on every condition/pref tweak
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [origin?.label, origin?.coord?.[0], origin?.coord?.[1], destination?.label, destination?.coord?.[0], destination?.coord?.[1]]);
+
+  const handleToggleMode = useCallback((mode: FilterableTransitMode) => {
+    setEnabledModes((prev) => {
+      const next = new Set(prev);
+      if (next.has(mode)) {
+        // Keep at least one mode visible so toggling never feels broken
+        if (next.size > 1) next.delete(mode);
+      } else {
+        next.add(mode);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleCondition = useCallback((id: ConditionId) => {
+    setConditions((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+    setSelectedRouteId(null);
+  }, []);
+
+  const handleClearConditions = useCallback(() => {
+    setConditions([]);
+    setSelectedRouteId(null);
+  }, []);
+
+  const handleUpdatePreferences = useCallback(
+    (updater: (prev: Preferences) => Preferences) => {
+      setPreferences((prev) => {
+        const next = updater(prev);
+        savePreferences(next);
+        return next;
+      });
+      setSelectedRouteId(null);
+    },
+    [],
+  );
+
+  const handleResetPreferences = useCallback(() => {
+    const defaults = resetPreferences();
+    setPreferences(defaults);
+    setSelectedRouteId(null);
+  }, []);
+
+  const handleSaveAndClosePrefs = useCallback(() => {
+    setPreferences((current) => {
+      savePreferences(current);
+      return current;
+    });
+    setPrefsOpen(false);
+    showToast(t('preferences.savedToast'));
+  }, [showToast, t]);
+
+  // Modal mutual exclusion + stable memoized callbacks
+  const handleOpenPreferences = useCallback(() => {
+    setTutorialOpen(false);
+    setReportOpen(false);
+    setMobileSearchOpen(false);
+    setPrefsOpen(true);
+  }, []);
+
+  const handleClosePreferences = useCallback(() => {
+    setPrefsOpen(false);
+  }, []);
+
+  const handleOpenTutorial = useCallback(() => {
+    setPrefsOpen(false);
+    setReportOpen(false);
+    setMobileSearchOpen(false);
+    setTutorialOpen(true);
+  }, []);
+
+  const handleCloseTutorial = useCallback(() => {
+    setTutorialOpen(false);
+  }, []);
+
+  const applyTrip = useCallback(
+    (nextOrigin: RouteEndpoint, nextDestination: RouteEndpoint) => {
+      setOrigin(nextOrigin);
+      setDestination(nextDestination);
+      setDetailRouteId(null);
+      setSelectedRouteId(null);
+      setPinDropTarget(null);
+      setMobileSearchOpen(false);
+      setSearchCloseSignal((n) => n + 1);
+      if (!isDesktop) setSheetSnap('half');
+      if (isDesktop && !panelOpen) setPanelOpen(true);
+    },
+    [isDesktop, panelOpen],
+  );
+
+  const handleSelectQuickTrip = useCallback(
+    (trip: QuickTrip) => {
+      applyTrip(trip.origin, trip.destination);
+    },
+    [applyTrip],
+  );
+
+  const handleSwapEndpoints = useCallback(() => {
+    setOrigin(destination);
+    setDestination(origin);
+    setDetailRouteId(null);
+    setSelectedRouteId(null);
+    setSearchCloseSignal((n) => n + 1);
+  }, [origin, destination]);
+
+  const handleStartPinDrop = useCallback(
+    (target: 'origin' | 'destination' | null) => {
+      setPinDropTarget(target);
+      if (target) {
+        setMobileSearchOpen(false);
+        setSearchCloseSignal((n) => n + 1);
+        if (!isDesktop) setSheetSnap('collapsed');
+      }
+    },
+    [isDesktop],
+  );
+
+  const handleMapPick = useCallback(
+    (coord: Coord) => {
+      if (!pinDropTarget) return;
+      const endpoint: RouteEndpoint = {
+        label:
+          pinDropTarget === 'origin'
+            ? t('search.pinOriginLabel')
+            : t('search.pinDestinationLabel'),
+        coord,
+        isPinDrop: true,
+      };
+      if (pinDropTarget === 'origin') {
+        setOrigin(endpoint);
+        if (!destination && !isDesktop) setSheetSnap('collapsed');
+        else if (destination && !isDesktop) setSheetSnap('half');
+      } else {
+        setDestination(endpoint);
+        if (origin && !isDesktop) setSheetSnap('half');
+      }
+      setDetailRouteId(null);
+      setSelectedRouteId(null);
+      setPinDropTarget(null);
+    },
+    [pinDropTarget, origin, destination, isDesktop, t],
+  );
+
+  const handleSelectStopEndpoint = useCallback(
+    (stop: Stop, target: 'origin' | 'destination') => {
+      const endpoint: RouteEndpoint = {
+        label: stop.name,
+        coord: stop.coord,
+      };
+      if (target === 'origin') setOrigin(endpoint);
+      else setDestination(endpoint);
+      setDetailRouteId(null);
+      setSelectedRouteId(null);
+      setPinDropTarget(null);
+      setSearchCloseSignal((n) => n + 1);
+      if (isDesktop && !panelOpen) setPanelOpen(true);
+      if (!isDesktop && ((target === 'origin' && destination) || (target === 'destination' && origin))) {
+        setSheetSnap('half');
+      }
+    },
+    [isDesktop, panelOpen, origin, destination],
+  );
+
+  const handleUseGps = useCallback(
+    (target: 'origin' | 'destination') => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setGpsStatus('error');
+        const msg = t('errors.gpsUnsupported');
+        setGpsError(msg);
+        showToast(msg);
+        return;
+      }
+
+      setGpsStatus('loading');
+      setGpsError(null);
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const endpoint: RouteEndpoint = {
+            label: t('search.myLocationLabel'),
+            coord: [pos.coords.longitude, pos.coords.latitude],
+            isPinDrop: true,
+          };
+          setGpsStatus('idle');
+          setGpsError(null);
+          if (target === 'origin') setOrigin(endpoint);
+          else setDestination(endpoint);
+          setDetailRouteId(null);
+          setSelectedRouteId(null);
+          if (isDesktop && !panelOpen) setPanelOpen(true);
+          if (!isDesktop && ((target === 'origin' && destination) || (target === 'destination' && origin))) {
+            setSheetSnap('half');
+          }
+        },
+        (err) => {
+          setGpsStatus('error');
+          const msg =
+            err.code === err.PERMISSION_DENIED
+              ? t('errors.gpsDenied')
+              : err.code === err.TIMEOUT
+                ? t('errors.gpsTimeout')
+                : t('errors.gpsUnavailable');
+          setGpsError(msg);
+          showToast(msg);
+        },
+        { enableHighAccuracy: true, timeout: 9000, maximumAge: 30000 },
+      );
+    },
+    [t, showToast, isDesktop, panelOpen, origin, destination],
+  );
+
+  const handleOpenReport = useCallback((route: RouteOption | null) => {
+    setPrefsOpen(false);
+    setTutorialOpen(false);
+    setMobileSearchOpen(false);
+    setReportRoute(route);
+    setReportOpen(true);
+  }, []);
+
+  const handleCloseReport = useCallback(() => {
+    setReportOpen(false);
+  }, []);
+
+  const handleReportSubmitted = useCallback(
+    (info: { source: 'server' | 'local'; count: number }) => {
+      setReportCount(info.count);
+      setReportCountSource(info.source);
+    },
+    [],
+  );
+
+  const handleClearRecent = useCallback(() => {
+    clearRecentTrips();
+    setRecentTrips([]);
+  }, []);
+
+  const handleSelectRoute = useCallback(
+    (route: RouteOption) => {
+      setSelectedRouteId(route.id);
+      setDetailRouteId(route.id);
+      setSearchCloseSignal((n) => n + 1);
+      if (!isDesktop && sheetSnap === 'collapsed') setSheetSnap('half');
+    },
+    [isDesktop, sheetSnap],
+  );
+
+  // Sheet dimensions for mobile (<1024px): clean stop right below ConditionChips when collapsed (zero sliced cards!)
+  const sheetHeights = useMemo(() => {
+    const collapsed = 128;
+    const half = Math.max(290, Math.min(Math.round(viewportH * 0.48), viewportH - 180));
+    const expanded = Math.max(360, viewportH - 86);
+    return { collapsed, half, expanded };
+  }, [viewportH]);
+
+  const currentSheetHeight = sheetHeights[sheetSnap];
+
+  const cycleSheetSnap = useCallback(() => {
+    setSheetSnap((prev) => {
+      if (prev === 'collapsed') return 'half';
+      if (prev === 'half') return 'expanded';
+      return 'collapsed';
+    });
+  }, []);
+
+  const handleSheetPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    dragStartYRef.current = e.clientY;
+    dragMovedRef.current = false;
+  };
+
+  const handleSheetPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragStartYRef.current === null) return;
+    const deltaY = e.clientY - dragStartYRef.current;
+    dragStartYRef.current = null;
+    if (Math.abs(deltaY) < 28) {
+      cycleSheetSnap();
+      return;
+    }
+    dragMovedRef.current = true;
+    if (deltaY < -36) {
+      setSheetSnap((prev) => (prev === 'collapsed' ? 'half' : 'expanded'));
+    } else if (deltaY > 36) {
+      setSheetSnap((prev) => (prev === 'expanded' ? 'half' : 'collapsed'));
+    }
+  };
+
+  const customPrefs = arePrefsCustom(preferences);
+  const reportSummary = buildRouteSummaryText(reportRoute, origin, destination);
+
+  // Shared planner content (idle quick trips / route list / route detail)
+  const renderPlannerResults = () => {
+    if (detailRoute && routeResponse && origin && destination) {
+      return (
+        <RouteDetail
+          route={detailRoute}
+          originLabel={origin.label}
+          destinationLabel={destination.label}
+          conflictNotes={routeResponse.conflictNotes}
+          isAfterHours={routeResponse.isAfterHours}
+          lang={lang}
+          onBack={() => setDetailRouteId(null)}
+          onOpenReport={(route) => handleOpenReport(route)}
+          onToast={showToast}
+        />
+      );
+    }
+
+    if (sameEndpoint) {
+      return (
+        <div
+          role="alert"
+          className="rounded-[12px] border border-warn/25 bg-warn-bg px-3.5 py-3 text-[12.5px] font-medium leading-snug text-warn"
+        >
+          {t('errors.sameOriginDestination')}
+        </div>
+      );
+    }
+
+    if (routeOutOfJakarta) {
+      return (
+        <div
+          role="alert"
+          className="rounded-[12px] border border-warn/25 bg-warn-bg px-3.5 py-3 text-[12.5px] font-medium leading-snug text-warn"
+        >
+          {t('errors.outOfJakarta')}
+        </div>
+      );
+    }
+
+    if (routeFailed) {
+      return (
+        <div
+          role="alert"
+          className="rounded-[12px] border border-danger/25 bg-danger-bg px-3.5 py-3 text-[12.5px] font-medium leading-snug text-danger"
+        >
+          {t('errors.routeError')}
+        </div>
+      );
+    }
+
+    if (routeResponse) {
+      return (
+        <div className="space-y-2.5">
+          {routeUsingFallback && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-[10px] border border-warn/25 bg-warn-bg px-3 py-2 text-[12px] font-medium text-warn"
+            >
+              <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('errors.serverOfflineFallback')}</span>
+            </div>
+          )}
+          <div className={routeLoading ? 'opacity-70 transition-opacity duration-150' : undefined}>
+            <RouteList
+              response={routeResponse}
+              lang={lang}
+              selectedRouteId={activeRoute?.id ?? null}
+              onSelectRoute={handleSelectRoute}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    // Idle zero-friction launch: quick demo trips + recent trips
+    return (
+      <div className="space-y-4">
+        <section aria-labelledby="quick-trips-heading" className="space-y-2">
+          <h2
+            id="quick-trips-heading"
+            className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted"
+          >
+            {t('search.quickTripsTitle')}
+          </h2>
+          <div className="grid grid-cols-1 gap-1.5">
+            {QUICK_TRIPS.map((trip) => (
+              <motion.button
+                key={trip.id}
+                type="button"
+                whileHover={{ y: -1.5 }}
+                whileTap={{ scale: 0.985 }}
+                transition={{ duration: 0.14, ease: [0.2, 0.8, 0.2, 1] }}
+                onClick={() => handleSelectQuickTrip(trip)}
+                className="group flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-[12px] border border-line bg-paper px-3 py-2 text-left transition-colors duration-150 hover:border-line-strong hover:bg-card"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] font-semibold text-ink">
+                    {trip.label[lang]}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] font-medium text-muted">
+                    {trip.tag[lang]}
+                  </div>
+                </div>
+                <ArrowRight
+                  className="h-4 w-4 shrink-0 text-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink"
+                  aria-hidden="true"
+                />
+              </motion.button>
+            ))}
+          </div>
+        </section>
+
+        {recentTrips.length > 0 && (
+          <section aria-labelledby="recent-trips-heading" className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h2
+                id="recent-trips-heading"
+                className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted"
+              >
+                {t('search.recentTrips')}
+              </h2>
+              <button
+                type="button"
+                onClick={handleClearRecent}
+                className="text-[11.5px] font-semibold text-muted hover:text-ink"
+              >
+                {t('search.clearRecent')}
+              </button>
+            </div>
+            <div className="space-y-1">
+              {recentTrips.slice(0, 3).map((trip) => (
+                <button
+                  key={trip.id}
+                  type="button"
+                  onClick={() => applyTrip(trip.origin, trip.destination)}
+                  className="flex min-h-[44px] w-full items-center gap-2 rounded-[10px] border border-line bg-card px-3 py-2 text-left text-[12.5px] font-medium text-ink transition-colors hover:bg-surface/60"
+                >
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                  <span className="truncate">
+                    {trip.origin.label} → {trip.destination.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  };
+
+  const renderPanelFooter = () => (
+    <footer className="mt-3 space-y-1.5 border-t border-line pt-2.5 text-[11.5px] leading-snug text-muted">
+      <p className="m-0">{t('common.estimateDisclaimer')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>{t('brand.coverage')}</span>
+          {backendStatus === 'connected' && (
+            <span
+              aria-label={t('common.serverConnectedAria')}
+              title={t('common.serverConnectedAria')}
+              className="inline-flex items-center gap-1 rounded-full bg-ok-bg px-2 py-0.5 text-[10.5px] font-semibold text-ok"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-ok" aria-hidden="true" />
+              <span>{t('common.engineRust')}</span>
+            </span>
+          )}
+          {backendStatus === 'offline' && (
+            <span
+              aria-label={t('common.serverOfflineAria')}
+              title={t('common.serverOfflineAria')}
+              className="inline-flex items-center gap-1 rounded-full bg-warn-bg px-2 py-0.5 text-[10.5px] font-semibold text-warn"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-warn" aria-hidden="true" />
+              <span>{t('common.engineOffline')}</span>
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => handleOpenReport(activeRoute)}
+          className="-mr-2 inline-flex min-h-[44px] items-center gap-1 rounded-[8px] px-2 font-semibold text-ink/80 transition-colors hover:text-accent lg:mr-0 lg:min-h-[28px] lg:px-0"
+        >
+          <Flag className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{t('routeDetail.reportMistake')}</span>
+        </button>
+      </div>
+      {reportCount > 0 && (
+        <p className="m-0 tabular-nums text-[11px] font-medium text-muted">
+          {reportCountSource === 'server'
+            ? t('report.serverReportsCount', { count: reportCount })
+            : t('report.localReportsCount', { count: reportCount })}
+        </p>
+      )}
+    </footer>
+  );
+
+  return (
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-paper text-ink">
+      {/* Skip link for keyboard accessibility */}
+      <a href="#planner-main" className="skip-link inline-flex min-h-[44px] items-center">
+        {t('search.sectionTitle')}
+      </a>
+
+      {/* Full-bleed interactive Jakarta transit map */}
+      <div className="absolute inset-0">
+        <TransitMap
+          lines={networkLines}
+          stops={networkStops}
+          origin={origin}
+          destination={destination}
+          selectedRoute={activeRoute}
+          enabledModes={enabledModes}
+          onToggleMode={handleToggleMode}
+          pinDropTarget={pinDropTarget}
+          onMapPick={handleMapPick}
+          onSelectStopEndpoint={handleSelectStopEndpoint}
+          onGpsLocate={() => handleUseGps(origin ? 'destination' : 'origin')}
+          gpsStatus={gpsStatus}
+          leftInsetPx={isDesktop && panelOpen ? 416 : 0}
+          bottomInsetPx={isDesktop ? 0 : currentSheetHeight}
+        />
+      </div>
+
+      {/* Offline status pill */}
+      {isOffline && (
+        <div
+          role="status"
+          className="fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-warn/30 bg-warn-bg px-3.5 py-1.5 text-[12px] font-semibold text-warn lg:top-4"
+          style={{ boxShadow: 'var(--shadow-float)' }}
+        >
+          <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('errors.offlineNote')}</span>
+        </div>
+      )}
+
+      {/* ==================== DESKTOP (>=1024px) ==================== */}
+      {isDesktop && (
+        <>
+          {/* Top-right floating utility bar */}
+          <div className="fixed right-3.5 top-4 z-20">
+            <TopControls
+              lang={lang}
+              onChangeLang={handleChangeLang}
+              onOpenPreferences={handleOpenPreferences}
+              onOpenTutorial={handleOpenTutorial}
+              hasCustomPreferences={customPrefs}
+              variant="desktop"
+            />
+          </div>
+
+          {/* Left floating planner panel OR collapsed pill */}
+          <AnimatePresence mode="wait">
+            {panelOpen ? (
+              <motion.aside
+                key="desktop-panel"
+                id="planner-main"
+                aria-label={t('search.sectionTitle')}
+                initial={{ opacity: 0, x: -16 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -16 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="fixed left-4 top-4 z-20 flex max-h-[calc(100dvh-32px)] w-[400px] flex-col overflow-hidden rounded-[16px] border border-line bg-card/96 backdrop-blur-md"
+                style={{ boxShadow: 'var(--shadow-panel)' }}
+              >
+                {/* Brand Header */}
+                <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <DipBrandMark size={30} />
+                    <div className="min-w-0">
+                      <h1 className="m-0 text-[18px] font-bold leading-none tracking-[-0.025em] text-ink">
+                        {t('brand.name')}
+                      </h1>
+                      <p className="m-0 mt-1 truncate text-[12px] font-medium text-muted">
+                        {t('brand.tagline')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPanelOpen(false)}
+                    aria-label={t('nav.collapsePanel')}
+                    title={t('nav.collapsePanel')}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-paper text-muted transition-colors hover:bg-surface hover:text-ink"
+                  >
+                    <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </header>
+
+                {/* Scrollable planner interior */}
+                <div className="scroll-subtle min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                  <div className="space-y-3">
+                    <SearchBar
+                      origin={origin}
+                      destination={destination}
+                      recentTrips={recentTrips}
+                      pinDropTarget={pinDropTarget}
+                      gpsStatus={gpsStatus}
+                      gpsError={gpsError}
+                      onSelectOrigin={(ep) => {
+                        setOrigin(ep);
+                        setDetailRouteId(null);
+                      }}
+                      onSelectDestination={(ep) => {
+                        setDestination(ep);
+                        setDetailRouteId(null);
+                      }}
+                      onSwap={handleSwapEndpoints}
+                      onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
+                      onClearRecentTrips={handleClearRecent}
+                      onUseGps={handleUseGps}
+                      onStartPinDrop={handleStartPinDrop}
+                      closeSignal={searchCloseSignal}
+                      useServerSearch={backendStatus === 'connected'}
+                      onServerUnreachable={handleServerUnreachable}
+                      onFindRoutes={() => {
+                        setSearchCloseSignal((n) => n + 1);
+                        if (origin && destination && !sameEndpoint) setDetailRouteId(null);
+                      }}
+                    />
+
+                    <ConditionChips
+                      active={conditions}
+                      onToggle={handleToggleCondition}
+                      onClear={handleClearConditions}
+                      layout="wrap"
+                      showHeader
+                    />
+
+                    <div className="border-t border-line pt-3">
+                      {renderPlannerResults()}
+                    </div>
+
+                    {renderPanelFooter()}
+                  </div>
+                </div>
+              </motion.aside>
+            ) : (
+              <motion.div
+                key="desktop-panel-collapsed"
+                id="planner-main"
+                initial={{ opacity: 0, x: -10 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -10 }}
+                transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
+                className="fixed left-4 top-4 z-20 flex items-center gap-2 rounded-[14px] border border-line bg-card/95 p-1.5 backdrop-blur-md"
+                style={{ boxShadow: 'var(--shadow-float)' }}
+              >
+                <div className="flex items-center gap-2 pl-1.5 pr-1">
+                  <DipBrandMark size={26} />
+                  <h1 className="m-0 text-[15px] font-bold tracking-[-0.02em] text-ink">
+                    {t('brand.name')}
+                  </h1>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPanelOpen(true)}
+                  aria-label={t('nav.expandPanel')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-accent px-3 text-[12.5px] font-semibold text-accent-ink transition-colors hover:bg-accent-hover"
+                >
+                  <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                  <span>{t('nav.expandPanel')}</span>
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </>
+      )}
+
+      {/* ==================== MOBILE (<1024px) ==================== */}
+      {!isDesktop && (
+        <>
+          {/* Compact floating top header + A->B trigger */}
+          <header
+            className="pointer-events-none fixed left-0 right-0 top-0 z-20 px-3"
+            style={{ paddingTop: 'max(10px, var(--safe-top))' }}
+          >
+            <div className="pointer-events-auto space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  className="flex min-h-[44px] items-center gap-2 rounded-[12px] border border-line bg-card/96 px-2.5 backdrop-blur-md"
+                  style={{ boxShadow: 'var(--shadow-float)' }}
+                >
+                  <DipBrandMark size={24} />
+                  <h1 className="m-0 text-[15px] font-bold tracking-[-0.02em] text-ink">
+                    {t('brand.name')}
+                  </h1>
+                </div>
+
+                <TopControls
+                  lang={lang}
+                  onChangeLang={handleChangeLang}
+                  onOpenPreferences={handleOpenPreferences}
+                  onOpenTutorial={handleOpenTutorial}
+                  hasCustomPreferences={customPrefs}
+                  variant="mobile"
+                />
+              </div>
+
+              <SearchBar
+                origin={origin}
+                destination={destination}
+                recentTrips={recentTrips}
+                pinDropTarget={pinDropTarget}
+                gpsStatus={gpsStatus}
+                gpsError={gpsError}
+                onSelectOrigin={setOrigin}
+                onSelectDestination={setDestination}
+                onSwap={handleSwapEndpoints}
+                onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
+                onClearRecentTrips={handleClearRecent}
+                onUseGps={handleUseGps}
+                onStartPinDrop={handleStartPinDrop}
+                compact
+                onExpandRequest={() => {
+                  setMobileSearchFocus(!origin ? 'origin' : 'destination');
+                  setMobileSearchOpen(true);
+                }}
+              />
+            </div>
+          </header>
+
+          {/* Full mobile search overlay */}
+          <AnimatePresence>
+            {mobileSearchOpen && (
+              <div
+                className="fixed inset-0 z-40 flex flex-col"
+                role="dialog"
+                aria-modal="true"
+                aria-label={t('search.sectionTitle')}
+              >
+                <motion.button
+                  type="button"
+                  aria-label={t('nav.close')}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                  onClick={() => setMobileSearchOpen(false)}
+                  className="absolute inset-0 bg-ink/35 backdrop-blur-[2px]"
+                />
+                <motion.div
+                  initial={{ y: -16, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  exit={{ y: -12, opacity: 0 }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="scroll-subtle relative max-h-[88dvh] overflow-y-auto rounded-b-[20px] border-b border-line bg-card px-3.5 pb-4"
+                  style={{
+                    paddingTop: 'max(12px, var(--safe-top))',
+                    boxShadow: 'var(--shadow-panel)',
+                  }}
+                >
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <h2 className="m-0 text-[15px] font-bold tracking-[-0.015em] text-ink">
+                      {t('search.sectionTitle')}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setMobileSearchOpen(false)}
+                      aria-label={t('nav.close')}
+                      className="inline-flex h-11 w-11 items-center justify-center rounded-[10px] border border-line bg-paper text-ink"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <SearchBar
+                    origin={origin}
+                    destination={destination}
+                    recentTrips={recentTrips}
+                    pinDropTarget={pinDropTarget}
+                    gpsStatus={gpsStatus}
+                    gpsError={gpsError}
+                    onSelectOrigin={(ep) => {
+                      setOrigin(ep);
+                      setDetailRouteId(null);
+                    }}
+                    onSelectDestination={(ep) => {
+                      setDestination(ep);
+                      setDetailRouteId(null);
+                    }}
+                    onSwap={handleSwapEndpoints}
+                    onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
+                    onClearRecentTrips={handleClearRecent}
+                    onUseGps={handleUseGps}
+                    onStartPinDrop={handleStartPinDrop}
+                    autoFocusTarget={mobileSearchFocus}
+                    closeSignal={searchCloseSignal}
+                    useServerSearch={backendStatus === 'connected'}
+                    onServerUnreachable={handleServerUnreachable}
+                    onFindRoutes={() => {
+                      setSearchCloseSignal((n) => n + 1);
+                      setMobileSearchOpen(false);
+                      if (origin && destination && !sameEndpoint) {
+                        setDetailRouteId(null);
+                        setSheetSnap('half');
+                      }
+                    }}
+                  />
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+
+          {/* Mobile Framer Motion bottom sheet */}
+          <motion.section
+            id="planner-main"
+            aria-label={t('search.sectionTitle')}
+            initial={false}
+            animate={{ height: currentSheetHeight }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed bottom-0 left-0 right-0 z-20 flex flex-col overflow-hidden rounded-t-[20px] border-t border-line bg-card"
+            style={{
+              boxShadow: '0 -4px 20px rgba(29,37,48,0.10)',
+              paddingBottom: 'var(--safe-bottom)',
+            }}
+          >
+            {/* Drag handle / snap header */}
+            <div
+              onPointerDown={handleSheetPointerDown}
+              onPointerUp={handleSheetPointerUp}
+              className="flex shrink-0 cursor-grab touch-none select-none flex-col items-center px-3 pt-2 pb-1.5 active:cursor-grabbing"
+            >
+              <span className="h-1 w-10 rounded-full bg-ink/20" aria-hidden="true" />
+              <div className="mt-1.5 flex w-full items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-[12.5px] font-bold text-ink">
+                  {detailRoute
+                    ? t('routeDetail.title')
+                    : routeResponse
+                      ? t('tiers.routesFound', { count: routeResponse.routes.length })
+                      : t('search.quickTripsTitle')}
+                </span>
+
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  onClick={() =>
+                    setSheetSnap((prev) =>
+                      prev === 'collapsed' ? 'half' : prev === 'half' ? 'expanded' : 'half',
+                    )
+                  }
+                  aria-label={
+                    sheetSnap === 'expanded'
+                      ? t('common.sheetHalf')
+                      : t('common.sheetExpand')
+                  }
+                  className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-[10px] px-2 text-muted hover:bg-surface hover:text-ink"
+                >
+                  {sheetSnap === 'expanded' ? (
+                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Condition chips always 1-tap reachable at top of sheet */}
+            <div className="shrink-0 border-b border-line px-3 pb-2.5">
+              <ConditionChips
+                active={conditions}
+                onToggle={handleToggleCondition}
+                layout="scroll"
+              />
+            </div>
+
+            {/* Scrollable sheet body — hidden cleanly while collapsed so nothing slices */}
+            <div
+              className={`scroll-subtle flex-1 overflow-y-auto px-3 py-3 transition-opacity duration-150 ${
+                sheetSnap === 'collapsed' ? 'pointer-events-none opacity-0' : 'opacity-100'
+              }`}
+              aria-hidden={sheetSnap === 'collapsed'}
+            >
+              {renderPlannerResults()}
+              {renderPanelFooter()}
+            </div>
+          </motion.section>
+        </>
+      )}
+
+      {/* Drawers & Modals */}
+      <PreferencesDrawer
+        open={prefsOpen}
+        preferences={preferences}
+        onChange={handleUpdatePreferences}
+        onReset={handleResetPreferences}
+        onClose={handleClosePreferences}
+        onSaveAndClose={handleSaveAndClosePrefs}
+      />
+
+      <TutorialDrawer
+        open={tutorialOpen}
+        lang={lang}
+        onClose={handleCloseTutorial}
+      />
+
+      <ReportModal
+        open={reportOpen}
+        route={reportRoute}
+        routeSummary={reportSummary}
+        backendStatus={backendStatus}
+        onClose={handleCloseReport}
+        onSubmitted={handleReportSubmitted}
+        onBackendReachability={handleBackendReachability}
+      />
+
+      {/* Toast notification — sits cleanly clear of mode pills, header, and left panel */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
+            className="fixed left-1/2 top-[124px] z-[60] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-full bg-ink px-4 py-2 text-[12.5px] font-semibold text-card lg:left-auto lg:right-3.5 lg:top-[76px] lg:translate-x-0"
+            style={{ boxShadow: 'var(--shadow-panel)' }}
+          >
+            {toast}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

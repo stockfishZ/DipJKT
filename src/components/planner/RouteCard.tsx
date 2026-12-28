@@ -1,0 +1,157 @@
+import { useTranslation } from 'react-i18next';
+import { motion } from 'framer-motion';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronRight,
+  Footprints,
+  Moon,
+  Repeat2,
+} from 'lucide-react';
+import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
+import type { Lang, RouteOption } from '../../types';
+import { RouteModeSequence } from './ModeBadge';
+
+export interface RouteCardProps {
+  route: RouteOption;
+  lang: Lang;
+  selected?: boolean;
+  onSelect: (route: RouteOption) => void;
+}
+
+export function RouteCard({
+  route,
+  lang,
+  selected = false,
+  onSelect,
+}: RouteCardProps) {
+  const { t } = useTranslation();
+
+  const [minDur, maxDur] = route.totalDurationMin;
+  const durationText =
+    minDur === maxDur ? `${minDur}` : `${minDur}–${maxDur}`;
+
+  const [minFare, maxFare] = route.totalFareIdr;
+  const fareText =
+    minFare === maxFare
+      ? formatIdrShort(minFare)
+      : `${formatIdrShort(minFare)}–${formatIdrShort(maxFare).replace(/^Rp/, '')}`;
+
+  const walkText =
+    route.totalWalkMeters < 1000
+      ? t('routeCard.walkDistance', { meters: Math.round(route.totalWalkMeters) })
+      : t('routeCard.walkKm', { km: (route.totalWalkMeters / 1000).toFixed(1) });
+
+  const transferText =
+    route.transfers === 0
+      ? t('routeCard.transfersZero')
+      : t('routeCard.transfers', { count: route.transfers });
+
+  const hasClosedLeg = route.legs.some((leg) => leg.closedWarning);
+  const isBestMatch = route.tier === 'best_match' && route.violations.length === 0;
+  const hasHardViolation = route.violations.some((v) => v.severity === 'hard');
+  const firstViolation = route.violations[0];
+  const extraViolations = Math.max(0, route.violations.length - 1);
+
+  return (
+    <motion.button
+      type="button"
+      onClick={() => onSelect(route)}
+      aria-pressed={selected}
+      whileHover={{ y: -2 }}
+      whileTap={{ y: 0, scale: 0.985 }}
+      transition={{ duration: 0.15, ease: [0.2, 0.8, 0.2, 1] }}
+      className={`group w-full rounded-[12px] border p-3.5 text-left transition-colors duration-150 ${
+        selected
+          ? 'border-accent bg-[#f0f4f7] ring-1 ring-accent/25'
+          : 'border-line bg-card hover:border-line-strong'
+      }`}
+    >
+      {/* Row 1: Duration & Fare (tabular-nums) */}
+      <div className="flex items-baseline justify-between gap-3">
+        <div className="flex items-baseline gap-1.5">
+          <span className="tabular-nums text-[19px] font-bold leading-none tracking-[-0.02em] text-ink">
+            {durationText}
+          </span>
+          <span className="text-[12.5px] font-medium text-muted">
+            {t('routeCard.minUnit')}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="tabular-nums font-mono-code text-[13.5px] font-semibold tracking-tight text-ink">
+            {fareText}
+          </span>
+          <ChevronRight
+            className="h-4 w-4 shrink-0 text-muted/70 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink"
+            aria-hidden="true"
+          />
+        </div>
+      </div>
+
+      {/* Row 2: Mode sequence badges */}
+      <div className="mt-2.5">
+        <RouteModeSequence legs={route.legs} compact />
+      </div>
+
+      {/* Row 3: Walk, transfers, tags */}
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] font-medium text-muted">
+        <span className="inline-flex items-center gap-1 tabular-nums">
+          <Footprints className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{walkText || formatDistanceShort(route.totalWalkMeters)}</span>
+        </span>
+
+        <span className="inline-flex items-center gap-1 tabular-nums">
+          <Repeat2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{transferText}</span>
+        </span>
+
+        {hasClosedLeg && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-2 py-0.5 text-[11px] font-semibold text-danger">
+            <Moon className="h-3 w-3 shrink-0" aria-hidden="true" />
+            {t('routeCard.afterHoursBadge')}
+          </span>
+        )}
+      </div>
+
+      {/* Row 4: Tags + Match / Broken-rule badge */}
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5">
+        {route.tags.slice(0, 2).map((tag) => (
+          <span
+            key={tag}
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold leading-tight ${
+              tag === 'fastest'
+                ? 'bg-accent/12 text-accent'
+                : 'bg-surface text-ink/85'
+            }`}
+          >
+            {t(`tags.${tag}`)}
+          </span>
+        ))}
+
+        {isBestMatch ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-ok-bg px-2 py-0.5 text-[11px] font-semibold leading-tight text-ok">
+            <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t('rules.fitsAll')}</span>
+          </span>
+        ) : (
+          firstViolation && (
+            <span
+              className={`inline-flex max-w-full items-start gap-1 rounded-[8px] px-2 py-0.5 text-[11px] font-semibold leading-snug ${
+                hasHardViolation
+                  ? 'bg-danger-bg text-danger'
+                  : 'bg-warn-bg text-warn'
+              }`}
+            >
+              <AlertTriangle className="mt-[1px] h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="tabular-nums">
+                {firstViolation.summary[lang]}
+                {extraViolations > 0 ? ` (+${extraViolations})` : ''}
+              </span>
+            </span>
+          )
+        )}
+      </div>
+    </motion.button>
+  );
+}

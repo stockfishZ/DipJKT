@@ -1,0 +1,441 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Compass,
+  Layers,
+  Loader2,
+  LocateFixed,
+  Minus,
+  Plus,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import {
+  MODE_COLORS,
+  MODE_SHORT_LABELS,
+  PIN_COLORS,
+  TRANSIT_FILTER_MODES,
+  type FilterableTransitMode,
+} from './mapStyles';
+
+export interface MapControlsProps {
+  enabledModes: Set<FilterableTransitMode>;
+  onToggleMode: (mode: FilterableTransitMode) => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onResetView: () => void;
+  onGpsLocate?: () => void;
+  gpsStatus?: 'idle' | 'loading' | 'error';
+  leftInsetPx?: number;
+  bottomInsetPx?: number;
+  isSchematicMode?: boolean;
+  onRetryTiles?: () => void;
+}
+
+export function MapControls({
+  enabledModes,
+  onToggleMode,
+  onZoomIn,
+  onZoomOut,
+  onResetView,
+  onGpsLocate,
+  gpsStatus = 'idle',
+  leftInsetPx = 0,
+  bottomInsetPx = 0,
+  isSchematicMode = false,
+  onRetryTiles,
+}: MapControlsProps) {
+  const { t } = useTranslation();
+  const [legendOpen, setLegendOpen] = useState(false);
+  const legendRef = useRef<HTMLDivElement | null>(null);
+  const legendButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!legendOpen) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLegendOpen(false);
+        legendButtonRef.current?.focus();
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (
+        legendRef.current &&
+        !legendRef.current.contains(target) &&
+        legendButtonRef.current &&
+        !legendButtonRef.current.contains(target)
+      ) {
+        setLegendOpen(false);
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [legendOpen]);
+
+  const cssVars = {
+    '--dip-map-left': `${Math.max(0, leftInsetPx)}px`,
+    '--dip-map-bottom': `${Math.max(0, bottomInsetPx)}px`,
+  } as React.CSSProperties;
+
+  const isSheetCoveringScreen = bottomInsetPx > 460;
+
+  return (
+    <div style={cssVars} className="pointer-events-none absolute inset-0 z-10">
+      {/* Mode filter pills — clears desktop attribution bar & mobile right button stack */}
+      <div
+        className={`pointer-events-auto absolute transition-opacity duration-200 max-lg:left-3 max-lg:right-[68px] max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:left-[calc(var(--dip-map-left)+16px)] lg:bottom-10 lg:right-16 ${
+          isSheetCoveringScreen ? 'max-lg:pointer-events-none max-lg:opacity-0' : 'opacity-100'
+        }`}
+      >
+        <div
+          role="group"
+          aria-label={t('map.modeFilters')}
+          className="flex items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] sm:gap-1.5 [&::-webkit-scrollbar]:hidden"
+        >
+          {TRANSIT_FILTER_MODES.map((mode) => {
+            const active = enabledModes.has(mode);
+            const color = MODE_COLORS[mode];
+            const fullLabel =
+              mode === 'tj'
+                ? t('modes.tjShort', 'TJ')
+                : mode === 'mikrotrans'
+                  ? t('modes.mikrotrans', 'Mikrotrans')
+                  : t(`modes.${mode}`, MODE_SHORT_LABELS[mode]);
+            const compactLabel =
+              mode === 'mikrotrans' ? t('modes.mikrotransShort', 'JAK') : fullLabel;
+
+            return (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={active}
+                aria-label={t(`modes.${mode}`, fullLabel)}
+                onClick={() => onToggleMode(mode)}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold tracking-tight transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] min-h-[44px] sm:gap-1.5 sm:px-3 sm:text-xs lg:min-h-[34px] ${
+                  active
+                    ? 'border-[#1d2530]/15 bg-[#fcfbf9] text-[#1d2530] shadow-[0_1px_4px_rgba(29,37,48,0.10)] hover:bg-[#f3f1ec]'
+                    : 'border-[#1d2530]/10 bg-[#fcfbf9]/80 text-[#5a6270] backdrop-blur-sm hover:bg-[#fcfbf9] hover:text-[#1d2530]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-2 shrink-0 rounded-full transition-opacity sm:h-2.5 sm:w-2.5"
+                  style={{
+                    backgroundColor: active ? color : '#B0B8C1',
+                    boxShadow:
+                      active && mode === 'mikrotrans'
+                        ? `0 0 0 1.5px #FFFFFF, 0 0 0 2.5px ${color}`
+                        : undefined,
+                  }}
+                />
+                {mode === 'mikrotrans' ? (
+                  <>
+                    <span className="sm:hidden">{compactLabel}</span>
+                    <span className="hidden sm:inline">{fullLabel}</span>
+                  </>
+                ) : (
+                  <span>{fullLabel}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Right-side compact map action buttons (Legend, GPS, Reset Jakarta, Zoom +/-) */}
+      <div
+        className={`pointer-events-auto absolute right-3 flex flex-col items-end gap-2 transition-opacity duration-200 max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:right-3.5 lg:bottom-10 ${
+          isSheetCoveringScreen ? 'max-lg:pointer-events-none max-lg:opacity-0' : 'opacity-100'
+        }`}
+      >
+        {/* Legend popover anchored to right button stack */}
+        {legendOpen && (
+          <div
+            ref={legendRef}
+            role="dialog"
+            aria-label={t('map.legendTitle')}
+            className="w-[264px] rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.12)] backdrop-blur-sm"
+          >
+            <div className="mb-2.5 flex items-center justify-between border-b border-[#1d2530]/10 pb-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#3F4752]">
+                {t('map.legendTitle')}
+              </h3>
+              <button
+                type="button"
+                aria-label={t('map.legendClose')}
+                onClick={() => setLegendOpen(false)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#5a6270] transition hover:bg-[#e6e2d9]/60 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-[#2c5877]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <ul className="space-y-2 text-xs text-[#2B3139]">
+              <li className="flex items-center gap-2.5">
+                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="27"
+                    y2="5"
+                    stroke={MODE_COLORS.mrt}
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>{t('modes.mrt')}</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="27"
+                    y2="5"
+                    stroke={MODE_COLORS.lrt}
+                    strokeWidth="3.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>{t('modes.lrt')}</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="27"
+                    y2="5"
+                    stroke={MODE_COLORS.krl}
+                    strokeWidth="3.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>{t('modes.krl')}</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="27"
+                    y2="5"
+                    stroke={MODE_COLORS.tj}
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>{t('modes.tj')}</span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <svg width="28" height="12" aria-hidden="true" className="mt-0.5 shrink-0">
+                  <line
+                    x1="1"
+                    y1="6"
+                    x2="20"
+                    y2="6"
+                    stroke={MODE_COLORS.mikrotrans}
+                    strokeWidth="2.8"
+                    strokeDasharray="4 3"
+                  />
+                  <path
+                    d="M17 2.5 L23 6 L17 9.5"
+                    fill="none"
+                    stroke="#9A4D00"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <div>
+                  <div>{t('modes.mikrotrans')}</div>
+                  <div className="text-[11px] leading-snug text-[#64707D]">
+                    {t('map.loopDirectionNote')}
+                  </div>
+                </div>
+              </li>
+
+              <li className="my-1.5 flex items-center gap-2.5 border-t border-[#1d2530]/10 pt-2">
+                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="27"
+                    y2="5"
+                    stroke={MODE_COLORS.ojol_moto}
+                    strokeWidth="2.8"
+                    strokeDasharray="5 3.5"
+                  />
+                </svg>
+                <span>{t('modes.ojol_moto')}</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="27"
+                    y2="5"
+                    stroke={MODE_COLORS.ojol_car}
+                    strokeWidth="2.8"
+                    strokeDasharray="5 3.5"
+                  />
+                </svg>
+                <span>{t('modes.ojol_car')}</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                  <line
+                    x1="2"
+                    y1="5"
+                    x2="26"
+                    y2="5"
+                    stroke={MODE_COLORS.walk}
+                    strokeWidth="2.8"
+                    strokeDasharray="0.5 5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>{t('modes.walk')}</span>
+              </li>
+
+              <li className="my-1.5 flex items-center gap-2.5 border-t border-[#1d2530]/10 pt-2">
+                <span className="inline-flex w-[28px] justify-center">
+                  <span className="h-3.5 w-3.5 rounded-full border-[2.5px] border-[#1d2530] bg-[#fcfbf9]" />
+                </span>
+                <span>{t('map.interchange')}</span>
+              </li>
+              <li className="flex items-center gap-2.5">
+                <span className="inline-flex w-[28px] justify-center gap-1">
+                  <span
+                    className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9px] font-bold text-white"
+                    style={{ backgroundColor: PIN_COLORS.origin }}
+                  >
+                    {t('map.startPinLabel')}
+                  </span>
+                  <span
+                    className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9px] font-bold text-white"
+                    style={{ backgroundColor: PIN_COLORS.destination }}
+                  >
+                    {t('map.endPinLabel')}
+                  </span>
+                </span>
+                <span>
+                  {t('common.from')} / {t('common.to')}
+                </span>
+              </li>
+            </ul>
+          </div>
+        )}
+
+        {/* Legend toggle */}
+        <button
+          ref={legendButtonRef}
+          type="button"
+          aria-expanded={legendOpen}
+          aria-label={legendOpen ? t('map.legendClose') : t('map.legendOpen')}
+          title={legendOpen ? t('map.legendClose') : t('map.legendOpen')}
+          onClick={() => setLegendOpen((open) => !open)}
+          className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border bg-[#fcfbf9] text-[#1d2530] shadow-[0_2px_8px_rgba(29,37,48,0.08)] transition hover:bg-[#e6e2d9]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] lg:h-9 lg:w-9 ${
+            legendOpen ? 'border-[#1d2530] bg-[#e6e2d9]/60' : 'border-[#1d2530]/12'
+          }`}
+        >
+          <Layers className="h-[18px] w-[18px] lg:h-4 lg:w-4" />
+        </button>
+
+        {/* GPS locate */}
+        {onGpsLocate && (
+          <button
+            type="button"
+            aria-label={gpsStatus === 'loading' ? t('map.locating') : t('map.locateMe')}
+            title={
+              gpsStatus === 'error'
+                ? t('errors.gpsUnavailable')
+                : gpsStatus === 'loading'
+                  ? t('map.locating')
+                  : t('map.locateMe')
+            }
+            disabled={gpsStatus === 'loading'}
+            onClick={onGpsLocate}
+            className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border bg-[#fcfbf9] shadow-[0_2px_8px_rgba(29,37,48,0.08)] transition hover:bg-[#e6e2d9]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] disabled:cursor-wait disabled:opacity-75 lg:h-9 lg:w-9 ${
+              gpsStatus === 'error'
+                ? 'border-[#c83e37]/45 text-[#9f2222]'
+                : 'border-[#1d2530]/12 text-[#1d2530]'
+            }`}
+          >
+            {gpsStatus === 'loading' ? (
+              <Loader2 className="h-[18px] w-[18px] animate-spin lg:h-4 lg:w-4" />
+            ) : (
+              <LocateFixed className="h-[18px] w-[18px] lg:h-4 lg:w-4" />
+            )}
+          </button>
+        )}
+
+        {/* Reset Jakarta framing */}
+        <button
+          type="button"
+          aria-label={t('map.resetView')}
+          title={t('map.resetView')}
+          onClick={onResetView}
+          className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#1d2530]/12 bg-[#fcfbf9] text-[#1d2530] shadow-[0_2px_8px_rgba(29,37,48,0.08)] transition hover:bg-[#e6e2d9]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] lg:h-9 lg:w-9"
+        >
+          <Compass className="h-[18px] w-[18px] lg:h-4 lg:w-4" />
+        </button>
+
+        {/* Zoom in / out group (shown in WebGL MapLibre mode) */}
+        {!isSchematicMode && (
+          <div className="flex flex-col overflow-hidden rounded-xl border border-[#1d2530]/12 bg-[#fcfbf9] shadow-[0_2px_8px_rgba(29,37,48,0.08)]">
+            <button
+              type="button"
+              aria-label={t('map.zoomIn')}
+              title={t('map.zoomIn')}
+              onClick={onZoomIn}
+              className="inline-flex h-11 w-11 items-center justify-center border-b border-[#1d2530]/10 text-[#1d2530] transition hover:bg-[#e6e2d9]/60 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#2c5877] lg:h-9 lg:w-9"
+            >
+              <Plus className="h-[18px] w-[18px] lg:h-4 lg:w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label={t('map.zoomOut')}
+              title={t('map.zoomOut')}
+              onClick={onZoomOut}
+              className="inline-flex h-11 w-11 items-center justify-center text-[#1d2530] transition hover:bg-[#e6e2d9]/60 focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#2c5877] lg:h-9 lg:w-9"
+            >
+              <Minus className="h-[18px] w-[18px] lg:h-4 lg:w-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Subtle status pill when schematic fallback is active */}
+      {isSchematicMode && (
+        <div className="pointer-events-auto absolute max-lg:left-3 max-lg:top-[156px] lg:left-[calc(var(--dip-map-left)+16px)] lg:top-4">
+          <div
+            title={t('map.fallbackMapNotice')}
+            className="inline-flex items-center gap-2 rounded-full border border-[#1d2530]/15 bg-[#fcfbf9]/95 px-3 py-1.5 text-xs font-medium text-[#3F4752] shadow-[0_2px_8px_rgba(29,37,48,0.08)]"
+          >
+            <span>{t('map.fallbackMapTitle')}</span>
+            {onRetryTiles && (
+              <button
+                type="button"
+                aria-label={t('map.fallbackMapNotice')}
+                onClick={onRetryTiles}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#e6e2d9] text-[#1d2530] transition hover:bg-[#dbd6ca] focus-visible:outline-2 focus-visible:outline-[#2c5877]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

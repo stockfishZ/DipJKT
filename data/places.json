@@ -1,0 +1,980 @@
+{
+  "version": "1.0.0",
+  "places": [
+    {
+      "id": "place-gi",
+      "name": "Grand Indonesia",
+      "aliases": [
+        "gi",
+        "grand indo",
+        "bundaran hi mall",
+        "thamrin"
+      ],
+      "category": "mall",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8208,
+        -6.195
+      ]
+    },
+    {
+      "id": "place-pi",
+      "name": "Plaza Indonesia",
+      "aliases": [
+        "pi",
+        "plaza indo",
+        "grand hyatt",
+        "bundaran hi"
+      ],
+      "category": "mall",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8219,
+        -6.1932
+      ]
+    },
+    {
+      "id": "place-monas",
+      "name": "Monumen Nasional (Monas)",
+      "aliases": [
+        "monas",
+        "national monument",
+        "merdeka square",
+        "gambir park"
+      ],
+      "category": "landmark",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8272,
+        -6.1754
+      ]
+    },
+    {
+      "id": "place-sarinah",
+      "name": "Sarinah",
+      "aliases": [
+        "sarinah thamrin",
+        "mall sarinah"
+      ],
+      "category": "mall",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8235,
+        -6.1874
+      ]
+    },
+    {
+      "id": "place-thamrin-city",
+      "name": "Thamrin City",
+      "aliases": [
+        "tamcit",
+        "thamcit",
+        "batik mall"
+      ],
+      "category": "mall",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8172,
+        -6.1945
+      ]
+    },
+    {
+      "id": "place-tanah-abang",
+      "name": "Tanah Abang Market",
+      "aliases": [
+        "tanah abang",
+        "pasar tanah abang",
+        "pgmta",
+        "tenabang"
+      ],
+      "category": "neighborhood",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8136,
+        -6.1879
+      ]
+    },
+    {
+      "id": "place-gambir",
+      "name": "Stasiun Gambir",
+      "aliases": [
+        "gambir",
+        "gambir station",
+        "kereta jarak jauh"
+      ],
+      "category": "station",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8307,
+        -6.1767
+      ]
+    },
+    {
+      "id": "place-istiqlal",
+      "name": "Masjid Istiqlal",
+      "aliases": [
+        "istiqlal",
+        "istiqlal mosque",
+        "katedral",
+        "juanda"
+      ],
+      "category": "landmark",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8314,
+        -6.1702
+      ]
+    },
+    {
+      "id": "place-pasar-senen",
+      "name": "Pasar Senen",
+      "aliases": [
+        "senen",
+        "stasiun senen",
+        "atrium senen"
+      ],
+      "category": "station",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8444,
+        -6.1743
+      ]
+    },
+    {
+      "id": "place-ui-salemba",
+      "name": "Universitas Indonesia Salemba",
+      "aliases": [
+        "ui salemba",
+        "fk ui",
+        "salemba",
+        "kampus ui salemba"
+      ],
+      "category": "campus",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8482,
+        -6.1949
+      ]
+    },
+    {
+      "id": "place-rscm",
+      "name": "RSCM (Cipto Mangunkusumo Hospital)",
+      "aliases": [
+        "rscm",
+        "rumah sakit cipto",
+        "salemba hospital"
+      ],
+      "category": "landmark",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8473,
+        -6.1965
+      ]
+    },
+    {
+      "id": "place-tim",
+      "name": "Taman Ismail Marzuki (TIM)",
+      "aliases": [
+        "tim",
+        "cikini",
+        "planetarium",
+        "taman ismail marzuki"
+      ],
+      "category": "landmark",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8397,
+        -6.1899
+      ]
+    },
+    {
+      "id": "place-menteng",
+      "name": "Menteng / Taman Suropati",
+      "aliases": [
+        "menteng",
+        "taman suropati",
+        "gondangdia"
+      ],
+      "category": "neighborhood",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8325,
+        -6.1995
+      ]
+    },
+    {
+      "id": "place-dukuh-atas",
+      "name": "Dukuh Atas / Sudirman Hub",
+      "aliases": [
+        "dukuh atas",
+        "bni city",
+        "sudirman",
+        "kendal tunnel",
+        "terowongan kendal"
+      ],
+      "category": "station",
+      "district": "Central Jakarta",
+      "coord": [
+        106.823,
+        -6.2016
+      ]
+    },
+    {
+      "id": "place-benhil",
+      "name": "Bendungan Hilir (Benhil)",
+      "aliases": [
+        "benhil",
+        "pasar benhil",
+        "atmajaya",
+        "semanggi"
+      ],
+      "category": "neighborhood",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8147,
+        -6.2156
+      ]
+    },
+    {
+      "id": "place-harmoni",
+      "name": "Harmoni Central",
+      "aliases": [
+        "harmoni",
+        "pecenongan",
+        "gajah mada"
+      ],
+      "category": "neighborhood",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8205,
+        -6.1665
+      ]
+    },
+    {
+      "id": "place-kemang",
+      "name": "Kemang Raya / Lippo Mall Kemang",
+      "aliases": [
+        "kemang",
+        "kemang village",
+        "lippo kemang",
+        "jl kemang",
+        "kemvil"
+      ],
+      "category": "neighborhood",
+      "district": "South Jakarta",
+      "coord": [
+        106.8146,
+        -6.2607
+      ]
+    },
+    {
+      "id": "place-kemang-selatan",
+      "name": "Kemang Selatan",
+      "aliases": [
+        "kemang selatan",
+        "ampera",
+        "colony kemang"
+      ],
+      "category": "neighborhood",
+      "district": "South Jakarta",
+      "coord": [
+        106.818,
+        -6.2712
+      ]
+    },
+    {
+      "id": "place-blok-m",
+      "name": "Blok M / M Bloc Space",
+      "aliases": [
+        "blok m",
+        "m bloc",
+        "mbloc",
+        "blok m plaza",
+        "blok m square",
+        "little tokyo"
+      ],
+      "category": "neighborhood",
+      "district": "South Jakarta",
+      "coord": [
+        106.7985,
+        -6.2442
+      ]
+    },
+    {
+      "id": "place-scbd",
+      "name": "SCBD / Pacific Place",
+      "aliases": [
+        "scbd",
+        "pacific place",
+        "pp",
+        "ashta",
+        "sudirman central"
+      ],
+      "category": "office",
+      "district": "South Jakarta",
+      "coord": [
+        106.8098,
+        -6.2248
+      ]
+    },
+    {
+      "id": "place-gbk",
+      "name": "Gelora Bung Karno (GBK)",
+      "aliases": [
+        "gbk",
+        "senayan park",
+        "stadion gbk",
+        "istora senayan"
+      ],
+      "category": "landmark",
+      "district": "Central Jakarta",
+      "coord": [
+        106.8026,
+        -6.2186
+      ]
+    },
+    {
+      "id": "place-senayan-city",
+      "name": "Senayan City",
+      "aliases": [
+        "sency",
+        "senayan",
+        "sctv tower"
+      ],
+      "category": "mall",
+      "district": "Central Jakarta",
+      "coord": [
+        106.7972,
+        -6.2273
+      ]
+    },
+    {
+      "id": "place-plaza-senayan",
+      "name": "Plaza Senayan",
+      "aliases": [
+        "ps",
+        "senayan plaza",
+        "senayan"
+      ],
+      "category": "mall",
+      "district": "Central Jakarta",
+      "coord": [
+        106.7991,
+        -6.2254
+      ]
+    },
+    {
+      "id": "place-pim",
+      "name": "Pondok Indah Mall (PIM)",
+      "aliases": [
+        "pim",
+        "pim 1",
+        "pim 2",
+        "pim 3",
+        "pondok indah"
+      ],
+      "category": "mall",
+      "district": "South Jakarta",
+      "coord": [
+        106.7839,
+        -6.2655
+      ]
+    },
+    {
+      "id": "place-gancit",
+      "name": "Gandaria City",
+      "aliases": [
+        "gancit",
+        "gandaria",
+        "kebayoran lama"
+      ],
+      "category": "mall",
+      "district": "South Jakarta",
+      "coord": [
+        106.7833,
+        -6.2441
+      ]
+    },
+    {
+      "id": "place-kokas",
+      "name": "Kota Kasablanka",
+      "aliases": [
+        "kokas",
+        "casablanca",
+        "kasablanka",
+        "kuningan timur"
+      ],
+      "category": "mall",
+      "district": "South Jakarta",
+      "coord": [
+        106.8424,
+        -6.2244
+      ]
+    },
+    {
+      "id": "place-tebet-ecopark",
+      "name": "Tebet Eco Park",
+      "aliases": [
+        "tebet",
+        "eco park",
+        "tebet park",
+        "taman tebet"
+      ],
+      "category": "landmark",
+      "district": "South Jakarta",
+      "coord": [
+        106.8529,
+        -6.2377
+      ]
+    },
+    {
+      "id": "place-manggarai",
+      "name": "Stasiun Manggarai",
+      "aliases": [
+        "manggarai",
+        "manggarai station",
+        "hub manggarai"
+      ],
+      "category": "station",
+      "district": "South Jakarta",
+      "coord": [
+        106.8502,
+        -6.2098
+      ]
+    },
+    {
+      "id": "place-kuningan",
+      "name": "Mega Kuningan",
+      "aliases": [
+        "kuningan",
+        "lotte",
+        "bellagio",
+        "oakwood",
+        "rasuna said"
+      ],
+      "category": "office",
+      "district": "South Jakarta",
+      "coord": [
+        106.827,
+        -6.2286
+      ]
+    },
+    {
+      "id": "place-setiabudi-one",
+      "name": "Setiabudi One",
+      "aliases": [
+        "setiabudi",
+        "setone",
+        "kuningan epicentrum",
+        "epicentrum"
+      ],
+      "category": "office",
+      "district": "South Jakarta",
+      "coord": [
+        106.8303,
+        -6.2156
+      ]
+    },
+    {
+      "id": "place-kuningan-city",
+      "name": "Kuningan City",
+      "aliases": [
+        "kuncit",
+        "kuningan mall",
+        "satrio",
+        "lotte avenue"
+      ],
+      "category": "mall",
+      "district": "South Jakarta",
+      "coord": [
+        106.8291,
+        -6.2246
+      ]
+    },
+    {
+      "id": "place-citos",
+      "name": "Cilandak Town Square (Citos)",
+      "aliases": [
+        "citos",
+        "cilandak",
+        "tb simatupang",
+        "fatmawati"
+      ],
+      "category": "mall",
+      "district": "South Jakarta",
+      "coord": [
+        106.7995,
+        -6.2913
+      ]
+    },
+    {
+      "id": "place-lebak-bulus",
+      "name": "Lebak Bulus / Poins Square",
+      "aliases": [
+        "lebak bulus",
+        "poins",
+        "mrt lebak bulus"
+      ],
+      "category": "station",
+      "district": "South Jakarta",
+      "coord": [
+        106.7749,
+        -6.2895
+      ]
+    },
+    {
+      "id": "place-ragunan",
+      "name": "Ragunan Zoo (Taman Margasatwa)",
+      "aliases": [
+        "ragunan",
+        "kebun binatang",
+        "zoo"
+      ],
+      "category": "landmark",
+      "district": "South Jakarta",
+      "coord": [
+        106.8204,
+        -6.3125
+      ]
+    },
+    {
+      "id": "place-pancoran",
+      "name": "Pancoran / Tugu Dirgantara",
+      "aliases": [
+        "pancoran",
+        "patung pancoran",
+        "tebet barat"
+      ],
+      "category": "landmark",
+      "district": "South Jakarta",
+      "coord": [
+        106.8432,
+        -6.2428
+      ]
+    },
+    {
+      "id": "place-mampang",
+      "name": "Mampang Prapatan",
+      "aliases": [
+        "mampang",
+        "tendean",
+        "trans tv",
+        "kapten tendean"
+      ],
+      "category": "neighborhood",
+      "district": "South Jakarta",
+      "coord": [
+        106.8274,
+        -6.2423
+      ]
+    },
+    {
+      "id": "place-senopati",
+      "name": "Senopati / Gunawarman",
+      "aliases": [
+        "senopati",
+        "gunawarman",
+        "suryo",
+        "scbd edge"
+      ],
+      "category": "neighborhood",
+      "district": "South Jakarta",
+      "coord": [
+        106.8087,
+        -6.2335
+      ]
+    },
+    {
+      "id": "place-kalibata",
+      "name": "Kalibata City",
+      "aliases": [
+        "kalibata",
+        "duren kalibata",
+        "kalcit"
+      ],
+      "category": "neighborhood",
+      "district": "South Jakarta",
+      "coord": [
+        106.8519,
+        -6.2564
+      ]
+    },
+    {
+      "id": "place-kota-tua",
+      "name": "Kota Tua (Fatahillah Square)",
+      "aliases": [
+        "kota tua",
+        "old town",
+        "fatahillah",
+        "jakarta kota",
+        "cafe batavia"
+      ],
+      "category": "landmark",
+      "district": "West Jakarta",
+      "coord": [
+        106.8133,
+        -6.1352
+      ]
+    },
+    {
+      "id": "place-glodok",
+      "name": "Glodok / Chinatown Pancoran",
+      "aliases": [
+        "glodok",
+        "pecinan",
+        "petak sembilan",
+        "pancoran chinatown"
+      ],
+      "category": "neighborhood",
+      "district": "West Jakarta",
+      "coord": [
+        106.8142,
+        -6.1445
+      ]
+    },
+    {
+      "id": "place-binus",
+      "name": "BINUS University (Anggrek Campus)",
+      "aliases": [
+        "binus",
+        "binus anggrek",
+        "kemanggisan",
+        "bina nusantara",
+        "syahdan"
+      ],
+      "category": "campus",
+      "district": "West Jakarta",
+      "coord": [
+        106.7819,
+        -6.2016
+      ]
+    },
+    {
+      "id": "place-central-park",
+      "name": "Central Park / Neo Soho",
+      "aliases": [
+        "cp",
+        "central park",
+        "neo soho",
+        "podomoro city",
+        "tanjung duren"
+      ],
+      "category": "mall",
+      "district": "West Jakarta",
+      "coord": [
+        106.7907,
+        -6.1774
+      ]
+    },
+    {
+      "id": "place-taman-anggrek",
+      "name": "Mall Taman Anggrek",
+      "aliases": [
+        "ta",
+        "mta",
+        "taman anggrek"
+      ],
+      "category": "mall",
+      "district": "West Jakarta",
+      "coord": [
+        106.7923,
+        -6.1785
+      ]
+    },
+    {
+      "id": "place-trisakti",
+      "name": "Universitas Trisakti / Grogol",
+      "aliases": [
+        "trisakti",
+        "untar",
+        "grogol",
+        "tarumanagara"
+      ],
+      "category": "campus",
+      "district": "West Jakarta",
+      "coord": [
+        106.7897,
+        -6.1686
+      ]
+    },
+    {
+      "id": "place-palmerah",
+      "name": "Stasiun Palmerah / Senayan West",
+      "aliases": [
+        "palmerah",
+        "dpr",
+        "kompas",
+        "gelora"
+      ],
+      "category": "station",
+      "district": "Central Jakarta",
+      "coord": [
+        106.7975,
+        -6.2073
+      ]
+    },
+    {
+      "id": "place-rawamangun",
+      "name": "Rawamangun / UNJ Campus",
+      "aliases": [
+        "rawamangun",
+        "unj",
+        "arion",
+        "pemuda",
+        "pulogadung"
+      ],
+      "category": "campus",
+      "district": "East Jakarta",
+      "coord": [
+        106.8794,
+        -6.1942
+      ]
+    },
+    {
+      "id": "place-velodrome",
+      "name": "Velodrome Rawamangun",
+      "aliases": [
+        "velodrome",
+        "lrt velodrome",
+        "rawamangun sport"
+      ],
+      "category": "station",
+      "district": "East Jakarta",
+      "coord": [
+        106.8913,
+        -6.1932
+      ]
+    },
+    {
+      "id": "place-jatinegara",
+      "name": "Stasiun Jatinegara",
+      "aliases": [
+        "jatinegara",
+        "kampung melayu",
+        "matraman east"
+      ],
+      "category": "station",
+      "district": "East Jakarta",
+      "coord": [
+        106.8705,
+        -6.2151
+      ]
+    },
+    {
+      "id": "place-tmii",
+      "name": "Taman Mini Indonesia Indah (TMII)",
+      "aliases": [
+        "tmii",
+        "taman mini",
+        "pinang ranti"
+      ],
+      "category": "landmark",
+      "district": "East Jakarta",
+      "coord": [
+        106.8952,
+        -6.3024
+      ]
+    },
+    {
+      "id": "place-cawang",
+      "name": "Cawang Interchange",
+      "aliases": [
+        "cawang",
+        "uki",
+        "cikoko",
+        "mt haryono"
+      ],
+      "category": "station",
+      "district": "East Jakarta",
+      "coord": [
+        106.8716,
+        -6.2458
+      ]
+    },
+    {
+      "id": "place-ancol",
+      "name": "Ancol Taman Impian / Dufan",
+      "aliases": [
+        "ancol",
+        "dufan",
+        "seaworld",
+        "pantai ancol",
+        "kampung bandan"
+      ],
+      "category": "landmark",
+      "district": "North Jakarta",
+      "coord": [
+        106.8451,
+        -6.1256
+      ]
+    },
+    {
+      "id": "place-kelapa-gading",
+      "name": "Mall Kelapa Gading",
+      "aliases": [
+        "mkg",
+        "kelapa gading",
+        "gading",
+        "lrt boulevard"
+      ],
+      "category": "mall",
+      "district": "North Jakarta",
+      "coord": [
+        106.9082,
+        -6.1578
+      ]
+    },
+    {
+      "id": "place-pluit",
+      "name": "Emporium Pluit / Pluit Village",
+      "aliases": [
+        "pluit",
+        "emporium",
+        "muara karang"
+      ],
+      "category": "mall",
+      "district": "North Jakarta",
+      "coord": [
+        106.7918,
+        -6.1277
+      ]
+    },
+    {
+      "id": "place-sunda-kelapa",
+      "name": "Sunda Kelapa / Museum Bahari",
+      "aliases": [
+        "sunda kelapa",
+        "museum bahari",
+        "penjaringan"
+      ],
+      "category": "landmark",
+      "district": "North Jakarta",
+      "coord": [
+        106.8091,
+        -6.1257
+      ]
+    }
+  ],
+  "featuredPlaceIds": [
+    "place-gi",
+    "place-blok-m",
+    "place-kemang",
+    "place-scbd",
+    "place-kota-tua",
+    "place-manggarai",
+    "place-kokas",
+    "place-pim",
+    "place-rawamangun",
+    "place-monas"
+  ],
+  "quickTrips": [
+    {
+      "id": "kemang-gi",
+      "origin": {
+        "label": "Kemang Raya / Lippo Mall Kemang",
+        "coord": [
+          106.8146,
+          -6.2607
+        ],
+        "placeId": "place-kemang"
+      },
+      "destination": {
+        "label": "Grand Indonesia",
+        "coord": [
+          106.8208,
+          -6.195
+        ],
+        "placeId": "place-gi"
+      },
+      "label": {
+        "en": "Kemang → Grand Indonesia",
+        "id": "Kemang → Grand Indonesia"
+      },
+      "tag": {
+        "en": "Mikrotrans + MRT",
+        "id": "Mikrotrans + MRT"
+      }
+    },
+    {
+      "id": "blokm-kotatua",
+      "origin": {
+        "label": "Blok M / M Bloc Space",
+        "coord": [
+          106.7985,
+          -6.2442
+        ],
+        "placeId": "place-blok-m"
+      },
+      "destination": {
+        "label": "Kota Tua (Fatahillah Square)",
+        "coord": [
+          106.8133,
+          -6.1352
+        ],
+        "placeId": "place-kota-tua"
+      },
+      "label": {
+        "en": "Blok M → Kota Tua",
+        "id": "Blok M → Kota Tua"
+      },
+      "tag": {
+        "en": "24h BRT Cor. 1",
+        "id": "BRT Kor. 1 24 jam"
+      }
+    },
+    {
+      "id": "rawamangun-scbd",
+      "origin": {
+        "label": "Rawamangun / UNJ Campus",
+        "coord": [
+          106.8794,
+          -6.1942
+        ],
+        "placeId": "place-rawamangun"
+      },
+      "destination": {
+        "label": "SCBD / Pacific Place",
+        "coord": [
+          106.8098,
+          -6.2248
+        ],
+        "placeId": "place-scbd"
+      },
+      "label": {
+        "en": "Rawamangun → SCBD",
+        "id": "Rawamangun → SCBD"
+      },
+      "tag": {
+        "en": "Loop + Feeder / LRT",
+        "id": "Loop + Feeder / LRT"
+      }
+    },
+    {
+      "id": "pim-manggarai",
+      "origin": {
+        "label": "Pondok Indah Mall (PIM)",
+        "coord": [
+          106.7839,
+          -6.2655
+        ],
+        "placeId": "place-pim"
+      },
+      "destination": {
+        "label": "Stasiun Manggarai",
+        "coord": [
+          106.8502,
+          -6.2098
+        ],
+        "placeId": "place-manggarai"
+      },
+      "label": {
+        "en": "Pondok Indah → Manggarai",
+        "id": "Pondok Indah → Manggarai"
+      },
+      "tag": {
+        "en": "Ojol bridge + Rail",
+        "id": "Ojol + Kereta"
+      }
+    }
+  ]
+}

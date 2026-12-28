@@ -1,0 +1,381 @@
+@import "tailwindcss";
+
+/*
+ * DipJKT Design Tokens
+ * Palette: linen-harbour (from taste-skill library/palettes.json)
+ *   - Warm clean off-white paper canvas, deep charcoal ink, harbour blue civic accent.
+ *   - Zero violet/lavender anywhere.
+ * Type pairing: manrope (from taste-skill library/type.json)
+ *   - Manrope (display & UI text, open geometric numerals) + JetBrains Mono (codes, fares, readouts).
+ */
+
+@theme {
+  --font-display: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-paper: var(--p-bg);
+  --color-card: var(--p-card);
+  --color-surface: var(--p-surface);
+  --color-surface-hover: var(--p-surface-hover);
+  --color-ink: var(--p-ink);
+  --color-muted: var(--p-muted);
+  --color-accent: var(--p-accent);
+  --color-accent-hover: var(--p-accent-hover);
+  --color-accent-ink: var(--p-accent-ink);
+  --color-line: var(--p-line);
+  --color-line-strong: var(--p-line-strong);
+
+  --color-ok: var(--p-ok);
+  --color-ok-bg: var(--p-ok-bg);
+  --color-warn: var(--p-warn);
+  --color-warn-bg: var(--p-warn-bg);
+  --color-danger: var(--p-danger);
+  --color-danger-bg: var(--p-danger-bg);
+
+  --color-mode-walk: var(--mode-walk);
+  --color-mode-mrt: var(--mode-mrt);
+  --color-mode-lrt: var(--mode-lrt);
+  --color-mode-krl: var(--mode-krl);
+  --color-mode-tj: var(--mode-tj);
+  --color-mode-mikrotrans: var(--mode-mikrotrans);
+  --color-mode-ojol-moto: var(--mode-ojol-moto);
+  --color-mode-ojol-car: var(--mode-ojol-car);
+}
+
+:root {
+  /* Core linen-harbour civic palette */
+  --p-bg: #f3f1ec;
+  --p-card: #fcfbf9;
+  --p-surface: #e6e2d9;
+  --p-surface-hover: #dbd6ca;
+  --p-ink: #1d2530;
+  --p-muted: #5a6270;
+  --p-accent: #2c5877;
+  --p-accent-hover: #21445d;
+  --p-accent-ink: #ffffff;
+  --p-action: #2c5877;
+  --p-line: rgba(29, 37, 48, 0.12);
+  --p-line-strong: rgba(29, 37, 48, 0.24);
+
+  /* Semantic wayfinding states (WCAG >= 4.5:1 text contrast on respective bg) */
+  --p-ok: #145c3b;
+  --p-ok-bg: #e4f2ea;
+  --p-warn: #8a4a04;
+  --p-warn-bg: #faeedc;
+  --p-danger: #9f2222;
+  --p-danger-bg: #f9e6e5;
+
+  /* Jakarta transit mode colors (zero violet/lavender) */
+  --mode-walk: #525c68;
+  --mode-mrt: #00668f;
+  --mode-lrt: #c83e37;
+  --mode-krl: #d13438;
+  --mode-tj: #0b63b6;
+  --mode-mikrotrans: #d97706;
+  --mode-ojol-moto: #15803d;
+  --mode-ojol-car: #0f766e;
+
+  /* Type & rhythm tokens */
+  --font-display: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-text: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Radii (soft civic hardware feel) */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-btn: 10px;
+  --r-pill: 999px;
+
+  /* Elevation — restrained civic hairline shadows (no drop-shadow soup) */
+  --shadow-panel: 0 1px 2px rgba(29, 37, 48, 0.06), 0 8px 24px rgba(29, 37, 48, 0.08);
+  --shadow-float: 0 1px 2px rgba(29, 37, 48, 0.06), 0 4px 12px rgba(29, 37, 48, 0.07);
+
+  /* Motion tokens (taste-skill motion.md) */
+  --m-in: 150ms;
+  --m-out: 120ms;
+  --m-press: 90ms;
+  --m-panel: 200ms;
+  --m-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --m-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Safe-area helpers */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
+  color-scheme: light;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    font-family: var(--font-text);
+    background-color: var(--p-bg);
+    color: var(--p-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--p-bg);
+    color: var(--p-ink);
+    font-size: 15px;
+    line-height: 1.45;
+    overscroll-behavior: none;
+  }
+
+  /* Focus ring: crisp, instant, zero animation (taste-skill motion.md) */
+  :focus-visible {
+    outline: 2px solid var(--p-action);
+    outline-offset: 2px;
+    transition: none !important;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+/* Utilities */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle civic scrollbars */
+.scroll-subtle {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(29, 37, 48, 0.2) transparent;
+}
+
+.scroll-subtle::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scroll-subtle::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll-subtle::-webkit-scrollbar-thumb {
+  background-color: rgba(29, 37, 48, 0.18);
+  border-radius: 999px;
+}
+
+.scroll-subtle::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(29, 37, 48, 0.32);
+}
+
+/* Hide scrollbars on horizontal chip strips while preserving touch/wheel scroll */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Skip link for keyboard navigation */
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 10px 14px;
+  border-radius: var(--r-sm);
+  background: var(--p-ink);
+  color: var(--p-card);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+/* MapLibre GL overrides to harmonize with DipJKT paper/hairline system */
+.maplibregl-map {
+  font-family: var(--font-text);
+  background-color: var(--p-bg);
+}
+
+.maplibregl-popup-content {
+  background: var(--p-card);
+  color: var(--p-ink);
+  border: 1px solid var(--p-line);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  box-shadow: var(--shadow-float);
+  font-family: var(--font-text);
+}
+
+.maplibregl-popup-anchor-bottom .maplibregl-popup-tip {
+  border-top-color: var(--p-card);
+}
+
+.maplibregl-popup-anchor-top .maplibregl-popup-tip {
+  border-bottom-color: var(--p-card);
+}
+
+.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--p-card);
+}
+
+.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--p-card);
+}
+
+.maplibregl-popup-close-button {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--p-muted);
+  font-size: 18px;
+  line-height: 1;
+  right: 4px;
+  top: 4px;
+}
+
+.maplibregl-popup-close-button:hover {
+  background: var(--p-surface);
+  color: var(--p-ink);
+}
+
+.maplibregl-ctrl-attrib {
+  font-size: 11px;
+  background-color: rgba(252, 251, 249, 0.86) !important;
+  color: var(--p-muted) !important;
+  border-top: 1px solid var(--p-line);
+  border-left: 1px solid var(--p-line);
+  border-top-left-radius: 6px;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: var(--p-ink) !important;
+}
+
+.maplibregl-ctrl-logo {
+  opacity: 0.72;
+}
+
+/* Mobile (<1024px): unlayered override beats maplibre-gl.css to keep OSM attribution
+   clear above mode pills & bottom sheet with a 44x44px centered tap target. Desktop untouched. */
+@media (max-width: 1023px) {
+  .maplibregl-ctrl-bottom-right {
+    left: 12px;
+    right: auto;
+    bottom: calc(var(--dip-map-bottom, 0px) + 64px);
+    z-index: 5;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl {
+    margin: 0;
+    float: left;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib.maplibregl-compact {
+    box-sizing: border-box;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: calc(100vw - 88px);
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--p-line);
+    border-radius: 999px;
+    background-color: rgba(252, 251, 249, 0.92) !important;
+    box-shadow: var(--shadow-float);
+    display: flex;
+    align-items: center;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib.maplibregl-compact.maplibregl-compact-show {
+    padding: 6px 14px 6px 44px;
+    border-radius: 22px;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib.maplibregl-compact::after {
+    content: none;
+    display: none;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib-button {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: auto;
+    transform: translateY(-50%);
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: transparent;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 20px 20px;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib-button:focus-visible {
+    outline: 2px solid var(--p-action);
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib-inner {
+    font-size: 11px;
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* Reduced motion respect (taste-skill motion.md) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

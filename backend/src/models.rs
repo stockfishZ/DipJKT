@@ -1,0 +1,492 @@
+use serde::{Deserialize, Serialize};
+
+/// Canonical engine identifier emitted by the Rust/Axum backend.
+pub const ENGINE_ID: &str = "rust-axum-v1";
+
+/// GeoJSON coordinate tuple: `[longitude, latitude]`.
+pub type Coord = [f64; 2];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Lang {
+    En,
+    Id,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitMode {
+    Walk,
+    Mrt,
+    Lrt,
+    Krl,
+    Tj,
+    Mikrotrans,
+    OjolMoto,
+    OjolCar,
+}
+
+impl TransitMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Walk => "walk",
+            Self::Mrt => "mrt",
+            Self::Lrt => "lrt",
+            Self::Krl => "krl",
+            Self::Tj => "tj",
+            Self::Mikrotrans => "mikrotrans",
+            Self::OjolMoto => "ojol_moto",
+            Self::OjolCar => "ojol_car",
+        }
+    }
+
+    pub fn is_public_transit(self) -> bool {
+        !matches!(self, Self::Walk | Self::OjolMoto | Self::OjolCar)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConditionId {
+    Raining,
+    HeavyBags,
+    InHurry,
+    AvoidCrowds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalizedText {
+    #[serde(rename = "en")]
+    pub en: String,
+    #[serde(rename = "id")]
+    pub id: String,
+}
+
+impl LocalizedText {
+    pub fn new(en: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            en: en.into(),
+            id: id.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stop {
+    pub id: String,
+    pub name: String,
+    pub mode: TransitMode,
+    pub coord: Coord,
+    pub district: String,
+    pub line_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_interchange: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatingHours {
+    /// Opening hour in 24h local Jakarta time (WIB), e.g. 5 or 5.5.
+    pub open: f64,
+    /// Closing hour in 24h local Jakarta time (WIB), e.g. 23 or 24.
+    pub close: f64,
+    #[serde(rename = "is24h", skip_serializing_if = "Option::is_none")]
+    pub is_24h: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitLine {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub mode: TransitMode,
+    pub color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_loop: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_way: Option<bool>,
+    pub operating_hours: OperatingHours,
+    pub headway_min: [u32; 2],
+    pub base_fare_idr: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fare_per_km_idr: Option<f64>,
+    pub paths: Vec<Vec<Coord>>,
+    pub stop_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction_note: Option<LocalizedText>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaceCategory {
+    Station,
+    Mall,
+    Campus,
+    Office,
+    Landmark,
+    Neighborhood,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub id: String,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub category: PlaceCategory,
+    pub district: String,
+    pub coord: Coord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickTrip {
+    pub id: String,
+    pub origin: RouteEndpoint,
+    pub destination: RouteEndpoint,
+    pub label: LocalizedText,
+    pub tag: LocalizedText,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    pub max_walk_meters: u32,
+    pub allow_ojol_moto: bool,
+    pub allow_ojol_car: bool,
+    pub max_budget_idr: Option<u64>,
+    pub max_transfers: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteEndpoint {
+    pub label: String,
+    pub coord: Coord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_pin_drop: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRequest {
+    pub origin: RouteEndpoint,
+    pub destination: RouteEndpoint,
+    pub preferences: Preferences,
+    #[serde(default)]
+    pub conditions: Vec<ConditionId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub departure_hour: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepLink {
+    pub gojek: String,
+    pub grab: String,
+    pub target_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteLeg {
+    pub id: String,
+    pub mode: TransitMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_name: Option<String>,
+    pub color: String,
+    pub from_name: String,
+    pub to_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_count: Option<u32>,
+    pub distance_meters: u32,
+    pub duration_min: [u32; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_min: Option<[u32; 2]>,
+    pub fare_idr: [u64; 2],
+    pub geometry: Vec<Coord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_hail_anywhere: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction_hint: Option<LocalizedText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_confidence_wait: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_warning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deep_link: Option<DeepLink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleKey {
+    MaxWalk,
+    OjolMoto,
+    OjolCar,
+    MaxBudget,
+    MaxTransfers,
+    ConditionConflict,
+    NightService,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleSeverity {
+    Soft,
+    Hard,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleViolation {
+    pub rule: RuleKey,
+    pub severity: RuleSeverity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_value: Option<u64>,
+    pub summary: LocalizedText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteTier {
+    BestMatch,
+    CloseAlternative,
+    Fallback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteTag {
+    Fastest,
+    Cheapest,
+    LeastWalk,
+    FewestTransfers,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteOption {
+    pub id: String,
+    pub tier: RouteTier,
+    pub legs: Vec<RouteLeg>,
+    pub total_duration_min: [u32; 2],
+    pub total_fare_idr: [u64; 2],
+    pub total_walk_meters: u32,
+    pub transfers: u32,
+    pub violations: Vec<RuleViolation>,
+    pub tags: Vec<RouteTag>,
+    pub score: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_note: Option<LocalizedText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteResponse {
+    pub request: RouteRequest,
+    pub routes: Vec<RouteOption>,
+    pub conflict_notes: Vec<LocalizedText>,
+    pub is_after_hours: bool,
+    pub generated_at: String,
+    pub engine: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MistakeCategory {
+    WrongStop,
+    MissingRoute,
+    ClosedEntrance,
+    BadEstimate,
+    Other,
+}
+
+impl MistakeCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WrongStop => "wrongStop",
+            Self::MissingRoute => "missingRoute",
+            Self::ClosedEntrance => "closedEntrance",
+            Self::BadEstimate => "badEstimate",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse_wire(s: &str) -> Option<Self> {
+        match s {
+            "wrongStop" => Some(Self::WrongStop),
+            "missingRoute" => Some(Self::MissingRoute),
+            "closedEntrance" => Some(Self::ClosedEntrance),
+            "badEstimate" => Some(Self::BadEstimate),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistakeReport {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_summary: Option<String>,
+    pub category: MistakeCategory,
+    pub note: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitNetworkPayload {
+    pub version: String,
+    pub updated_at: String,
+    pub lines: Vec<TransitLine>,
+    pub stops: Vec<Stop>,
+    pub crowded_hub_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacesPayload {
+    pub version: String,
+    pub places: Vec<Place>,
+    pub featured_place_ids: Vec<String>,
+    pub quick_trips: Vec<QuickTrip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub status: String,
+    pub engine: String,
+    pub version: String,
+    pub stop_count: usize,
+    pub line_count: usize,
+    pub place_count: usize,
+    pub report_count: u64,
+    pub jakarta_hour: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportCreateRequest {
+    #[serde(default)]
+    pub route_id: Option<String>,
+    #[serde(default)]
+    pub route_summary: Option<String>,
+    pub category: MistakeCategory,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportCreateResponse {
+    pub report: MistakeReport,
+    pub total_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportCountResponse {
+    pub total_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportsListResponse {
+    pub reports: Vec<MistakeReport>,
+    pub total_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceSearchResponse {
+    pub query: String,
+    pub results: Vec<Place>,
+    pub source: String,
+    pub unsolved_notice: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiErrorBody {
+    pub error: String,
+    pub code: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_names_match_typescript_contract() {
+        let hours = OperatingHours {
+            open: 0.0,
+            close: 24.0,
+            is_24h: Some(true),
+        };
+        let v = serde_json::to_value(&hours).expect("serialize hours");
+        assert_eq!(v["is24h"], true);
+
+        assert_eq!(
+            serde_json::to_string(&TransitMode::OjolMoto).unwrap(),
+            "\"ojol_moto\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TransitMode::OjolCar).unwrap(),
+            "\"ojol_car\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ConditionId::HeavyBags).unwrap(),
+            "\"heavyBags\""
+        );
+        assert_eq!(
+            serde_json::to_string(&RouteTier::CloseAlternative).unwrap(),
+            "\"close_alternative\""
+        );
+        assert_eq!(
+            serde_json::to_string(&RuleKey::ConditionConflict).unwrap(),
+            "\"conditionConflict\""
+        );
+        assert_eq!(
+            serde_json::to_string(&RouteTag::FewestTransfers).unwrap(),
+            "\"fewestTransfers\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MistakeCategory::ClosedEntrance).unwrap(),
+            "\"closedEntrance\""
+        );
+    }
+
+    #[test]
+    fn localized_text_uses_en_and_id() {
+        let txt = LocalizedText::new("Hello", "Halo");
+        let v = serde_json::to_value(&txt).expect("serialize localized");
+        assert_eq!(v["en"], "Hello");
+        assert_eq!(v["id"], "Halo");
+    }
+
+    #[test]
+    fn preferences_preserves_null_limits() {
+        let prefs = Preferences {
+            max_walk_meters: 1000,
+            allow_ojol_moto: true,
+            allow_ojol_car: false,
+            max_budget_idr: None,
+            max_transfers: None,
+        };
+        let v = serde_json::to_value(&prefs).expect("serialize prefs");
+        assert!(v.get("maxBudgetIdr").is_some_and(|x| x.is_null()));
+        assert!(v.get("maxTransfers").is_some_and(|x| x.is_null()));
+    }
+}

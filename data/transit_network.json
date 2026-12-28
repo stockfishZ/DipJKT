@@ -1,0 +1,3132 @@
+{
+  "version": "1.0.0",
+  "updatedAt": "2026-12-28",
+  "lines": [
+    {
+      "id": "mrt-ns",
+      "code": "MRT",
+      "name": "MRT North–South Line",
+      "mode": "mrt",
+      "color": "#00668F",
+      "operatingHours": {
+        "open": 5,
+        "close": 24
+      },
+      "headwayMin": [
+        5,
+        10
+      ],
+      "baseFareIdr": 3000,
+      "farePerKmIdr": 750,
+      "paths": [
+        [
+          [
+            106.7749,
+            -6.2895
+          ],
+          [
+            106.7924,
+            -6.2925
+          ],
+          [
+            106.7973,
+            -6.2783
+          ],
+          [
+            106.7973,
+            -6.2667
+          ],
+          [
+            106.7972,
+            -6.2558
+          ],
+          [
+            106.7981,
+            -6.2445
+          ],
+          [
+            106.7985,
+            -6.2387
+          ],
+          [
+            106.8025,
+            -6.2267
+          ],
+          [
+            106.8087,
+            -6.2225
+          ],
+          [
+            106.8179,
+            -6.215
+          ],
+          [
+            106.8216,
+            -6.2088
+          ],
+          [
+            106.8228,
+            -6.2008
+          ],
+          [
+            106.823,
+            -6.1919
+          ]
+        ]
+      ],
+      "stopIds": [
+        "mrt-lebak-bulus",
+        "mrt-fatmawati",
+        "mrt-cipete-raya",
+        "mrt-haji-nawi",
+        "mrt-blok-a",
+        "mrt-blok-m",
+        "mrt-asean",
+        "mrt-senayan",
+        "mrt-istora",
+        "mrt-bendungan-hilir",
+        "mrt-setiabudi",
+        "mrt-dukuh-atas",
+        "mrt-bundaran-hi"
+      ],
+      "directionNote": {
+        "en": "Trains run every 5–10 min between Lebak Bulus and Bundaran HI.",
+        "id": "Kereta berangkat tiap 5–10 menit antara Lebak Bulus dan Bundaran HI."
+      }
+    },
+    {
+      "id": "lrt-jkt",
+      "code": "LRT JKT",
+      "name": "LRT Jakarta (Pegangsaan Dua–Velodrome)",
+      "mode": "lrt",
+      "color": "#C83E37",
+      "operatingHours": {
+        "open": 5.5,
+        "close": 23
+      },
+      "headwayMin": [
+        10,
+        10
+      ],
+      "baseFareIdr": 5000,
+      "paths": [
+        [
+          [
+            106.9125,
+            -6.1563
+          ],
+          [
+            106.9061,
+            -6.1578
+          ],
+          [
+            106.9001,
+            -6.1653
+          ],
+          [
+            106.895,
+            -6.1763
+          ],
+          [
+            106.892,
+            -6.1835
+          ],
+          [
+            106.8913,
+            -6.1932
+          ]
+        ]
+      ],
+      "stopIds": [
+        "lrtj-pegangsaan-dua",
+        "lrtj-boulevard-utara",
+        "lrtj-boulevard-selatan",
+        "lrtj-pulomas",
+        "lrtj-equestrian",
+        "lrtj-velodrome"
+      ],
+      "directionNote": {
+        "en": "Flat Rp5k fare. Connects directly to Velodrome & Pulomas Mikrotrans.",
+        "id": "Tarif datar Rp5rb. Terhubung ke Velodrome & Mikrotrans Pulomas."
+      }
+    },
+    {
+      "id": "lrt-jb",
+      "code": "LRT JB",
+      "name": "LRT Jabodebek (Dukuh Atas–Cawang–TMII)",
+      "mode": "lrt",
+      "color": "#9A3412",
+      "operatingHours": {
+        "open": 5.5,
+        "close": 22.5
+      },
+      "headwayMin": [
+        8,
+        15
+      ],
+      "baseFareIdr": 5000,
+      "farePerKmIdr": 700,
+      "paths": [
+        [
+          [
+            106.8256,
+            -6.2044
+          ],
+          [
+            106.8286,
+            -6.2096
+          ],
+          [
+            106.8321,
+            -6.2216
+          ],
+          [
+            106.8336,
+            -6.2286
+          ],
+          [
+            106.8375,
+            -6.2385
+          ],
+          [
+            106.8434,
+            -6.243
+          ],
+          [
+            106.8588,
+            -6.2431
+          ],
+          [
+            106.8661,
+            -6.2448
+          ],
+          [
+            106.8716,
+            -6.2458
+          ],
+          [
+            106.8758,
+            -6.2562
+          ],
+          [
+            106.8805,
+            -6.274
+          ],
+          [
+            106.8856,
+            -6.2918
+          ]
+        ]
+      ],
+      "stopIds": [
+        "lrtb-dukuh-atas",
+        "lrtb-setiabudi",
+        "lrtb-rasuna-said",
+        "lrtb-kuningan",
+        "lrtb-pancoran",
+        "lrtb-cikoko",
+        "lrtb-ciliwung",
+        "lrtb-cawang",
+        "lrtb-tmii"
+      ],
+      "directionNote": {
+        "en": "Core DKI segment along Rasuna Said and MT Haryono toward Taman Mini.",
+        "id": "Segmen inti DKI sepanjang Rasuna Said & MT Haryono ke arah TMII."
+      }
+    },
+    {
+      "id": "krl-bogor",
+      "code": "KRL B",
+      "name": "KRL Bogor Line (Jakarta Kota–Pasar Minggu)",
+      "mode": "krl",
+      "color": "#D13438",
+      "operatingHours": {
+        "open": 4.5,
+        "close": 23.5
+      },
+      "headwayMin": [
+        6,
+        12
+      ],
+      "baseFareIdr": 3000,
+      "paths": [
+        [
+          [
+            106.8146,
+            -6.1376
+          ],
+          [
+            106.8232,
+            -6.1415
+          ],
+          [
+            106.827,
+            -6.1497
+          ],
+          [
+            106.8277,
+            -6.1604
+          ],
+          [
+            106.8304,
+            -6.1667
+          ],
+          [
+            106.8325,
+            -6.186
+          ],
+          [
+            106.8414,
+            -6.1986
+          ],
+          [
+            106.8502,
+            -6.2098
+          ],
+          [
+            106.8581,
+            -6.2261
+          ],
+          [
+            106.8586,
+            -6.2427
+          ],
+          [
+            106.8551,
+            -6.2552
+          ],
+          [
+            106.8518,
+            -6.2627
+          ],
+          [
+            106.8446,
+            -6.2844
+          ]
+        ]
+      ],
+      "stopIds": [
+        "krl-jakarta-kota",
+        "krl-jayakarta",
+        "krl-mangga-besar",
+        "krl-sawah-besar",
+        "krl-juanda",
+        "krl-gondangdia",
+        "krl-cikini",
+        "krl-manggarai",
+        "krl-tebet",
+        "krl-cawang",
+        "krl-duren-kalibata",
+        "krl-pasar-minggu-baru",
+        "krl-pasar-minggu"
+      ],
+      "directionNote": {
+        "en": "Check platform screen: northbound goes to Jakarta Kota, southbound to Manggarai/Pasar Minggu.",
+        "id": "Cek papan peron: ke utara arah Jakarta Kota, ke selatan arah Manggarai/Pasar Minggu."
+      }
+    },
+    {
+      "id": "krl-loop",
+      "code": "KRL C",
+      "name": "KRL Cikarang Loop (Core Ring)",
+      "mode": "krl",
+      "color": "#B91C1C",
+      "isLoop": true,
+      "oneWay": false,
+      "operatingHours": {
+        "open": 4.5,
+        "close": 23.5
+      },
+      "headwayMin": [
+        8,
+        15
+      ],
+      "baseFareIdr": 3000,
+      "paths": [
+        [
+          [
+            106.8286,
+            -6.1325
+          ],
+          [
+            106.8364,
+            -6.1449
+          ],
+          [
+            106.8416,
+            -6.1618
+          ],
+          [
+            106.8444,
+            -6.1743
+          ],
+          [
+            106.8561,
+            -6.1939
+          ],
+          [
+            106.8705,
+            -6.2151
+          ],
+          [
+            106.8502,
+            -6.2098
+          ],
+          [
+            106.8232,
+            -6.2023
+          ],
+          [
+            106.8159,
+            -6.2007
+          ],
+          [
+            106.8108,
+            -6.1856
+          ],
+          [
+            106.8015,
+            -6.1553
+          ],
+          [
+            106.8009,
+            -6.1449
+          ],
+          [
+            106.8286,
+            -6.1325
+          ]
+        ]
+      ],
+      "stopIds": [
+        "krl-kampung-bandan",
+        "krl-rajawali",
+        "krl-kemayoran",
+        "krl-pasar-senen",
+        "krl-kramat",
+        "krl-jatinegara",
+        "krl-manggarai",
+        "krl-sudirman",
+        "krl-karet",
+        "krl-tanah-abang",
+        "krl-duri",
+        "krl-angke"
+      ],
+      "directionNote": {
+        "en": "Runs both directions around Central Jakarta via Manggarai, Sudirman, Tanah Abang & Pasar Senen.",
+        "id": "Berjalan dua arah memutar Jakarta Pusat lewat Manggarai, Sudirman, Tanah Abang & Pasar Senen."
+      }
+    },
+    {
+      "id": "krl-rangkas",
+      "code": "KRL R",
+      "name": "KRL Rangkasbitung (Tanah Abang–Kebayoran)",
+      "mode": "krl",
+      "color": "#DC2626",
+      "operatingHours": {
+        "open": 4.5,
+        "close": 23.5
+      },
+      "headwayMin": [
+        8,
+        14
+      ],
+      "baseFareIdr": 3000,
+      "paths": [
+        [
+          [
+            106.8108,
+            -6.1856
+          ],
+          [
+            106.7975,
+            -6.2073
+          ],
+          [
+            106.7824,
+            -6.237
+          ]
+        ]
+      ],
+      "stopIds": [
+        "krl-tanah-abang",
+        "krl-palmerah",
+        "krl-kebayoran"
+      ]
+    },
+    {
+      "id": "tj-1",
+      "code": "TJ 1",
+      "name": "TransJakarta Cor. 1 (Blok M–Kota)",
+      "mode": "tj",
+      "color": "#0B63B6",
+      "operatingHours": {
+        "open": 0,
+        "close": 24,
+        "is24h": true
+      },
+      "headwayMin": [
+        4,
+        10
+      ],
+      "baseFareIdr": 3500,
+      "paths": [
+        [
+          [
+            106.7995,
+            -6.2435
+          ],
+          [
+            106.7988,
+            -6.2392
+          ],
+          [
+            106.8016,
+            -6.228
+          ],
+          [
+            106.8047,
+            -6.2244
+          ],
+          [
+            106.811,
+            -6.2207
+          ],
+          [
+            106.817,
+            -6.2152
+          ],
+          [
+            106.8204,
+            -6.2098
+          ],
+          [
+            106.8225,
+            -6.2013
+          ],
+          [
+            106.8229,
+            -6.1955
+          ],
+          [
+            106.8231,
+            -6.1916
+          ],
+          [
+            106.8231,
+            -6.1865
+          ],
+          [
+            106.8231,
+            -6.1822
+          ],
+          [
+            106.8227,
+            -6.1763
+          ],
+          [
+            106.8205,
+            -6.1665
+          ],
+          [
+            106.8189,
+            -6.1597
+          ],
+          [
+            106.8175,
+            -6.151
+          ],
+          [
+            106.8154,
+            -6.1445
+          ],
+          [
+            106.8141,
+            -6.1369
+          ]
+        ]
+      ],
+      "stopIds": [
+        "tj-blok-m",
+        "tj-asean",
+        "tj-bundaran-senayan",
+        "tj-gbk",
+        "tj-polda",
+        "tj-benhil",
+        "tj-karet",
+        "tj-dukuh-atas",
+        "tj-tosari",
+        "tj-bundaran-hi",
+        "tj-mh-thamrin",
+        "tj-kebon-sirih",
+        "tj-monas",
+        "tj-harmoni",
+        "tj-sawah-besar",
+        "tj-mangga-besar",
+        "tj-glodok",
+        "tj-kota"
+      ],
+      "directionNote": {
+        "en": "24-hour spine corridor along Sudirman–Thamrin (AMARI night buses run ~every 20–30 min).",
+        "id": "Koridor utama 24 jam lewat Sudirman–Thamrin (bus malam AMARI tiap ~20–30 menit)."
+      }
+    },
+    {
+      "id": "tj-6",
+      "code": "TJ 6",
+      "name": "TransJakarta Cor. 6 (Ragunan–Galunggung)",
+      "mode": "tj",
+      "color": "#0B63B6",
+      "operatingHours": {
+        "open": 5,
+        "close": 22
+      },
+      "headwayMin": [
+        5,
+        12
+      ],
+      "baseFareIdr": 3500,
+      "paths": [
+        [
+          [
+            106.8213,
+            -6.306
+          ],
+          [
+            106.8233,
+            -6.2925
+          ],
+          [
+            106.8273,
+            -6.2808
+          ],
+          [
+            106.8294,
+            -6.2725
+          ],
+          [
+            106.8297,
+            -6.2598
+          ],
+          [
+            106.8274,
+            -6.2423
+          ],
+          [
+            106.83,
+            -6.2314
+          ],
+          [
+            106.8315,
+            -6.2248
+          ],
+          [
+            106.8308,
+            -6.2174
+          ],
+          [
+            106.8295,
+            -6.2116
+          ],
+          [
+            106.8251,
+            -6.2041
+          ]
+        ]
+      ],
+      "stopIds": [
+        "tj-ragunan",
+        "tj-deptan",
+        "tj-jatipadang",
+        "tj-pejaten",
+        "tj-warung-jati",
+        "tj-mampang",
+        "tj-kuningan-timur",
+        "tj-patra-kuningan",
+        "tj-kuningan-madya",
+        "tj-setiabudi-utara",
+        "tj-galunggung"
+      ]
+    },
+    {
+      "id": "tj-9",
+      "code": "TJ 9",
+      "name": "TransJakarta Cor. 9 (Pinang Ranti–Pluit)",
+      "mode": "tj",
+      "color": "#0B63B6",
+      "operatingHours": {
+        "open": 0,
+        "close": 24,
+        "is24h": true
+      },
+      "headwayMin": [
+        6,
+        12
+      ],
+      "baseFareIdr": 3500,
+      "paths": [
+        [
+          [
+            106.8898,
+            -6.2916
+          ],
+          [
+            106.8832,
+            -6.2865
+          ],
+          [
+            106.8722,
+            -6.2494
+          ],
+          [
+            106.8586,
+            -6.2435
+          ],
+          [
+            106.8432,
+            -6.2428
+          ],
+          [
+            106.8275,
+            -6.2414
+          ],
+          [
+            106.8213,
+            -6.2377
+          ],
+          [
+            106.8142,
+            -6.2215
+          ],
+          [
+            106.8012,
+            -6.2014
+          ],
+          [
+            106.7972,
+            -6.1895
+          ],
+          [
+            106.7897,
+            -6.1669
+          ],
+          [
+            106.7918,
+            -6.1536
+          ],
+          [
+            106.7918,
+            -6.1277
+          ]
+        ]
+      ],
+      "stopIds": [
+        "tj-pinang-ranti",
+        "tj-garuda-tmii",
+        "tj-cawang-central",
+        "tj-cikoko",
+        "tj-pancoran",
+        "tj-tegal-parang",
+        "tj-kuningan-barat",
+        "tj-semanggi",
+        "tj-petamburan",
+        "tj-slipi",
+        "tj-grogol",
+        "tj-latumeten",
+        "tj-pluit"
+      ],
+      "directionNote": {
+        "en": "24-hour cross-city corridor via Gatot Subroto & Grogol (AMARI night service active).",
+        "id": "Koridor lintas kota 24 jam via Gatot Subroto & Grogol (layanan malam AMARI aktif)."
+      }
+    },
+    {
+      "id": "tj-13",
+      "code": "TJ 13",
+      "name": "TransJakarta Cor. 13 (Velbak–CSW–Tendean)",
+      "mode": "tj",
+      "color": "#0B63B6",
+      "operatingHours": {
+        "open": 5,
+        "close": 22
+      },
+      "headwayMin": [
+        6,
+        12
+      ],
+      "baseFareIdr": 3500,
+      "paths": [
+        [
+          [
+            106.7834,
+            -6.2385
+          ],
+          [
+            106.7905,
+            -6.241
+          ],
+          [
+            106.7988,
+            -6.2392
+          ],
+          [
+            106.8087,
+            -6.2398
+          ],
+          [
+            106.8146,
+            -6.2393
+          ],
+          [
+            106.8235,
+            -6.2403
+          ]
+        ]
+      ],
+      "stopIds": [
+        "tj-velbak",
+        "tj-mayestik",
+        "tj-asean",
+        "tj-tirtayasa",
+        "tj-rawa-barat",
+        "tj-tendean"
+      ],
+      "directionNote": {
+        "en": "Elevated BRT corridor — faster than street traffic around Blok M and Tendean.",
+        "id": "Jalur layang BRT — bebas macet di sekitar Blok M dan Tendean."
+      }
+    },
+    {
+      "id": "tj-1p",
+      "code": "TJ 1P",
+      "name": "TransJakarta Feeder 1P (Senen–Blok M)",
+      "mode": "tj",
+      "color": "#1E73BE",
+      "operatingHours": {
+        "open": 5,
+        "close": 21.5
+      },
+      "headwayMin": [
+        10,
+        18
+      ],
+      "baseFareIdr": 3500,
+      "paths": [
+        [
+          [
+            106.8442,
+            -6.175
+          ],
+          [
+            106.8339,
+            -6.182
+          ],
+          [
+            106.8286,
+            -6.1812
+          ],
+          [
+            106.8237,
+            -6.1874
+          ],
+          [
+            106.8231,
+            -6.1916
+          ],
+          [
+            106.8047,
+            -6.2244
+          ],
+          [
+            106.7995,
+            -6.2435
+          ]
+        ]
+      ],
+      "stopIds": [
+        "tj-pasar-senen-f",
+        "tj-tugu-tani",
+        "tj-balai-kota",
+        "tj-sarinah-f",
+        "tj-bundaran-hi",
+        "tj-gbk",
+        "tj-blok-m"
+      ]
+    },
+    {
+      "id": "tj-4c",
+      "code": "TJ 4C",
+      "name": "TransJakarta Feeder 4C (Velodrome–Bundaran HI)",
+      "mode": "tj",
+      "color": "#1E73BE",
+      "operatingHours": {
+        "open": 5.5,
+        "close": 21.5
+      },
+      "headwayMin": [
+        12,
+        20
+      ],
+      "baseFareIdr": 3500,
+      "paths": [
+        [
+          [
+            106.8911,
+            -6.1939
+          ],
+          [
+            106.8855,
+            -6.1938
+          ],
+          [
+            106.8668,
+            -6.1928
+          ],
+          [
+            106.8576,
+            -6.1984
+          ],
+          [
+            106.8495,
+            -6.2082
+          ],
+          [
+            106.8308,
+            -6.2174
+          ],
+          [
+            106.8229,
+            -6.1955
+          ],
+          [
+            106.8231,
+            -6.1916
+          ]
+        ]
+      ],
+      "stopIds": [
+        "tj-velodrome-f",
+        "tj-arion",
+        "tj-pramuka",
+        "tj-matraman",
+        "tj-manggarai-f",
+        "tj-kuningan-madya",
+        "tj-tosari",
+        "tj-bundaran-hi"
+      ]
+    },
+    {
+      "id": "jak-31",
+      "code": "JAK 31",
+      "name": "Mikrotrans Kemang Loop (One-Way)",
+      "mode": "mikrotrans",
+      "color": "#D97706",
+      "isLoop": true,
+      "oneWay": true,
+      "operatingHours": {
+        "open": 5,
+        "close": 22
+      },
+      "headwayMin": [
+        10,
+        24
+      ],
+      "baseFareIdr": 0,
+      "paths": [
+        [
+          [
+            106.7998,
+            -6.244
+          ],
+          [
+            106.8012,
+            -6.2491
+          ],
+          [
+            106.8035,
+            -6.2528
+          ],
+          [
+            106.8091,
+            -6.2542
+          ],
+          [
+            106.8142,
+            -6.2535
+          ],
+          [
+            106.8148,
+            -6.261
+          ],
+          [
+            106.8154,
+            -6.2682
+          ],
+          [
+            106.818,
+            -6.2712
+          ],
+          [
+            106.8206,
+            -6.268
+          ],
+          [
+            106.8214,
+            -6.2618
+          ],
+          [
+            106.8229,
+            -6.2532
+          ],
+          [
+            106.8232,
+            -6.245
+          ],
+          [
+            106.8178,
+            -6.2415
+          ],
+          [
+            106.8105,
+            -6.2412
+          ],
+          [
+            106.8042,
+            -6.2422
+          ],
+          [
+            106.7998,
+            -6.244
+          ]
+        ]
+      ],
+      "stopIds": [
+        "mik-km-blok-m",
+        "mik-km-dharmawangsa",
+        "mik-km-kemang-utara",
+        "mik-km-kemang-raya",
+        "mik-km-kemang-selatan",
+        "mik-km-kemang-timur",
+        "mik-km-bangka",
+        "mik-km-wolter"
+      ],
+      "directionNote": {
+        "en": "One-way clockwise loop. Hail from the left curb heading south on Jl. Kemang Raya, or northbound along Kemang Timur.",
+        "id": "Rute melingkar satu arah searah jarum jam. Setop dari sisi kiri arah selatan di Jl. Kemang Raya, atau arah utara di Kemang Timur."
+      }
+    },
+    {
+      "id": "jak-42",
+      "code": "JAK 42",
+      "name": "Mikrotrans Tebet–Kokas Loop (One-Way)",
+      "mode": "mikrotrans",
+      "color": "#D97706",
+      "isLoop": true,
+      "oneWay": true,
+      "operatingHours": {
+        "open": 5,
+        "close": 22
+      },
+      "headwayMin": [
+        8,
+        22
+      ],
+      "baseFareIdr": 0,
+      "paths": [
+        [
+          [
+            106.858,
+            -6.2266
+          ],
+          [
+            106.8548,
+            -6.2294
+          ],
+          [
+            106.8508,
+            -6.2314
+          ],
+          [
+            106.8529,
+            -6.2377
+          ],
+          [
+            106.849,
+            -6.2382
+          ],
+          [
+            106.8442,
+            -6.2345
+          ],
+          [
+            106.8424,
+            -6.2296
+          ],
+          [
+            106.8424,
+            -6.2244
+          ],
+          [
+            106.8469,
+            -6.2236
+          ],
+          [
+            106.8515,
+            -6.2242
+          ],
+          [
+            106.8562,
+            -6.225
+          ],
+          [
+            106.858,
+            -6.2266
+          ]
+        ]
+      ],
+      "stopIds": [
+        "mik-tb-stasiun",
+        "mik-tb-barat",
+        "mik-tb-ecopark",
+        "mik-tb-soepomo",
+        "mik-tb-kokas",
+        "mik-tb-utara"
+      ],
+      "directionNote": {
+        "en": "One-way clockwise loop. Outside Kota Kasablanka, wait on the north curb heading east toward Tebet Station.",
+        "id": "Rute melingkar satu arah searah jarum jam. Di depan Kota Kasablanka, tunggu di sisi utara arah timur ke Stasiun Tebet."
+      }
+    },
+    {
+      "id": "jak-18",
+      "code": "JAK 18",
+      "name": "Mikrotrans Setiabudi–Kuningan Loop (One-Way)",
+      "mode": "mikrotrans",
+      "color": "#D97706",
+      "isLoop": true,
+      "oneWay": true,
+      "operatingHours": {
+        "open": 5,
+        "close": 22
+      },
+      "headwayMin": [
+        10,
+        22
+      ],
+      "baseFareIdr": 0,
+      "paths": [
+        [
+          [
+            106.8224,
+            -6.2046
+          ],
+          [
+            106.8226,
+            -6.2122
+          ],
+          [
+            106.824,
+            -6.2188
+          ],
+          [
+            106.8247,
+            -6.2252
+          ],
+          [
+            106.827,
+            -6.2286
+          ],
+          [
+            106.8306,
+            -6.2298
+          ],
+          [
+            106.8333,
+            -6.2291
+          ],
+          [
+            106.8344,
+            -6.2236
+          ],
+          [
+            106.8342,
+            -6.2176
+          ],
+          [
+            106.8332,
+            -6.2116
+          ],
+          [
+            106.8318,
+            -6.2072
+          ],
+          [
+            106.8286,
+            -6.2063
+          ],
+          [
+            106.825,
+            -6.2054
+          ],
+          [
+            106.8224,
+            -6.2046
+          ]
+        ]
+      ],
+      "stopIds": [
+        "mik-kn-setiabudi",
+        "mik-kn-karet",
+        "mik-kn-mega",
+        "mik-kn-lrt",
+        "mik-kn-epicentrum",
+        "mik-kn-pasar-fest",
+        "mik-kn-halimun"
+      ],
+      "directionNote": {
+        "en": "One-way counter-west loop around Mega Kuningan. On Jl. Rasuna Said, hail from the west curb moving north to Setiabudi.",
+        "id": "Rute melingkar satu arah melewati Mega Kuningan. Di Jl. Rasuna Said, setop dari sisi barat arah utara ke Setiabudi."
+      }
+    },
+    {
+      "id": "jak-24",
+      "code": "JAK 24",
+      "name": "Mikrotrans Rawamangun–Pulomas Loop (One-Way)",
+      "mode": "mikrotrans",
+      "color": "#D97706",
+      "isLoop": true,
+      "oneWay": true,
+      "operatingHours": {
+        "open": 5,
+        "close": 22
+      },
+      "headwayMin": [
+        8,
+        22
+      ],
+      "baseFareIdr": 0,
+      "paths": [
+        [
+          [
+            106.8913,
+            -6.193
+          ],
+          [
+            106.8958,
+            -6.1943
+          ],
+          [
+            106.8992,
+            -6.194
+          ],
+          [
+            106.9016,
+            -6.1896
+          ],
+          [
+            106.9012,
+            -6.1846
+          ],
+          [
+            106.8986,
+            -6.1794
+          ],
+          [
+            106.895,
+            -6.1765
+          ],
+          [
+            106.8892,
+            -6.1796
+          ],
+          [
+            106.8832,
+            -6.1865
+          ],
+          [
+            106.8794,
+            -6.1916
+          ],
+          [
+            106.8794,
+            -6.1942
+          ],
+          [
+            106.8852,
+            -6.1941
+          ],
+          [
+            106.8913,
+            -6.193
+          ]
+        ]
+      ],
+      "stopIds": [
+        "mik-rw-velodrome",
+        "mik-rw-pemuda",
+        "mik-rw-kayu-putih",
+        "mik-rw-pulomas",
+        "mik-rw-paus",
+        "mik-rw-unj"
+      ],
+      "directionNote": {
+        "en": "One-way counter-clockwise loop. Hail from the north curb on Jl. Pemuda heading toward Pulomas, or south curb by UNJ heading to Velodrome.",
+        "id": "Rute melingkar satu arah berlawanan jarum jam. Setop di sisi utara Jl. Pemuda arah Pulomas, atau sisi selatan dekat UNJ arah Velodrome."
+      }
+    }
+  ],
+  "stops": [
+    {
+      "id": "mrt-lebak-bulus",
+      "name": "Lebak Bulus Grab",
+      "mode": "mrt",
+      "coord": [
+        106.7749,
+        -6.2895
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-fatmawati",
+      "name": "Fatmawati Indomaret",
+      "mode": "mrt",
+      "coord": [
+        106.7924,
+        -6.2925
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-cipete-raya",
+      "name": "Cipete Raya",
+      "mode": "mrt",
+      "coord": [
+        106.7973,
+        -6.2783
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-haji-nawi",
+      "name": "Haji Nawi",
+      "mode": "mrt",
+      "coord": [
+        106.7973,
+        -6.2667
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-blok-a",
+      "name": "Blok A",
+      "mode": "mrt",
+      "coord": [
+        106.7972,
+        -6.2558
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-blok-m",
+      "name": "Blok M BCA",
+      "mode": "mrt",
+      "coord": [
+        106.7981,
+        -6.2445
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-asean",
+      "name": "ASEAN",
+      "mode": "mrt",
+      "coord": [
+        106.7985,
+        -6.2387
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-senayan",
+      "name": "Senayan Mastercard",
+      "mode": "mrt",
+      "coord": [
+        106.8025,
+        -6.2267
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-istora",
+      "name": "Istora Mandiri",
+      "mode": "mrt",
+      "coord": [
+        106.8087,
+        -6.2225
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-bendungan-hilir",
+      "name": "Bendungan Hilir",
+      "mode": "mrt",
+      "coord": [
+        106.8179,
+        -6.215
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-setiabudi",
+      "name": "Setiabudi Astra",
+      "mode": "mrt",
+      "coord": [
+        106.8216,
+        -6.2088
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-dukuh-atas",
+      "name": "Dukuh Atas BNI",
+      "mode": "mrt",
+      "coord": [
+        106.8228,
+        -6.2008
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "mrt-bundaran-hi",
+      "name": "Bundaran HI",
+      "mode": "mrt",
+      "coord": [
+        106.823,
+        -6.1919
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "mrt-ns"
+      ]
+    },
+    {
+      "id": "lrtj-pegangsaan-dua",
+      "name": "Pegangsaan Dua LRT",
+      "mode": "lrt",
+      "coord": [
+        106.9125,
+        -6.1563
+      ],
+      "district": "North Jakarta",
+      "lineIds": [
+        "lrt-jkt"
+      ]
+    },
+    {
+      "id": "lrtj-boulevard-utara",
+      "name": "Boulevard Utara LRT",
+      "mode": "lrt",
+      "coord": [
+        106.9061,
+        -6.1578
+      ],
+      "district": "North Jakarta",
+      "lineIds": [
+        "lrt-jkt"
+      ]
+    },
+    {
+      "id": "lrtj-boulevard-selatan",
+      "name": "Boulevard Selatan LRT",
+      "mode": "lrt",
+      "coord": [
+        106.9001,
+        -6.1653
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "lrt-jkt"
+      ]
+    },
+    {
+      "id": "lrtj-pulomas",
+      "name": "Pulomas LRT",
+      "mode": "lrt",
+      "coord": [
+        106.895,
+        -6.1763
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jkt"
+      ]
+    },
+    {
+      "id": "lrtj-equestrian",
+      "name": "Equestrian LRT",
+      "mode": "lrt",
+      "coord": [
+        106.892,
+        -6.1835
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "lrt-jkt"
+      ]
+    },
+    {
+      "id": "lrtj-velodrome",
+      "name": "Velodrome LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8913,
+        -6.1932
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jkt"
+      ]
+    },
+    {
+      "id": "lrtb-dukuh-atas",
+      "name": "Dukuh Atas LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8256,
+        -6.2044
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-setiabudi",
+      "name": "Setiabudi LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8286,
+        -6.2096
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-rasuna-said",
+      "name": "Rasuna Said LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8321,
+        -6.2216
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-kuningan",
+      "name": "Kuningan LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8336,
+        -6.2286
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-pancoran",
+      "name": "Pancoran LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8434,
+        -6.243
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-cikoko",
+      "name": "Cikoko LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8588,
+        -6.2431
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-ciliwung",
+      "name": "Ciliwung LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8661,
+        -6.2448
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-cawang",
+      "name": "Cawang LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8716,
+        -6.2458
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "lrtb-tmii",
+      "name": "TMII LRT",
+      "mode": "lrt",
+      "coord": [
+        106.8856,
+        -6.2918
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "lrt-jb"
+      ]
+    },
+    {
+      "id": "krl-jakarta-kota",
+      "name": "Stasiun Jakarta Kota",
+      "mode": "krl",
+      "coord": [
+        106.8146,
+        -6.1376
+      ],
+      "district": "West Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-jayakarta",
+      "name": "Stasiun Jayakarta",
+      "mode": "krl",
+      "coord": [
+        106.8232,
+        -6.1415
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-mangga-besar",
+      "name": "Stasiun Mangga Besar",
+      "mode": "krl",
+      "coord": [
+        106.827,
+        -6.1497
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-sawah-besar",
+      "name": "Stasiun Sawah Besar",
+      "mode": "krl",
+      "coord": [
+        106.8277,
+        -6.1604
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-juanda",
+      "name": "Stasiun Juanda",
+      "mode": "krl",
+      "coord": [
+        106.8304,
+        -6.1667
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-gondangdia",
+      "name": "Stasiun Gondangdia",
+      "mode": "krl",
+      "coord": [
+        106.8325,
+        -6.186
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-cikini",
+      "name": "Stasiun Cikini",
+      "mode": "krl",
+      "coord": [
+        106.8414,
+        -6.1986
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-manggarai",
+      "name": "Stasiun Manggarai",
+      "mode": "krl",
+      "coord": [
+        106.8502,
+        -6.2098
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-bogor",
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-tebet",
+      "name": "Stasiun Tebet",
+      "mode": "krl",
+      "coord": [
+        106.8581,
+        -6.2261
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-cawang",
+      "name": "Stasiun Cawang",
+      "mode": "krl",
+      "coord": [
+        106.8586,
+        -6.2427
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-duren-kalibata",
+      "name": "Stasiun Duren Kalibata",
+      "mode": "krl",
+      "coord": [
+        106.8551,
+        -6.2552
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-pasar-minggu-baru",
+      "name": "Stasiun Pasar Minggu Baru",
+      "mode": "krl",
+      "coord": [
+        106.8518,
+        -6.2627
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-pasar-minggu",
+      "name": "Stasiun Pasar Minggu",
+      "mode": "krl",
+      "coord": [
+        106.8446,
+        -6.2844
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "krl-bogor"
+      ]
+    },
+    {
+      "id": "krl-kampung-bandan",
+      "name": "Stasiun Kampung Bandan",
+      "mode": "krl",
+      "coord": [
+        106.8286,
+        -6.1325
+      ],
+      "district": "North Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-rajawali",
+      "name": "Stasiun Rajawali",
+      "mode": "krl",
+      "coord": [
+        106.8364,
+        -6.1449
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-kemayoran",
+      "name": "Stasiun Kemayoran",
+      "mode": "krl",
+      "coord": [
+        106.8416,
+        -6.1618
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-pasar-senen",
+      "name": "Stasiun Pasar Senen",
+      "mode": "krl",
+      "coord": [
+        106.8444,
+        -6.1743
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-kramat",
+      "name": "Stasiun Kramat",
+      "mode": "krl",
+      "coord": [
+        106.8561,
+        -6.1939
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-jatinegara",
+      "name": "Stasiun Jatinegara",
+      "mode": "krl",
+      "coord": [
+        106.8705,
+        -6.2151
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-sudirman",
+      "name": "Stasiun Sudirman",
+      "mode": "krl",
+      "coord": [
+        106.8232,
+        -6.2023
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-karet",
+      "name": "Stasiun Karet",
+      "mode": "krl",
+      "coord": [
+        106.8159,
+        -6.2007
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-tanah-abang",
+      "name": "Stasiun Tanah Abang",
+      "mode": "krl",
+      "coord": [
+        106.8108,
+        -6.1856
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-loop",
+        "krl-rangkas"
+      ]
+    },
+    {
+      "id": "krl-duri",
+      "name": "Stasiun Duri",
+      "mode": "krl",
+      "coord": [
+        106.8015,
+        -6.1553
+      ],
+      "district": "West Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-angke",
+      "name": "Stasiun Angke",
+      "mode": "krl",
+      "coord": [
+        106.8009,
+        -6.1449
+      ],
+      "district": "West Jakarta",
+      "lineIds": [
+        "krl-loop"
+      ]
+    },
+    {
+      "id": "krl-palmerah",
+      "name": "Stasiun Palmerah",
+      "mode": "krl",
+      "coord": [
+        106.7975,
+        -6.2073
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "krl-rangkas"
+      ]
+    },
+    {
+      "id": "krl-kebayoran",
+      "name": "Stasiun Kebayoran",
+      "mode": "krl",
+      "coord": [
+        106.7824,
+        -6.237
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "krl-rangkas"
+      ]
+    },
+    {
+      "id": "tj-blok-m",
+      "name": "Halte Blok M",
+      "mode": "tj",
+      "coord": [
+        106.7995,
+        -6.2435
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1",
+        "tj-1p"
+      ]
+    },
+    {
+      "id": "tj-asean",
+      "name": "Halte Kejaksaan Agung / CSW",
+      "mode": "tj",
+      "coord": [
+        106.7988,
+        -6.2392
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1",
+        "tj-13"
+      ]
+    },
+    {
+      "id": "tj-bundaran-senayan",
+      "name": "Halte Bundaran Senayan",
+      "mode": "tj",
+      "coord": [
+        106.8016,
+        -6.228
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-gbk",
+      "name": "Halte Gelora Bung Karno",
+      "mode": "tj",
+      "coord": [
+        106.8047,
+        -6.2244
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1",
+        "tj-1p"
+      ]
+    },
+    {
+      "id": "tj-polda",
+      "name": "Halte Polda Metro Jaya",
+      "mode": "tj",
+      "coord": [
+        106.811,
+        -6.2207
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-benhil",
+      "name": "Halte Bendungan Hilir",
+      "mode": "tj",
+      "coord": [
+        106.817,
+        -6.2152
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-karet",
+      "name": "Halte Karet Sudirman",
+      "mode": "tj",
+      "coord": [
+        106.8204,
+        -6.2098
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-dukuh-atas",
+      "name": "Halte Dukuh Atas",
+      "mode": "tj",
+      "coord": [
+        106.8225,
+        -6.2013
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-tosari",
+      "name": "Halte Tosari",
+      "mode": "tj",
+      "coord": [
+        106.8229,
+        -6.1955
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1",
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "tj-bundaran-hi",
+      "name": "Halte Bundaran HI Astra",
+      "mode": "tj",
+      "coord": [
+        106.8231,
+        -6.1916
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1",
+        "tj-1p",
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "tj-mh-thamrin",
+      "name": "Halte M.H. Thamrin",
+      "mode": "tj",
+      "coord": [
+        106.8231,
+        -6.1865
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-kebon-sirih",
+      "name": "Halte Kebon Sirih",
+      "mode": "tj",
+      "coord": [
+        106.8231,
+        -6.1822
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-monas",
+      "name": "Halte Monas",
+      "mode": "tj",
+      "coord": [
+        106.8227,
+        -6.1763
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-harmoni",
+      "name": "Halte Harmoni",
+      "mode": "tj",
+      "coord": [
+        106.8205,
+        -6.1665
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-sawah-besar",
+      "name": "Halte Sawah Besar",
+      "mode": "tj",
+      "coord": [
+        106.8189,
+        -6.1597
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-mangga-besar",
+      "name": "Halte Mangga Besar",
+      "mode": "tj",
+      "coord": [
+        106.8175,
+        -6.151
+      ],
+      "district": "West Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-glodok",
+      "name": "Halte Glodok",
+      "mode": "tj",
+      "coord": [
+        106.8154,
+        -6.1445
+      ],
+      "district": "West Jakarta",
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-kota",
+      "name": "Halte Kota",
+      "mode": "tj",
+      "coord": [
+        106.8141,
+        -6.1369
+      ],
+      "district": "West Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1"
+      ]
+    },
+    {
+      "id": "tj-ragunan",
+      "name": "Halte Ragunan",
+      "mode": "tj",
+      "coord": [
+        106.8213,
+        -6.306
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-deptan",
+      "name": "Halte Departemen Pertanian",
+      "mode": "tj",
+      "coord": [
+        106.8233,
+        -6.2925
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-jatipadang",
+      "name": "Halte Jatipadang",
+      "mode": "tj",
+      "coord": [
+        106.8273,
+        -6.2808
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-pejaten",
+      "name": "Halte Pejaten",
+      "mode": "tj",
+      "coord": [
+        106.8294,
+        -6.2725
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-warung-jati",
+      "name": "Halte Warung Jati",
+      "mode": "tj",
+      "coord": [
+        106.8297,
+        -6.2598
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-mampang",
+      "name": "Halte Mampang Prapatan",
+      "mode": "tj",
+      "coord": [
+        106.8274,
+        -6.2423
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-kuningan-timur",
+      "name": "Halte Kuningan Timur",
+      "mode": "tj",
+      "coord": [
+        106.83,
+        -6.2314
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-patra-kuningan",
+      "name": "Halte Patra Kuningan",
+      "mode": "tj",
+      "coord": [
+        106.8315,
+        -6.2248
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-kuningan-madya",
+      "name": "Halte Kuningan Madya",
+      "mode": "tj",
+      "coord": [
+        106.8308,
+        -6.2174
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6",
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "tj-setiabudi-utara",
+      "name": "Halte Setiabudi Utara",
+      "mode": "tj",
+      "coord": [
+        106.8295,
+        -6.2116
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-galunggung",
+      "name": "Halte Galunggung",
+      "mode": "tj",
+      "coord": [
+        106.8251,
+        -6.2041
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-6"
+      ]
+    },
+    {
+      "id": "tj-pinang-ranti",
+      "name": "Halte Pinang Ranti",
+      "mode": "tj",
+      "coord": [
+        106.8898,
+        -6.2916
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-garuda-tmii",
+      "name": "Halte Garuda Taman Mini",
+      "mode": "tj",
+      "coord": [
+        106.8832,
+        -6.2865
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-cawang-central",
+      "name": "Halte Cawang Central",
+      "mode": "tj",
+      "coord": [
+        106.8722,
+        -6.2494
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-cikoko",
+      "name": "Halte Cikoko Cawang",
+      "mode": "tj",
+      "coord": [
+        106.8586,
+        -6.2435
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-pancoran",
+      "name": "Halte Pancoran",
+      "mode": "tj",
+      "coord": [
+        106.8432,
+        -6.2428
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-tegal-parang",
+      "name": "Halte Tegal Parang",
+      "mode": "tj",
+      "coord": [
+        106.8275,
+        -6.2414
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-kuningan-barat",
+      "name": "Halte Kuningan Barat",
+      "mode": "tj",
+      "coord": [
+        106.8213,
+        -6.2377
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-semanggi",
+      "name": "Halte Semanggi",
+      "mode": "tj",
+      "coord": [
+        106.8142,
+        -6.2215
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-petamburan",
+      "name": "Halte Petamburan",
+      "mode": "tj",
+      "coord": [
+        106.8012,
+        -6.2014
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-slipi",
+      "name": "Halte Slipi Kemanggisan",
+      "mode": "tj",
+      "coord": [
+        106.7972,
+        -6.1895
+      ],
+      "district": "West Jakarta",
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-grogol",
+      "name": "Halte Grogol Reformasi",
+      "mode": "tj",
+      "coord": [
+        106.7897,
+        -6.1669
+      ],
+      "district": "West Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-latumeten",
+      "name": "Halte Latumeten",
+      "mode": "tj",
+      "coord": [
+        106.7918,
+        -6.1536
+      ],
+      "district": "West Jakarta",
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-pluit",
+      "name": "Halte Pluit",
+      "mode": "tj",
+      "coord": [
+        106.7918,
+        -6.1277
+      ],
+      "district": "North Jakarta",
+      "lineIds": [
+        "tj-9"
+      ]
+    },
+    {
+      "id": "tj-velbak",
+      "name": "Halte Velbak",
+      "mode": "tj",
+      "coord": [
+        106.7834,
+        -6.2385
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-13"
+      ]
+    },
+    {
+      "id": "tj-mayestik",
+      "name": "Halte Mayestik",
+      "mode": "tj",
+      "coord": [
+        106.7905,
+        -6.241
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-13"
+      ]
+    },
+    {
+      "id": "tj-tirtayasa",
+      "name": "Halte Tirtayasa",
+      "mode": "tj",
+      "coord": [
+        106.8087,
+        -6.2398
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-13"
+      ]
+    },
+    {
+      "id": "tj-rawa-barat",
+      "name": "Halte Rawa Barat",
+      "mode": "tj",
+      "coord": [
+        106.8146,
+        -6.2393
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "tj-13"
+      ]
+    },
+    {
+      "id": "tj-tendean",
+      "name": "Halte Tendean",
+      "mode": "tj",
+      "coord": [
+        106.8235,
+        -6.2403
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-13"
+      ]
+    },
+    {
+      "id": "tj-pasar-senen-f",
+      "name": "Senen Central (1P)",
+      "mode": "tj",
+      "coord": [
+        106.8442,
+        -6.175
+      ],
+      "district": "Central Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-1p"
+      ]
+    },
+    {
+      "id": "tj-tugu-tani",
+      "name": "Tugu Tani",
+      "mode": "tj",
+      "coord": [
+        106.8339,
+        -6.182
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1p"
+      ]
+    },
+    {
+      "id": "tj-balai-kota",
+      "name": "Balai Kota",
+      "mode": "tj",
+      "coord": [
+        106.8286,
+        -6.1812
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1p"
+      ]
+    },
+    {
+      "id": "tj-sarinah-f",
+      "name": "Sarinah",
+      "mode": "tj",
+      "coord": [
+        106.8237,
+        -6.1874
+      ],
+      "district": "Central Jakarta",
+      "lineIds": [
+        "tj-1p"
+      ]
+    },
+    {
+      "id": "tj-velodrome-f",
+      "name": "Velodrome Pemuda",
+      "mode": "tj",
+      "coord": [
+        106.8911,
+        -6.1939
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "tj-arion",
+      "name": "Pemuda Rawamangun",
+      "mode": "tj",
+      "coord": [
+        106.8855,
+        -6.1938
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "tj-pramuka",
+      "name": "Pramuka BPKP",
+      "mode": "tj",
+      "coord": [
+        106.8668,
+        -6.1928
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "tj-matraman",
+      "name": "Matraman",
+      "mode": "tj",
+      "coord": [
+        106.8576,
+        -6.1984
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "tj-manggarai-f",
+      "name": "Manggarai Terminal",
+      "mode": "tj",
+      "coord": [
+        106.8495,
+        -6.2082
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "tj-4c"
+      ]
+    },
+    {
+      "id": "mik-km-blok-m",
+      "name": "Blok M Mikrotrans",
+      "mode": "mikrotrans",
+      "coord": [
+        106.7998,
+        -6.244
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-km-dharmawangsa",
+      "name": "Dharmawangsa Square",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8035,
+        -6.2528
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-km-kemang-utara",
+      "name": "Kemang Utara",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8142,
+        -6.2535
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-km-kemang-raya",
+      "name": "Kemang Raya / Lippo",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8148,
+        -6.261
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-km-kemang-selatan",
+      "name": "Kemang Selatan",
+      "mode": "mikrotrans",
+      "coord": [
+        106.818,
+        -6.2712
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-km-kemang-timur",
+      "name": "Kemang Timur",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8214,
+        -6.2618
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-km-bangka",
+      "name": "Bangka / Tendean",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8232,
+        -6.245
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-km-wolter",
+      "name": "Wolter Monginsidi",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8105,
+        -6.2412
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-31"
+      ]
+    },
+    {
+      "id": "mik-tb-stasiun",
+      "name": "Tebet Station (JAK 42)",
+      "mode": "mikrotrans",
+      "coord": [
+        106.858,
+        -6.2266
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "jak-42"
+      ]
+    },
+    {
+      "id": "mik-tb-barat",
+      "name": "Tebet Barat Dalam",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8508,
+        -6.2314
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-42"
+      ]
+    },
+    {
+      "id": "mik-tb-ecopark",
+      "name": "Tebet Eco Park",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8529,
+        -6.2377
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-42"
+      ]
+    },
+    {
+      "id": "mik-tb-soepomo",
+      "name": "Jl. Soepomo",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8442,
+        -6.2345
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-42"
+      ]
+    },
+    {
+      "id": "mik-tb-kokas",
+      "name": "Kota Kasablanka",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8424,
+        -6.2244
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-42"
+      ]
+    },
+    {
+      "id": "mik-tb-utara",
+      "name": "Tebet Utara Dalam",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8515,
+        -6.2242
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-42"
+      ]
+    },
+    {
+      "id": "mik-kn-setiabudi",
+      "name": "Setiabudi / Dukuh Atas",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8224,
+        -6.2046
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "jak-18"
+      ]
+    },
+    {
+      "id": "mik-kn-karet",
+      "name": "Karet Pedurenan",
+      "mode": "mikrotrans",
+      "coord": [
+        106.824,
+        -6.2188
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-18"
+      ]
+    },
+    {
+      "id": "mik-kn-mega",
+      "name": "Mega Kuningan",
+      "mode": "mikrotrans",
+      "coord": [
+        106.827,
+        -6.2286
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-18"
+      ]
+    },
+    {
+      "id": "mik-kn-lrt",
+      "name": "Kuningan LRT Gate",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8333,
+        -6.2291
+      ],
+      "district": "South Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "jak-18"
+      ]
+    },
+    {
+      "id": "mik-kn-epicentrum",
+      "name": "Kuningan Epicentrum",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8342,
+        -6.2176
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-18"
+      ]
+    },
+    {
+      "id": "mik-kn-pasar-fest",
+      "name": "Pasar Festival / Rasuna",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8332,
+        -6.2116
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-18"
+      ]
+    },
+    {
+      "id": "mik-kn-halimun",
+      "name": "Halimun / Galunggung",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8286,
+        -6.2063
+      ],
+      "district": "South Jakarta",
+      "lineIds": [
+        "jak-18"
+      ]
+    },
+    {
+      "id": "mik-rw-velodrome",
+      "name": "Velodrome Mikrotrans",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8913,
+        -6.193
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "jak-24"
+      ]
+    },
+    {
+      "id": "mik-rw-pemuda",
+      "name": "Jl. Pemuda Timur",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8992,
+        -6.194
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "jak-24"
+      ]
+    },
+    {
+      "id": "mik-rw-kayu-putih",
+      "name": "Kayu Putih Utara",
+      "mode": "mikrotrans",
+      "coord": [
+        106.9012,
+        -6.1846
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "jak-24"
+      ]
+    },
+    {
+      "id": "mik-rw-pulomas",
+      "name": "Pulomas LRT Gate",
+      "mode": "mikrotrans",
+      "coord": [
+        106.895,
+        -6.1765
+      ],
+      "district": "East Jakarta",
+      "isInterchange": true,
+      "lineIds": [
+        "jak-24"
+      ]
+    },
+    {
+      "id": "mik-rw-paus",
+      "name": "Jl. Paus / Rawamangun",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8832,
+        -6.1865
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "jak-24"
+      ]
+    },
+    {
+      "id": "mik-rw-unj",
+      "name": "UNJ Rawamangun",
+      "mode": "mikrotrans",
+      "coord": [
+        106.8794,
+        -6.1942
+      ],
+      "district": "East Jakarta",
+      "lineIds": [
+        "jak-24"
+      ]
+    }
+  ],
+  "crowdedHubIds": [
+    "krl-manggarai",
+    "krl-tanah-abang",
+    "krl-sudirman",
+    "mrt-dukuh-atas",
+    "tj-dukuh-atas",
+    "tj-harmoni",
+    "krl-duri",
+    "tj-blok-m"
+  ]
+}

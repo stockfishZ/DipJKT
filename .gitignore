@@ -1,0 +1,26 @@
+# Dependencies & build output
+node_modules/
+dist/
+backend/target/
+*.tsbuildinfo
+
+# Local SQLite databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local QA/tooling caches
+.taste-skill/
+shots/
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log

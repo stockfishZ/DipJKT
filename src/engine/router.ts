@@ -1,0 +1,1329 @@
+import { CROWDED_HUB_IDS, LINE_BY_ID, STOP_BY_ID, STOPS, TRANSIT_LINES } from '../data/transitNetwork';
+import type {
+  ConditionId,
+  Coord,
+  LocalizedText,
+  Preferences,
+  RouteLeg,
+  RouteOption,
+  RouteRequest,
+  RouteResponse,
+  RouteTag,
+  RouteTier,
+  RuleViolation,
+  Stop,
+  TransitLine,
+  TransitMode,
+} from '../types';
+import {
+  MODE_COLORS,
+  buildOjolDeepLinks,
+  estimateOjolCar,
+  estimateOjolMoto,
+  estimateWalkMinutes,
+  formatIdrShort,
+  haversineMeters,
+  roundTo500,
+  slicePolylineBetweenCoords,
+} from './geo';
+
+/** Sensible default saved preferences so first-time riders can route immediately. */
+export const DEFAULT_PREFERENCES: Preferences = {
+  maxWalkMeters: 1000,
+  allowOjolMoto: true,
+  allowOjolCar: true,
+  maxBudgetIdr: 50000,
+  maxTransfers: 2,
+};
+
+const INTERCHANGE_TRANSFER_RADIUS_M = 520;
+const MAX_WALK_ACCESS_M = 2200;
+const OJOL_BRIDGE_THRESHOLD_M = 260;
+const OJOL_HUB_RADIUS_M = 6800;
+const MAX_RETURNED_ROUTES = 8;
+
+/** Average cruise speed (km/h) per transit mode inside core Jakarta. */
+const MODE_SPEED_KMH: Record<TransitMode, number> = {
+  walk: 4.5,
+  mrt: 36,
+  lrt: 32,
+  krl: 32,
+  tj: 22,
+  mikrotrans: 16,
+  ojol_moto: 23,
+  ojol_car: 17,
+};
+
+interface TransitEdge {
+  fromId: string;
+  toId: string;
+  lineId: string;
+  distanceMeters: number;
+  kind: 'ride';
+}
+
+interface TransferEdge {
+  fromId: string;
+  toId: string;
+  distanceMeters: number;
+  kind: 'transfer';
+}
+
+type GraphEdge = TransitEdge | TransferEdge;
+
+// Precompute static stop adjacency graph once at module load (mirrors Rust in-memory graph).
+const ADJACENCY = new Map<string, GraphEdge[]>();
+
+function pushEdge(fromId: string, edge: GraphEdge): void {
+  const list = ADJACENCY.get(fromId);
+  if (list) list.push(edge);
+  else ADJACENCY.set(fromId, [edge]);
+}
+
+function buildStaticGraph(): void {
+  // 1. Stop-to-stop transit edges along every line
+  for (const line of TRANSIT_LINES) {
+    const ids = line.stopIds;
+    const count = ids.length;
+    if (count < 2) continue;
+
+    const addPair = (aId: string, bId: string) => {
+      const a = STOP_BY_ID.get(aId);
+      const b = STOP_BY_ID.get(bId);
+      if (!a || !b) return;
+      const dist = Math.max(120, Math.round(haversineMeters(a.coord, b.coord) * 1.12));
+      pushEdge(aId, { fromId: aId, toId: bId, lineId: line.id, distanceMeters: dist, kind: 'ride' });
+    };
+
+    for (let i = 0; i < count - 1; i++) {
+      addPair(ids[i], ids[i + 1]);
+      if (!line.oneWay) {
+        addPair(ids[i + 1], ids[i]);
+      }
+    }
+
+    if (line.isLoop) {
+      addPair(ids[count - 1], ids[0]);
+      if (!line.oneWay) {
+        addPair(ids[0], ids[count - 1]);
+      }
+    }
+  }
+
+  // 2. Pedestrian transfer links across nearby stops on different lines
+  for (let i = 0; i < STOPS.length; i++) {
+    const a = STOPS[i];
+    const bestPerLine = new Map<string, { stop: Stop; dist: number }>();
+
+    for (let j = 0; j < STOPS.length; j++) {
+      if (i === j) continue;
+      const b = STOPS[j];
+      const sharesLine = a.lineIds.some((lid) => b.lineIds.includes(lid));
+      if (sharesLine) continue;
+
+      const dist = haversineMeters(a.coord, b.coord);
+      if (dist > INTERCHANGE_TRANSFER_RADIUS_M) continue;
+
+      for (const lid of b.lineIds) {
+        const cur = bestPerLine.get(lid);
+        if (!cur || dist < cur.dist) {
+          bestPerLine.set(lid, { stop: b, dist });
+        }
+      }
+    }
+
+    const usedTargets = new Set<string>();
+    for (const { stop: target, dist } of bestPerLine.values()) {
+      if (usedTargets.has(target.id)) continue;
+      usedTargets.add(target.id);
+      pushEdge(a.id, {
+        fromId: a.id,
+        toId: target.id,
+        distanceMeters: Math.round(dist),
+        kind: 'transfer',
+      });
+    }
+  }
+}
+
+buildStaticGraph();
+
+/** Operating-hours check for a single transit line at integer/float WIB hour. */
+export function isLineOpenAtHour(line: TransitLine, hour: number): boolean {
+  const { open, close, is24h } = line.operatingHours;
+  if (is24h) return true;
+  if (close === 24) return hour >= open && hour < 24;
+  return hour >= open && hour < close;
+}
+
+function getEffectiveHour(departureHour?: number): number {
+  const now = new Date();
+  const fallback = now.getHours() + now.getMinutes() / 60;
+  const raw =
+    departureHour !== undefined && Number.isFinite(departureHour)
+      ? departureHour
+      : fallback;
+  return ((raw % 24) + 24) % 24;
+}
+
+function isAfterHoursJakarta(hour: number): boolean {
+  return hour >= 23 || hour < 5;
+}
+
+function formatHourWib(hour: number): string {
+  const totalMinutes = Math.round((((hour % 24) + 24) % 24) * 60) % (24 * 60);
+  const hh = Math.floor(totalMinutes / 60);
+  const mm = totalMinutes % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+const CROWDED_HUB_NAMES: ReadonlySet<string> = new Set(
+  Array.from(CROWDED_HUB_IDS)
+    .map((id) => STOP_BY_ID.get(id)?.name)
+    .filter((name): name is string => Boolean(name)),
+);
+
+function estimateTransitLegFare(line: TransitLine, distanceMeters: number): [number, number] {
+  if (line.mode === 'mikrotrans') return [0, 0];
+  const km = Math.max(1, distanceMeters / 1000);
+  if (line.farePerKmIdr) {
+    const raw = line.baseFareIdr + Math.max(0, km - 2) * line.farePerKmIdr;
+    const capped = line.mode === 'mrt' ? Math.min(14000, raw) : Math.min(20000, raw);
+    const fare = roundTo500(capped);
+    return [fare, fare];
+  }
+  return [line.baseFareIdr, line.baseFareIdr];
+}
+
+function getLineWaitRange(line: TransitLine, afterHours: boolean): [number, number] {
+  if (afterHours && line.operatingHours.is24h) {
+    return [18, 32];
+  }
+  return line.headwayMin;
+}
+
+function estimateRideMinutes(
+  mode: TransitMode,
+  distanceMeters: number,
+  closedWarning: boolean,
+): [number, number] {
+  const speed = MODE_SPEED_KMH[mode];
+  const km = Math.max(0.25, distanceMeters / 1000);
+  const low = Math.max(1, Math.floor((km / (speed * 1.12)) * 60));
+  const variance = mode === 'mikrotrans' ? 1.35 : mode === 'tj' ? 1.24 : 1.14;
+  const high = Math.max(low + 1, Math.ceil((km / (speed / variance)) * 60));
+  if (closedWarning) return [low, high + 6];
+  return [low, high];
+}
+
+type AccessKind = 'walk' | 'ojol_moto' | 'ojol_car';
+
+interface AccessOption {
+  stop: Stop;
+  kind: AccessKind;
+  distanceMeters: number;
+  durationMin: [number, number];
+  fareIdr: [number, number];
+}
+
+function buildAccessOptions(
+  coord: Coord,
+  kind: AccessKind,
+  conditions: Set<ConditionId>,
+  afterHours: boolean,
+  _isDestination: boolean,
+): AccessOption[] {
+  const raining = conditions.has('raining');
+  const heavyBags = conditions.has('heavyBags');
+  const inHurry = conditions.has('inHurry');
+
+  if (kind === 'walk') {
+    const sorted = STOPS.map((stop) => ({ stop, dist: haversineMeters(coord, stop.coord) })).sort(
+      (a, b) => a.dist - b.dist,
+    );
+    const inRadius = sorted.filter((s) => s.dist <= MAX_WALK_ACCESS_M).slice(0, 6);
+    const picked = inRadius.length > 0 ? inRadius : sorted.slice(0, 3);
+    return picked.map(({ stop, dist }) => {
+      const dm = Math.round(dist);
+      return {
+        stop,
+        kind: 'walk',
+        distanceMeters: dm,
+        durationMin: estimateWalkMinutes(dm, { heavyBags, raining }),
+        fareIdr: [0, 0],
+      };
+    });
+  }
+
+  // Ojol bridge prefers major rail/BRT hubs (MRT, KRL, LRT, TJ) when distance > 260m
+  const eligible = STOPS.filter(
+    (stop) => stop.mode !== 'mikrotrans' || stop.isInterchange,
+  )
+    .map((stop) => ({ stop, dist: haversineMeters(coord, stop.coord) }))
+    .filter(({ dist }) => dist >= OJOL_BRIDGE_THRESHOLD_M && dist <= OJOL_HUB_RADIUS_M)
+    .sort((a, b) => {
+      // Slightly prefer MRT/KRL/interchange hubs for ojol bridges
+      const bonusA = a.stop.isInterchange ? 450 : 0;
+      const bonusB = b.stop.isInterchange ? 450 : 0;
+      return a.dist - bonusA - (b.dist - bonusB);
+    });
+
+  // Fallback if remote point has no stop >= 260m (unlikely) or > 6.8km
+  const picked = eligible.slice(0, 5);
+  return picked.map(({ stop, dist }) => {
+    const est =
+      kind === 'ojol_moto'
+        ? estimateOjolMoto(dist, { inHurry, afterHours })
+        : estimateOjolCar(dist, { raining, afterHours });
+    return {
+      stop,
+      kind,
+      distanceMeters: est.distanceMeters,
+      durationMin: est.durationMin,
+      fareIdr: est.fareIdr,
+    };
+  });
+}
+
+interface SearchProfile {
+  id: string;
+  walkPenalty: number;
+  transferPenalty: number;
+  farePenaltyPer1k: number;
+  timePenaltyPerMin: number;
+  mikrotransPenalty: number;
+  crowdHubPenalty: number;
+  closedLinePenalty: number;
+  nightBonus: number;
+  maxTransfers: number;
+}
+
+const SEARCH_PROFILES: SearchProfile[] = [
+  {
+    id: 'balanced',
+    walkPenalty: 0.018,
+    transferPenalty: 9,
+    farePenaltyPer1k: 0.45,
+    timePenaltyPerMin: 1.0,
+    mikrotransPenalty: 3.5,
+    crowdHubPenalty: 0,
+    closedLinePenalty: 90,
+    nightBonus: 0,
+    maxTransfers: 2,
+  },
+  {
+    id: 'fastest',
+    walkPenalty: 0.008,
+    transferPenalty: 5,
+    farePenaltyPer1k: 0.1,
+    timePenaltyPerMin: 1.5,
+    mikrotransPenalty: 8,
+    crowdHubPenalty: 0,
+    closedLinePenalty: 120,
+    nightBonus: 0,
+    maxTransfers: 3,
+  },
+  {
+    id: 'cheapest',
+    walkPenalty: 0.012,
+    transferPenalty: 4,
+    farePenaltyPer1k: 2.2,
+    timePenaltyPerMin: 0.45,
+    mikrotransPenalty: -2.0,
+    crowdHubPenalty: 0,
+    closedLinePenalty: 80,
+    nightBonus: 0,
+    maxTransfers: 3,
+  },
+  {
+    id: 'least-walk',
+    walkPenalty: 0.085,
+    transferPenalty: 10,
+    farePenaltyPer1k: 0.25,
+    timePenaltyPerMin: 0.85,
+    mikrotransPenalty: 0,
+    crowdHubPenalty: 0,
+    closedLinePenalty: 95,
+    nightBonus: 0,
+    maxTransfers: 2,
+  },
+  {
+    id: 'fewest-transfers',
+    walkPenalty: 0.02,
+    transferPenalty: 38,
+    farePenaltyPer1k: 0.3,
+    timePenaltyPerMin: 0.9,
+    mikrotransPenalty: 4,
+    crowdHubPenalty: 0,
+    closedLinePenalty: 95,
+    nightBonus: 0,
+    maxTransfers: 2,
+  },
+  {
+    id: 'calm',
+    walkPenalty: 0.022,
+    transferPenalty: 16,
+    farePenaltyPer1k: 0.3,
+    timePenaltyPerMin: 0.95,
+    mikrotransPenalty: 2,
+    crowdHubPenalty: 22,
+    closedLinePenalty: 95,
+    nightBonus: 0,
+    maxTransfers: 2,
+  },
+  {
+    id: 'night-safe',
+    walkPenalty: 0.016,
+    transferPenalty: 9,
+    farePenaltyPer1k: 0.35,
+    timePenaltyPerMin: 1.0,
+    mikrotransPenalty: 6,
+    crowdHubPenalty: 0,
+    closedLinePenalty: 260,
+    nightBonus: -14,
+    maxTransfers: 2,
+  },
+];
+
+interface SearchState {
+  key: string;
+  stopId: string;
+  lineId: string | null;
+  transfersUsed: number;
+  cost: number;
+  prev: SearchState | null;
+  edge: GraphEdge | null;
+  accessOption?: AccessOption;
+}
+
+function searchGraph(
+  origins: AccessOption[],
+  destinations: AccessOption[],
+  profile: SearchProfile,
+  hour: number,
+  afterHours: boolean,
+): { state: SearchState; egress: AccessOption } | null {
+  if (origins.length === 0 || destinations.length === 0) return null;
+
+  const destMap = new Map<string, AccessOption>();
+  for (const d of destinations) {
+    const existing = destMap.get(d.stop.id);
+    if (!existing || d.distanceMeters < existing.distanceMeters) {
+      destMap.set(d.stop.id, d);
+    }
+  }
+
+  const bestCost = new Map<string, number>();
+  const open: SearchState[] = [];
+
+  for (const acc of origins) {
+    const avgDur = (acc.durationMin[0] + acc.durationMin[1]) / 2;
+    const avgFare = (acc.fareIdr[0] + acc.fareIdr[1]) / 2;
+    const initCost =
+      avgDur * profile.timePenaltyPerMin +
+      (acc.kind === 'walk' ? acc.distanceMeters * profile.walkPenalty : 0) +
+      (avgFare / 1000) * profile.farePenaltyPer1k;
+
+    const key = `${acc.stop.id}|START`;
+    if ((bestCost.get(key) ?? Infinity) <= initCost) continue;
+    bestCost.set(key, initCost);
+    open.push({
+      key,
+      stopId: acc.stop.id,
+      lineId: null,
+      transfersUsed: 0,
+      cost: initCost,
+      prev: null,
+      edge: null,
+      accessOption: acc,
+    });
+  }
+
+  let bestSolution: { state: SearchState; egress: AccessOption; totalCost: number } | null = null;
+
+  while (open.length > 0) {
+    // Simple min extraction — graph has ~150 states so linear scan is <0.3ms
+    let minIdx = 0;
+    for (let i = 1; i < open.length; i++) {
+      if (open[i].cost < open[minIdx].cost) minIdx = i;
+    }
+    const cur = open.splice(minIdx, 1)[0];
+
+    if (cur.cost > (bestCost.get(cur.key) ?? Infinity)) continue;
+    if (bestSolution && cur.cost >= bestSolution.totalCost) break;
+
+    const egress = destMap.get(cur.stopId);
+    if (egress && cur.lineId !== null) {
+      const eDur = (egress.durationMin[0] + egress.durationMin[1]) / 2;
+      const eFare = (egress.fareIdr[0] + egress.fareIdr[1]) / 2;
+      const total =
+        cur.cost +
+        eDur * profile.timePenaltyPerMin +
+        (egress.kind === 'walk' ? egress.distanceMeters * profile.walkPenalty : 0) +
+        (eFare / 1000) * profile.farePenaltyPer1k;
+      if (!bestSolution || total < bestSolution.totalCost) {
+        bestSolution = { state: cur, egress, totalCost: total };
+      }
+    }
+
+    const edges = ADJACENCY.get(cur.stopId);
+    if (!edges) continue;
+
+    for (const edge of edges) {
+      if (edge.kind === 'transfer') {
+        if (cur.lineId === null) continue; // don't walk-transfer before boarding first transit
+        if (cur.transfersUsed >= profile.maxTransfers) continue;
+        const walkMin = (estimateWalkMinutes(edge.distanceMeters)[0] + estimateWalkMinutes(edge.distanceMeters)[1]) / 2;
+        const crowdExtra = CROWDED_HUB_IDS.has(edge.toId) ? profile.crowdHubPenalty : 0;
+        const nextCost =
+          cur.cost +
+          walkMin * profile.timePenaltyPerMin +
+          edge.distanceMeters * profile.walkPenalty +
+          crowdExtra;
+        const nextKey = `${edge.toId}|XFER`;
+        if (nextCost < (bestCost.get(nextKey) ?? Infinity)) {
+          bestCost.set(nextKey, nextCost);
+          open.push({
+            key: nextKey,
+            stopId: edge.toId,
+            lineId: null,
+            transfersUsed: cur.transfersUsed + 1,
+            cost: nextCost,
+            prev: cur,
+            edge,
+          });
+        }
+        continue;
+      }
+
+      // Ride edge
+      const line = LINE_BY_ID.get(edge.lineId);
+      if (!line) continue;
+
+      const isBoarding = cur.lineId !== edge.lineId;
+      const extraTransfers =
+        isBoarding && cur.lineId !== null ? 1 : 0;
+      const nextTransfers = cur.transfersUsed + extraTransfers;
+      if (nextTransfers > profile.maxTransfers) continue;
+
+      const isOpen = isLineOpenAtHour(line, hour);
+      const rideMin = estimateRideMinutes(line.mode, edge.distanceMeters, !isOpen);
+      const avgRide = (rideMin[0] + rideMin[1]) / 2;
+
+      let addCost = avgRide * profile.timePenaltyPerMin;
+      if (isBoarding) {
+        const wait = getLineWaitRange(line, afterHours);
+        const avgWait = (wait[0] + wait[1]) / 2;
+        const baseFare = line.baseFareIdr / 1000;
+        addCost += avgWait * 0.6 * profile.timePenaltyPerMin;
+        addCost += baseFare * profile.farePenaltyPer1k;
+        if (extraTransfers > 0) addCost += profile.transferPenalty;
+        if (line.mode === 'mikrotrans') addCost += profile.mikrotransPenalty;
+        if (!isOpen) addCost += profile.closedLinePenalty;
+        if (afterHours && line.operatingHours.is24h) addCost += profile.nightBonus;
+      } else {
+        // Small incremental distance fare weight
+        addCost += ((line.farePerKmIdr ?? 0) * (edge.distanceMeters / 1000) / 1000) * profile.farePenaltyPer1k;
+      }
+
+      const nextCost = cur.cost + addCost;
+      const nextKey = `${edge.toId}|${edge.lineId}`;
+      if (nextCost < (bestCost.get(nextKey) ?? Infinity)) {
+        bestCost.set(nextKey, nextCost);
+        open.push({
+          key: nextKey,
+          stopId: edge.toId,
+          lineId: edge.lineId,
+          transfersUsed: nextTransfers,
+          cost: nextCost,
+          prev: cur,
+          edge,
+        });
+      }
+    }
+  }
+
+  return bestSolution ? { state: bestSolution.state, egress: bestSolution.egress } : null;
+}
+
+function makeAccessLeg(
+  id: string,
+  acc: AccessOption,
+  fromName: string,
+  fromCoord: Coord,
+  toName: string,
+  toCoord: Coord,
+  targetLabelForDeepLink: string,
+  kind: 'origin' | 'destination',
+): RouteLeg {
+  if (acc.kind === 'walk') {
+    return {
+      id,
+      mode: 'walk',
+      color: MODE_COLORS.walk,
+      fromName,
+      toName,
+      distanceMeters: acc.distanceMeters,
+      durationMin: acc.durationMin,
+      fareIdr: [0, 0],
+      geometry: [fromCoord, toCoord],
+    };
+  }
+
+  const deepKind = acc.kind === 'ojol_moto' ? 'moto' : 'car';
+  return {
+    id,
+    mode: acc.kind,
+    lineCode: acc.kind === 'ojol_moto' ? 'GoRide / GrabBike' : 'GoCar / GrabCar',
+    lineName:
+      acc.kind === 'ojol_moto'
+        ? kind === 'origin'
+          ? 'Motorcycle bridge to stop'
+          : 'Motorcycle bridge to destination'
+        : kind === 'origin'
+          ? 'Car bridge to stop'
+          : 'Car bridge to destination',
+    color: MODE_COLORS[acc.kind],
+    fromName,
+    toName,
+    distanceMeters: acc.distanceMeters,
+    durationMin: acc.durationMin,
+    fareIdr: acc.fareIdr,
+    geometry: [fromCoord, toCoord],
+    deepLink: buildOjolDeepLinks(toCoord, targetLabelForDeepLink, deepKind),
+  };
+}
+
+function materializeLegs(
+  solution: { state: SearchState; egress: AccessOption },
+  request: RouteRequest,
+  conditions: Set<ConditionId>,
+  hour: number,
+  afterHours: boolean,
+  routeKey: string,
+): RouteLeg[] {
+  const heavyBags = conditions.has('heavyBags');
+  const raining = conditions.has('raining');
+
+  // Unwind chain forward
+  const chain: SearchState[] = [];
+  let ptr: SearchState | null = solution.state;
+  while (ptr) {
+    chain.push(ptr);
+    ptr = ptr.prev;
+  }
+  chain.reverse();
+
+  const startState = chain[0];
+  const originAccess = startState.accessOption!;
+  const legs: RouteLeg[] = [];
+  let legCounter = 0;
+
+  if (originAccess.distanceMeters >= 35) {
+    legs.push(
+      makeAccessLeg(
+        `${routeKey}-l${legCounter++}`,
+        originAccess,
+        request.origin.label,
+        request.origin.coord,
+        originAccess.stop.name,
+        originAccess.stop.coord,
+        originAccess.stop.name,
+        'origin',
+      ),
+    );
+  }
+
+  // Collapse consecutive ride edges on the same line
+  let runLineId: string | null = null;
+  let runStartStopId: string | null = null;
+  let runEndStopId: string | null = null;
+  let runStops = 0;
+  let runDist = 0;
+
+  const flushRun = () => {
+    if (!runLineId || !runStartStopId || !runEndStopId) return;
+    const line = LINE_BY_ID.get(runLineId);
+    const fromStop = STOP_BY_ID.get(runStartStopId);
+    const toStop = STOP_BY_ID.get(runEndStopId);
+    if (!line || !fromStop || !toStop) return;
+
+    const sliced = slicePolylineBetweenCoords(
+      line.paths[0],
+      fromStop.coord,
+      toStop.coord,
+      { isLoop: line.isLoop, oneWay: line.oneWay },
+    );
+    const dist = Math.max(runDist, sliced.distanceMeters);
+    const closedWarning = !isLineOpenAtHour(line, hour);
+    const durationMin = estimateRideMinutes(line.mode, dist, closedWarning);
+    const waitMin = getLineWaitRange(line, afterHours);
+    const fareIdr = estimateTransitLegFare(line, dist);
+
+    legs.push({
+      id: `${routeKey}-l${legCounter++}`,
+      mode: line.mode,
+      lineId: line.id,
+      lineCode: line.code,
+      lineName: line.name,
+      color: line.color,
+      fromName: fromStop.name,
+      toName: toStop.name,
+      stopCount: Math.max(1, runStops),
+      distanceMeters: Math.round(dist),
+      durationMin,
+      waitMin,
+      fareIdr,
+      geometry: sliced.geometry,
+      isHailAnywhere: line.mode === 'mikrotrans' ? true : undefined,
+      directionHint: line.directionNote,
+      lowConfidenceWait: line.mode === 'mikrotrans' ? true : undefined,
+      closedWarning: closedWarning ? true : undefined,
+    });
+
+    runLineId = null;
+    runStartStopId = null;
+    runEndStopId = null;
+    runStops = 0;
+    runDist = 0;
+  };
+
+  for (let i = 1; i < chain.length; i++) {
+    const edge = chain[i].edge;
+    if (!edge) continue;
+
+    if (edge.kind === 'transfer') {
+      flushRun();
+      const fromStop = STOP_BY_ID.get(edge.fromId);
+      const toStop = STOP_BY_ID.get(edge.toId);
+      if (fromStop && toStop && edge.distanceMeters >= 25) {
+        legs.push({
+          id: `${routeKey}-l${legCounter++}`,
+          mode: 'walk',
+          color: MODE_COLORS.walk,
+          fromName: fromStop.name,
+          toName: toStop.name,
+          distanceMeters: edge.distanceMeters,
+          durationMin: estimateWalkMinutes(edge.distanceMeters, { heavyBags, raining }),
+          fareIdr: [0, 0],
+          geometry: [fromStop.coord, toStop.coord],
+        });
+      }
+      continue;
+    }
+
+    // Ride edge
+    if (runLineId === edge.lineId) {
+      runEndStopId = edge.toId;
+      runStops += 1;
+      runDist += edge.distanceMeters;
+    } else {
+      flushRun();
+      runLineId = edge.lineId;
+      runStartStopId = edge.fromId;
+      runEndStopId = edge.toId;
+      runStops = 1;
+      runDist = edge.distanceMeters;
+    }
+  }
+  flushRun();
+
+  const egress = solution.egress;
+  if (egress.distanceMeters >= 35) {
+    legs.push(
+      makeAccessLeg(
+        `${routeKey}-l${legCounter++}`,
+        egress,
+        egress.stop.name,
+        egress.stop.coord,
+        request.destination.label,
+        request.destination.coord,
+        request.destination.label,
+        'destination',
+      ),
+    );
+  }
+
+  return legs;
+}
+
+function summarizeLegs(legs: RouteLeg[]): {
+  totalDurationMin: [number, number];
+  totalFareIdr: [number, number];
+  totalWalkMeters: number;
+  transfers: number;
+} {
+  let durLow = 0;
+  let durHigh = 0;
+  let fareLow = 0;
+  let fareHigh = 0;
+  let totalWalkMeters = 0;
+  let rideLegCount = 0;
+
+  let transitWaitCount = 0;
+  for (const leg of legs) {
+    if (leg.waitMin) {
+      transitWaitCount += 1;
+      durLow += leg.durationMin[0] + Math.round(leg.waitMin[0] * 0.4);
+      // Avoid stacking simultaneous worst-case waits linearly across multi-transfer routes
+      const highWaitShare = transitWaitCount === 1 ? 0.78 : 0.55;
+      durHigh +=
+        leg.durationMin[1] +
+        Math.round((leg.waitMin[0] * (1 - highWaitShare) + leg.waitMin[1] * highWaitShare));
+    } else {
+      durLow += leg.durationMin[0];
+      durHigh += leg.durationMin[1];
+    }
+    fareLow += leg.fareIdr[0];
+    fareHigh += leg.fareIdr[1];
+    if (leg.mode === 'walk') totalWalkMeters += leg.distanceMeters;
+    else rideLegCount += 1;
+  }
+
+  return {
+    totalDurationMin: [Math.max(1, durLow), Math.max(durLow + 1, durHigh)],
+    totalFareIdr: [fareLow, fareHigh],
+    totalWalkMeters: Math.round(totalWalkMeters),
+    transfers: Math.max(0, rideLegCount - 1),
+  };
+}
+
+function signatureOfLegs(legs: RouteLeg[]): string {
+  return legs
+    .filter((l) => l.mode !== 'walk')
+    .map((l) => l.lineId ?? l.mode)
+    .join('>');
+}
+
+function evaluateCandidate(
+  id: string,
+  legs: RouteLeg[],
+  request: RouteRequest,
+  conditions: Set<ConditionId>,
+  hour: number,
+  afterHours: boolean,
+): RouteOption {
+  const { preferences } = request;
+  const stats = summarizeLegs(legs);
+  const violations: RuleViolation[] = [];
+
+  const usesMoto = legs.some((l) => l.mode === 'ojol_moto');
+  const usesCar = legs.some((l) => l.mode === 'ojol_car');
+  const usesMikro = legs.some((l) => l.mode === 'mikrotrans');
+  const closedLegs = legs.filter((l) => l.closedWarning);
+
+  // 1. Max walking distance
+  if (stats.totalWalkMeters > preferences.maxWalkMeters) {
+    const delta = stats.totalWalkMeters - preferences.maxWalkMeters;
+    const isSoft = delta <= 350 || delta <= preferences.maxWalkMeters * 0.5;
+    violations.push({
+      rule: 'maxWalk',
+      severity: isSoft ? 'soft' : 'hard',
+      deltaValue: delta,
+      summary: {
+        en: `Walks ${stats.totalWalkMeters}m instead of ${preferences.maxWalkMeters}m (+${delta}m)`,
+        id: `Jalan ${stats.totalWalkMeters}m, batas ${preferences.maxWalkMeters}m (+${delta}m)`,
+      },
+    });
+  }
+
+  // 2. Ojol motorcycle comfort
+  if (usesMoto && !preferences.allowOjolMoto) {
+    violations.push({
+      rule: 'ojolMoto',
+      severity: 'hard',
+      summary: {
+        en: 'Uses motorcycle ojol (turned off in rules)',
+        id: 'Pakai ojol motor (dimatikan di aturan)',
+      },
+    });
+  }
+
+  // 3. Ojol car comfort
+  if (usesCar && !preferences.allowOjolCar) {
+    violations.push({
+      rule: 'ojolCar',
+      severity: 'hard',
+      summary: {
+        en: 'Uses GoCar / GrabCar (turned off in rules)',
+        id: 'Pakai GoCar / GrabCar (dimatikan di aturan)',
+      },
+    });
+  }
+
+  // 4. Budget ceiling (check upper bound honestly)
+  if (preferences.maxBudgetIdr !== null && stats.totalFareIdr[1] > preferences.maxBudgetIdr) {
+    const delta = stats.totalFareIdr[1] - preferences.maxBudgetIdr;
+    const isSoft = delta <= 10000 || delta <= preferences.maxBudgetIdr * 0.35;
+    violations.push({
+      rule: 'maxBudget',
+      severity: isSoft ? 'soft' : 'hard',
+      deltaValue: delta,
+      summary: {
+        en: `Up to ${formatIdrShort(stats.totalFareIdr[1])} instead of ${formatIdrShort(preferences.maxBudgetIdr)} (+${formatIdrShort(delta)})`,
+        id: `Hingga ${formatIdrShort(stats.totalFareIdr[1])}, batas ${formatIdrShort(preferences.maxBudgetIdr)} (+${formatIdrShort(delta)})`,
+      },
+    });
+  }
+
+  // 5. Max transfers
+  if (preferences.maxTransfers !== null && stats.transfers > preferences.maxTransfers) {
+    const delta = stats.transfers - preferences.maxTransfers;
+    violations.push({
+      rule: 'maxTransfers',
+      severity: delta === 1 ? 'soft' : 'hard',
+      deltaValue: delta,
+      summary: {
+        en: `${stats.transfers} transfer${stats.transfers > 1 ? 's' : ''} instead of ${preferences.maxTransfers} (+${delta})`,
+        id: `${stats.transfers} transit, batas ${preferences.maxTransfers} (+${delta})`,
+      },
+    });
+  }
+
+  // 6. Trip condition checks
+  if (conditions.has('raining')) {
+    if (usesMoto) {
+      violations.push({
+        rule: 'conditionConflict',
+        severity: 'hard',
+        summary: {
+          en: 'Motorcycle ojol exposed to rain',
+          id: 'Ojol motor kehujanan di jalan',
+        },
+      });
+    } else if (usesMikro) {
+      violations.push({
+        rule: 'conditionConflict',
+        severity: 'soft',
+        summary: {
+          en: 'Open-air curb wait for Mikrotrans in rain',
+          id: 'Menunggu Mikrotrans di pinggir jalan saat hujan',
+        },
+      });
+    }
+  }
+
+  if (conditions.has('heavyBags') && usesMoto) {
+    violations.push({
+      rule: 'conditionConflict',
+      severity: 'hard',
+      summary: {
+        en: 'Motorcycle ojol is hard with heavy bags',
+        id: 'Ojol motor sulit untuk barang bawaan berat',
+      },
+    });
+  }
+
+  // 7. Operating-hours / late-night service check
+  if (closedLegs.length > 0) {
+    const closedNames = closedLegs.map((l) => l.lineCode ?? l.lineName ?? l.mode).join(', ');
+    violations.push({
+      rule: 'nightService',
+      severity: 'hard',
+      summary: {
+        en: `${closedNames} likely closed at ${formatHourWib(hour)}`,
+        id: `${closedNames} kemungkinan tutup pukul ${formatHourWib(hour)}`,
+      },
+    });
+  }
+
+  // Assign tier strictly per PRD Fallback Guarantee Ladder
+  let tier: RouteTier = 'best_match';
+  if (violations.length === 1) {
+    tier = 'close_alternative';
+  } else if (violations.length >= 2) {
+    tier = 'fallback';
+  }
+
+  // Compute personalized ranking score (lower = better)
+  const avgDur = (stats.totalDurationMin[0] + stats.totalDurationMin[1]) / 2;
+  const avgFare = (stats.totalFareIdr[0] + stats.totalFareIdr[1]) / 2;
+
+  const usesTransit = legs.some(
+    (l) => l.mode !== 'walk' && l.mode !== 'ojol_moto' && l.mode !== 'ojol_car',
+  );
+  const isDirectOjol = !usesTransit && (usesMoto || usesCar);
+
+  let score = avgDur * 1.35 + avgFare / 2000 + stats.totalWalkMeters / 210 + stats.transfers * 6;
+
+  // Keep DipJKT transit-first on normal daytime trips while letting direct ojol win for hurry/night/rain+bags
+  if (
+    isDirectOjol &&
+    !conditions.has('inHurry') &&
+    !afterHours &&
+    !(conditions.has('raining') && conditions.has('heavyBags'))
+  ) {
+    score += 18;
+  }
+
+  if (conditions.has('inHurry')) {
+    score += avgDur * 1.9 + (usesMikro ? 18 : 0);
+  }
+  if (conditions.has('raining')) {
+    score += stats.totalWalkMeters / 70 + (usesMoto ? 80 : 0) + (usesMikro ? 18 : 0) + (usesCar ? -12 : 0);
+  }
+  if (conditions.has('heavyBags')) {
+    score += stats.totalWalkMeters / 60 + stats.transfers * 18 + (usesMoto ? 75 : 0) + (usesCar ? -14 : 0);
+  }
+  if (conditions.has('avoidCrowds')) {
+    const touchesCrowded = legs.some(
+      (l) => CROWDED_HUB_NAMES.has(l.fromName) || CROWDED_HUB_NAMES.has(l.toName),
+    );
+    score += (touchesCrowded ? 22 : 0) + stats.transfers * 9;
+  }
+  if (afterHours && closedLegs.length === 0) {
+    score -= 20;
+  }
+
+  // Penalize violations clearly so transit alternatives outrank explicitly disabled modes or closed lines
+  for (const v of violations) {
+    if (v.rule === 'nightService') score += 140;
+    else if (v.rule === 'ojolMoto' || v.rule === 'ojolCar') score += 95;
+    else if (v.severity === 'hard') score += 45;
+    else score += 18;
+  }
+
+  // Contextual summary note (honest microcopy)
+  let summaryNote: LocalizedText | undefined;
+  if (closedLegs.length > 0) {
+    summaryNote = {
+      en: `Outside typical hours (${formatHourWib(hour)} WIB). Prefer 24h TransJakarta or ride-hailing.`,
+      id: `Di luar jam operasional biasa (${formatHourWib(hour)} WIB). Utamakan TransJakarta 24 jam atau ojol.`,
+    };
+  } else if (afterHours && legs.some((l) => l.lineId === 'tj-1' || l.lineId === 'tj-9')) {
+    summaryNote = {
+      en: 'Uses 24-hour night TransJakarta (AMARI) — expect 20–30 min gaps between buses.',
+      id: 'Memakai koridor malam TransJakarta (AMARI) 24 jam — jarak antar bus sekitar 20–30 menit.',
+    };
+  } else if (conditions.has('avoidCrowds')) {
+    summaryNote = {
+      en: 'Ranked to soften known peak hubs (v1 has no live crowd sensors).',
+      id: 'Diurutkan untuk menghindari simpul padat umum (v1 belum punya sensor keramaian langsung).',
+    };
+  } else if (usesMikro && !conditions.has('raining')) {
+    summaryNote = {
+      en: 'Includes a one-way Mikrotrans loop — hail from the marked curb; waits vary more than rail.',
+      id: 'Melewati loop Mikrotrans satu arah — setop dari sisi jalan yang ditandai; waktu tunggu lebih bervariasi.',
+    };
+  }
+
+  return {
+    id,
+    tier,
+    legs,
+    totalDurationMin: stats.totalDurationMin,
+    totalFareIdr: stats.totalFareIdr,
+    totalWalkMeters: stats.totalWalkMeters,
+    transfers: stats.transfers,
+    violations,
+    tags: [],
+    score: Math.round(score * 10) / 10,
+    summaryNote,
+  };
+}
+
+function buildConflictNotes(
+  preferences: Preferences,
+  conditions: Set<ConditionId>,
+  afterHours: boolean,
+  hour: number,
+): LocalizedText[] {
+  const notes: LocalizedText[] = [];
+
+  if (conditions.has('raining') && conditions.has('inHurry') && !preferences.allowOjolCar) {
+    notes.push({
+      en: 'Raining + In a hurry conflict: motorcycle ojol is discouraged in rain and cars are turned off, so covered rail/BRT leads with fallback time trade-offs noted.',
+      id: 'Konflik Hujan + Buru-buru: ojol motor dihindari saat hujan dan mobil dimatikan, jadi kereta/BRT tertutup diprioritaskan dengan selisih waktu tertulis jelas.',
+    });
+  }
+
+  if (
+    conditions.has('heavyBags') &&
+    !preferences.allowOjolCar &&
+    preferences.maxWalkMeters <= 500
+  ) {
+    notes.push({
+      en: 'Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its rule label.',
+      id: 'Barang berat + batas jalan pendek tanpa opsi mobil membatasi rute; DipJKT menampilkan transit minim pindah serta alternatif mobil berlabel jelas.',
+    });
+  }
+
+  if (afterHours) {
+    notes.push({
+      en: `Late-night schedule (${formatHourWib(hour)} WIB): MRT, LRT, KRL, feeders, and Mikrotrans may be closed. 24-hour TransJakarta Cor. 1/9 and car/ojol options are pushed up.`,
+      id: `Jadwal larut malam (${formatHourWib(hour)} WIB): MRT, LRT, KRL, feeder, dan Mikrotrans kemungkinan tutup. TransJakarta Kor. 1/9 (24 jam) dan ojol dinaikkan.`,
+    });
+  }
+
+  return notes;
+}
+
+function assignTags(routes: RouteOption[]): void {
+  const openRoutes = routes.filter(
+    (r) => !r.violations.some((v) => v.rule === 'nightService'),
+  );
+  const pool = openRoutes.length > 0 ? openRoutes : routes;
+  if (pool.length === 0) return;
+
+  const pickBest = (cmp: (a: RouteOption, b: RouteOption) => number): RouteOption =>
+    [...pool].sort(cmp)[0];
+
+  const fastest = pickBest(
+    (a, b) =>
+      a.totalDurationMin[0] +
+      a.totalDurationMin[1] -
+      (b.totalDurationMin[0] + b.totalDurationMin[1]),
+  );
+  const cheapest = pickBest(
+    (a, b) =>
+      a.totalFareIdr[0] +
+      a.totalFareIdr[1] -
+      (b.totalFareIdr[0] + b.totalFareIdr[1]) ||
+      a.totalDurationMin[0] - b.totalDurationMin[0],
+  );
+  const leastWalk = pickBest(
+    (a, b) => a.totalWalkMeters - b.totalWalkMeters || a.score - b.score,
+  );
+  const fewestTransfers = pickBest(
+    (a, b) => a.transfers - b.transfers || a.score - b.score,
+  );
+
+  const assign = (route: RouteOption, tag: RouteTag) => {
+    if (!route.tags.includes(tag)) route.tags.push(tag);
+  };
+
+  assign(fastest, 'fastest');
+  assign(cheapest, 'cheapest');
+  assign(leastWalk, 'leastWalk');
+  assign(fewestTransfers, 'fewestTransfers');
+}
+
+const TIER_ORDER: Record<RouteTier, number> = {
+  best_match: 0,
+  close_alternative: 1,
+  fallback: 2,
+};
+
+/**
+ * Main personalized multimodal routing entrypoint.
+ * Drop-in mock mirror for the future Rust/Axum `POST /api/route` endpoint.
+ */
+export function routeTrip(request: RouteRequest): RouteResponse {
+  const hour = getEffectiveHour(request.departureHour);
+  const afterHours = isAfterHoursJakarta(hour);
+  const conditions = new Set<ConditionId>(request.conditions);
+  const conflictNotes = buildConflictNotes(request.preferences, conditions, afterHours, hour);
+
+  const straightDist = Math.round(haversineMeters(request.origin.coord, request.destination.coord));
+
+  // Trivial same-spot trip fallback
+  if (straightDist < 120) {
+    const walkLeg: RouteLeg = {
+      id: 'direct-short-l0',
+      mode: 'walk',
+      color: MODE_COLORS.walk,
+      fromName: request.origin.label,
+      toName: request.destination.label,
+      distanceMeters: Math.max(0, straightDist),
+      durationMin: [0, 1],
+      fareIdr: [0, 0],
+      geometry: [request.origin.coord, request.destination.coord],
+    };
+    const option = evaluateCandidate('route-same-spot', [walkLeg], request, conditions, hour, afterHours);
+    assignTags([option]);
+    return {
+      request,
+      routes: [option],
+      conflictNotes,
+      isAfterHours: afterHours,
+      generatedAt: new Date().toISOString(),
+      engine: 'mock-client-v1',
+    };
+  }
+
+  const candidateLegs: { key: string; legs: RouteLeg[] }[] = [];
+
+  // Family A: Direct walk (if under 2.8km)
+  if (straightDist <= 2800) {
+    candidateLegs.push({
+      key: 'walk-direct',
+      legs: [
+        {
+          id: 'walk-direct-l0',
+          mode: 'walk',
+          color: MODE_COLORS.walk,
+          fromName: request.origin.label,
+          toName: request.destination.label,
+          distanceMeters: Math.round(straightDist * 1.18),
+          durationMin: estimateWalkMinutes(straightDist, {
+            heavyBags: conditions.has('heavyBags'),
+            raining: conditions.has('raining'),
+          }),
+          fareIdr: [0, 0],
+          geometry: [request.origin.coord, request.destination.coord],
+        },
+      ],
+    });
+  }
+
+  // Family B: Direct Gojek/Grab options
+  const motoDirect = estimateOjolMoto(straightDist, {
+    inHurry: conditions.has('inHurry'),
+    afterHours,
+  });
+  candidateLegs.push({
+    key: 'ojol-moto-direct',
+    legs: [
+      {
+        id: 'ojol-moto-direct-l0',
+        mode: 'ojol_moto',
+        lineCode: 'GoRide / GrabBike',
+        lineName: 'Direct motorcycle ride-hail',
+        color: MODE_COLORS.ojol_moto,
+        fromName: request.origin.label,
+        toName: request.destination.label,
+        distanceMeters: motoDirect.distanceMeters,
+        durationMin: motoDirect.durationMin,
+        fareIdr: motoDirect.fareIdr,
+        geometry: [request.origin.coord, request.destination.coord],
+        deepLink: buildOjolDeepLinks(request.destination.coord, request.destination.label, 'moto'),
+      },
+    ],
+  });
+
+  const carDirect = estimateOjolCar(straightDist, {
+    raining: conditions.has('raining'),
+    afterHours,
+  });
+  candidateLegs.push({
+    key: 'ojol-car-direct',
+    legs: [
+      {
+        id: 'ojol-car-direct-l0',
+        mode: 'ojol_car',
+        lineCode: 'GoCar / GrabCar',
+        lineName: 'Direct car ride-hail',
+        color: MODE_COLORS.ojol_car,
+        fromName: request.origin.label,
+        toName: request.destination.label,
+        distanceMeters: carDirect.distanceMeters,
+        durationMin: carDirect.durationMin,
+        fareIdr: carDirect.fareIdr,
+        geometry: [request.origin.coord, request.destination.coord],
+        deepLink: buildOjolDeepLinks(request.destination.coord, request.destination.label, 'car'),
+      },
+    ],
+  });
+
+  // Family C: Multimodal Transit Graph Search across access combos
+  const walkOrigin = buildAccessOptions(request.origin.coord, 'walk', conditions, afterHours, false);
+  const walkDest = buildAccessOptions(request.destination.coord, 'walk', conditions, afterHours, true);
+  const motoOrigin = buildAccessOptions(request.origin.coord, 'ojol_moto', conditions, afterHours, false);
+  const motoDest = buildAccessOptions(request.destination.coord, 'ojol_moto', conditions, afterHours, true);
+  const carOrigin = buildAccessOptions(request.origin.coord, 'ojol_car', conditions, afterHours, false);
+  const carDest = buildAccessOptions(request.destination.coord, 'ojol_car', conditions, afterHours, true);
+
+  const accessCombos: { label: string; origins: AccessOption[]; dests: AccessOption[] }[] = [
+    { label: 'w-w', origins: walkOrigin, dests: walkDest },
+    { label: 'm-w', origins: motoOrigin, dests: walkDest },
+    { label: 'w-m', origins: walkOrigin, dests: motoDest },
+    { label: 'c-w', origins: carOrigin, dests: walkDest },
+    { label: 'w-c', origins: walkOrigin, dests: carDest },
+  ];
+
+  // For long trips where both ends are far from rail, include double-ojol bridge combo
+  const nearestOriginDist = walkOrigin[0]?.distanceMeters ?? 9999;
+  const nearestDestDist = walkDest[0]?.distanceMeters ?? 9999;
+  if (nearestOriginDist > 600 && nearestDestDist > 600) {
+    accessCombos.push({ label: 'm-m', origins: motoOrigin, dests: motoDest });
+    accessCombos.push({ label: 'c-c', origins: carOrigin, dests: carDest });
+  }
+
+  for (const combo of accessCombos) {
+    if (combo.origins.length === 0 || combo.dests.length === 0) continue;
+    const profiles =
+      combo.label === 'w-w'
+        ? SEARCH_PROFILES
+        : SEARCH_PROFILES.filter((p) =>
+            ['balanced', 'fastest', 'cheapest', 'night-safe'].includes(p.id),
+          );
+
+    for (const profile of profiles) {
+      const found = searchGraph(combo.origins, combo.dests, profile, hour, afterHours);
+      if (!found) continue;
+      const key = `${combo.label}-${profile.id}`;
+      const legs = materializeLegs(found, request, conditions, hour, afterHours, key);
+      if (legs.some((l) => l.mode !== 'walk' && l.mode !== 'ojol_moto' && l.mode !== 'ojol_car')) {
+        candidateLegs.push({ key, legs });
+      }
+    }
+  }
+
+  // Evaluate + deduplicate by ride/line signature (keeping better score)
+  const dedup = new Map<string, RouteOption>();
+  for (let i = 0; i < candidateLegs.length; i++) {
+    const { key, legs } = candidateLegs[i];
+    const evaluated = evaluateCandidate(
+      `route-${key}`,
+      legs,
+      request,
+      conditions,
+      hour,
+      afterHours,
+    );
+    const sig = signatureOfLegs(legs) || 'walk-only';
+    const existing = dedup.get(sig);
+    if (!existing || evaluated.score < existing.score) {
+      dedup.set(sig, evaluated);
+    }
+  }
+
+  const allRoutes = Array.from(dedup.values()).sort(
+    (a, b) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier] || a.score - b.score,
+  );
+
+  // Pick a diverse set of up to MAX_RETURNED_ROUTES: keep best transit, best ojol-bridge, and up to 1 direct ojol
+  const selected: RouteOption[] = [];
+  const addUnique = (opt: RouteOption | undefined) => {
+    if (!opt || selected.some((s) => s.id === opt.id)) return;
+    selected.push(opt);
+  };
+
+  // Top best_match routes first
+  for (const r of allRoutes.filter((x) => x.tier === 'best_match').slice(0, 5)) {
+    addUnique(r);
+  }
+  // Ensure at least 1 pure public-transit route is represented when available
+  addUnique(
+    allRoutes.find(
+      (r) =>
+        r.legs.some((l) => l.mode !== 'walk' && l.mode !== 'ojol_moto' && l.mode !== 'ojol_car') &&
+        !r.legs.some((l) => l.mode === 'ojol_moto' || l.mode === 'ojol_car'),
+    ),
+  );
+  // Ensure at least 1 ojol-bridge hybrid appears when available
+  addUnique(
+    allRoutes.find(
+      (r) =>
+        r.legs.some((l) => l.mode === 'ojol_moto' || l.mode === 'ojol_car') &&
+        r.legs.some((l) => l.mode !== 'walk' && l.mode !== 'ojol_moto' && l.mode !== 'ojol_car'),
+    ),
+  );
+  // Fill remaining slots by tier & score
+  for (const r of allRoutes) {
+    if (selected.length >= MAX_RETURNED_ROUTES) break;
+    addUnique(r);
+  }
+
+  selected.sort((a, b) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier] || a.score - b.score);
+  assignTags(selected);
+
+  return {
+    request,
+    routes: selected,
+    conflictNotes,
+    isAfterHours: afterHours,
+    generatedAt: new Date().toISOString(),
+    engine: 'mock-client-v1',
+  };
+}

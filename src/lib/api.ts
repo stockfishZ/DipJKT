@@ -1,0 +1,212 @@
+import type {
+  ApiErrorBody,
+  HealthResponse,
+  PlaceSearchResponse,
+  PlacesPayload,
+  ReportCountResponse,
+  ReportCreateRequest,
+  ReportCreateResponse,
+  RouteRequest,
+  RouteResponse,
+  TransitNetworkPayload,
+} from '../types';
+
+const API_BASE = '/api';
+const DEFAULT_TIMEOUT_MS = 5000;
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly isNetworkError: boolean;
+  readonly isAborted: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      status?: number;
+      code?: string;
+      isNetworkError?: boolean;
+      isAborted?: boolean;
+    } = {},
+  ) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = options.status ?? 0;
+    this.code = options.code ?? 'API_ERROR';
+    this.isNetworkError = options.isNetworkError ?? false;
+    this.isAborted = options.isAborted ?? false;
+  }
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST';
+  body?: unknown;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+async function fetchJson<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', body, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    controller.abort(signal?.reason);
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      throw new ApiClientError('Request aborted', {
+        code: 'ABORTED',
+        isAborted: true,
+      });
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new ApiClientError('Request aborted', {
+        code: 'ABORTED',
+        isAborted: true,
+      });
+    }
+    if (timedOut) {
+      throw new ApiClientError('Backend request timed out', {
+        code: 'TIMEOUT',
+        isNetworkError: true,
+      });
+    }
+    const detail = err instanceof Error ? err.message : 'Network error';
+    throw new ApiClientError(detail, {
+      code: 'NETWORK_ERROR',
+      isNetworkError: true,
+    });
+  } finally {
+    window.clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  const isJson = contentType.toLowerCase().includes('application/json');
+
+  if (!response.ok) {
+    if (isJson) {
+      try {
+        const errBody = (await response.json()) as Partial<ApiErrorBody>;
+        const message =
+          typeof errBody.error === 'string' && errBody.error.trim()
+            ? errBody.error
+            : `HTTP ${response.status}`;
+        const code =
+          typeof errBody.code === 'string' && errBody.code.trim()
+            ? errBody.code
+            : `HTTP_${response.status}`;
+        throw new ApiClientError(message, {
+          status: response.status,
+          code,
+          isNetworkError: response.status >= 502 && response.status <= 504,
+        });
+      } catch (parseErr) {
+        if (parseErr instanceof ApiClientError) throw parseErr;
+      }
+    }
+    throw new ApiClientError(`HTTP ${response.status}`, {
+      status: response.status,
+      code: `HTTP_${response.status}`,
+      isNetworkError: response.status >= 502 && response.status <= 504,
+    });
+  }
+
+  if (!isJson) {
+    throw new ApiClientError('Unexpected non-JSON response from backend', {
+      status: response.status,
+      code: 'INVALID_CONTENT_TYPE',
+      isNetworkError: true,
+    });
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiClientError('Failed to parse backend JSON response', {
+      status: response.status,
+      code: 'INVALID_JSON',
+      isNetworkError: false,
+    });
+  }
+}
+
+export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
+  return fetchJson<HealthResponse>('/health', { signal, timeoutMs: 3500 });
+}
+
+export function fetchNetwork(signal?: AbortSignal): Promise<TransitNetworkPayload> {
+  return fetchJson<TransitNetworkPayload>('/network', { signal, timeoutMs: 6000 });
+}
+
+export function fetchPlaces(signal?: AbortSignal): Promise<PlacesPayload> {
+  return fetchJson<PlacesPayload>('/places', { signal, timeoutMs: 6000 });
+}
+
+export function searchPlacesApi(
+  query: string,
+  limit = 8,
+  signal?: AbortSignal,
+): Promise<PlaceSearchResponse> {
+  const params = new URLSearchParams({
+    q: query,
+    limit: String(limit),
+  });
+  return fetchJson<PlaceSearchResponse>(`/places/search?${params.toString()}`, {
+    signal,
+    timeoutMs: 4000,
+  });
+}
+
+export function routeTripApi(
+  request: RouteRequest,
+  signal?: AbortSignal,
+): Promise<RouteResponse> {
+  return fetchJson<RouteResponse>('/route', {
+    method: 'POST',
+    body: request,
+    signal,
+    timeoutMs: 6000,
+  });
+}
+
+export function submitMistakeReport(
+  input: ReportCreateRequest,
+  signal?: AbortSignal,
+): Promise<ReportCreateResponse> {
+  return fetchJson<ReportCreateResponse>('/reports', {
+    method: 'POST',
+    body: input,
+    signal,
+    timeoutMs: 5000,
+  });
+}
+
+export function fetchReportCount(signal?: AbortSignal): Promise<ReportCountResponse> {
+  return fetchJson<ReportCountResponse>('/reports/count', {
+    signal,
+    timeoutMs: 3500,
+  });
+}

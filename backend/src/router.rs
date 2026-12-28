@@ -1,0 +1,2248 @@
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::data::TransitNetwork;
+use crate::geo::{
+    build_ojol_deep_links, estimate_ojol_car, estimate_ojol_moto, estimate_walk_minutes,
+    format_idr_short, haversine_meters, is_coord_in_jakarta_bounds, is_finite_coord, mode_color,
+    round_meters_u32, round_to_500, slice_polyline_between_coords, OjolCarOptions, OjolMotoOptions,
+    SliceOptions, WalkOptions,
+};
+use crate::models::{
+    ConditionId, Coord, LocalizedText, Preferences, RouteLeg, RouteOption, RouteRequest,
+    RouteResponse, RouteTag, RouteTier, RuleKey, RuleSeverity, RuleViolation, TransitLine,
+    TransitMode, ENGINE_ID,
+};
+
+const INTERCHANGE_TRANSFER_RADIUS_M: f64 = 520.0;
+const MAX_WALK_ACCESS_M: f64 = 2200.0;
+const OJOL_BRIDGE_THRESHOLD_M: f64 = 260.0;
+const OJOL_HUB_RADIUS_M: f64 = 6800.0;
+const MAX_RETURNED_ROUTES: usize = 8;
+
+/// Jakarta timezone offset: WIB = UTC+7.
+const WIB_OFFSET_SECS: u64 = 7 * 3600;
+
+/// Sensible default saved preferences matching `src/engine/router.ts`.
+pub const DEFAULT_PREFERENCES: Preferences = Preferences {
+    max_walk_meters: 1000,
+    allow_ojol_moto: true,
+    allow_ojol_car: true,
+    max_budget_idr: Some(50_000),
+    max_transfers: Some(2),
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteValidationError {
+    InvalidCoordinate(&'static str),
+    OutOfJakarta(&'static str),
+    InvalidDepartureHour,
+}
+
+impl fmt::Display for RouteValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCoordinate(which) => {
+                write!(f, "{which} coordinate must be finite [lng, lat] values")
+            }
+            Self::OutOfJakarta(which) => {
+                write!(f, "{which} point is outside Core DKI Jakarta coverage (v1)")
+            }
+            Self::InvalidDepartureHour => {
+                write!(f, "departureHour must be a finite number")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RouteValidationError {}
+
+fn mode_speed_kmh(mode: TransitMode) -> f64 {
+    match mode {
+        TransitMode::Walk => 4.5,
+        TransitMode::Mrt => 36.0,
+        TransitMode::Lrt => 32.0,
+        TransitMode::Krl => 32.0,
+        TransitMode::Tj => 22.0,
+        TransitMode::Mikrotrans => 16.0,
+        TransitMode::OjolMoto => 23.0,
+        TransitMode::OjolCar => 17.0,
+    }
+}
+
+/// Current local Jakarta hour (0..=23, WIB = UTC+7), safe for UTC/Singapore cloud servers.
+pub fn current_jakarta_hour() -> u8 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    (((secs + WIB_OFFSET_SECS) / 3600) % 24) as u8
+}
+
+/// Current local Jakarta hour including fractional minutes (0.0..24.0, WIB = UTC+7).
+pub fn current_jakarta_hour_fractional() -> f64 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let secs_of_day = (secs + WIB_OFFSET_SECS) % 86_400;
+    (secs_of_day as f64) / 3600.0
+}
+
+/// Current UTC timestamp formatted as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`) without external crates.
+pub fn now_iso_utc() -> String {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let total_secs = dur.as_secs() as i64;
+    let millis = dur.subsec_millis();
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+/// Howard Hinnant's Gregorian calendar conversion from Unix day count.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d)
+}
+
+/// Operating-hours check for a single transit line at integer/float WIB hour.
+pub fn is_line_open_at_hour(line: &TransitLine, hour: f64) -> bool {
+    let oh = &line.operating_hours;
+    if oh.is_24h == Some(true) {
+        return true;
+    }
+    if (oh.close - 24.0).abs() < f64::EPSILON {
+        return hour >= oh.open && hour < 24.0;
+    }
+    hour >= oh.open && hour < oh.close
+}
+
+fn effective_hour(departure_hour: Option<f64>) -> Result<f64, RouteValidationError> {
+    match departure_hour {
+        Some(raw) => {
+            if !raw.is_finite() {
+                return Err(RouteValidationError::InvalidDepartureHour);
+            }
+            Ok(raw.rem_euclid(24.0))
+        }
+        None => Ok(current_jakarta_hour_fractional()),
+    }
+}
+
+fn is_after_hours_jakarta(hour: f64) -> bool {
+    !(5.0..23.0).contains(&hour)
+}
+
+fn format_hour_wib(hour: f64) -> String {
+    let total_mins = (hour * 60.0).round() as i64;
+    let wrapped = total_mins.rem_euclid(1440);
+    format!("{:02}:{:02}", wrapped / 60, wrapped % 60)
+}
+
+#[derive(Debug, Clone)]
+enum GraphEdge {
+    Ride {
+        from_idx: usize,
+        to_idx: usize,
+        line_idx: usize,
+        distance_meters: u32,
+    },
+    Transfer {
+        from_idx: usize,
+        to_idx: usize,
+        distance_meters: u32,
+    },
+}
+
+/// Precomputed static stop adjacency graph (built once at startup, shared immutably via Arc).
+#[derive(Debug, Clone)]
+pub struct RoutingGraph {
+    adjacency: Vec<Vec<GraphEdge>>,
+}
+
+impl RoutingGraph {
+    pub fn build(network: &TransitNetwork) -> Self {
+        let stops = network.stops();
+        let lines = network.lines();
+        let mut adjacency: Vec<Vec<GraphEdge>> = vec![Vec::new(); stops.len()];
+
+        // 1. Stop-to-stop transit edges along every line
+        for (line_idx, line) in lines.iter().enumerate() {
+            let count = line.stop_ids.len();
+            if count < 2 {
+                continue;
+            }
+            let one_way = line.one_way == Some(true);
+            let is_loop = line.is_loop == Some(true);
+
+            let mut add_pair = |a_id: &str, b_id: &str| {
+                let (Some(&a_idx), Some(&b_idx)) =
+                    (network.stop_by_id.get(a_id), network.stop_by_id.get(b_id))
+                else {
+                    return;
+                };
+                let dist = round_meters_u32(
+                    (haversine_meters(stops[a_idx].coord, stops[b_idx].coord) * 1.12).max(120.0),
+                );
+                adjacency[a_idx].push(GraphEdge::Ride {
+                    from_idx: a_idx,
+                    to_idx: b_idx,
+                    line_idx,
+                    distance_meters: dist,
+                });
+            };
+
+            for i in 0..(count - 1) {
+                add_pair(&line.stop_ids[i], &line.stop_ids[i + 1]);
+                if !one_way {
+                    add_pair(&line.stop_ids[i + 1], &line.stop_ids[i]);
+                }
+            }
+
+            if is_loop {
+                add_pair(&line.stop_ids[count - 1], &line.stop_ids[0]);
+                if !one_way {
+                    add_pair(&line.stop_ids[0], &line.stop_ids[count - 1]);
+                }
+            }
+        }
+
+        // 2. Pedestrian transfer links across nearby stops on different lines
+        for (i, a) in stops.iter().enumerate() {
+            let mut best_per_line: Vec<(String, usize, f64)> = Vec::new();
+
+            for (j, b) in stops.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let shares_line = a.line_ids.iter().any(|lid| b.line_ids.contains(lid));
+                if shares_line {
+                    continue;
+                }
+
+                let dist = haversine_meters(a.coord, b.coord);
+                if dist > INTERCHANGE_TRANSFER_RADIUS_M {
+                    continue;
+                }
+
+                for lid in &b.line_ids {
+                    if let Some(entry) = best_per_line.iter_mut().find(|(k, _, _)| k == lid) {
+                        if dist < entry.2 {
+                            entry.1 = j;
+                            entry.2 = dist;
+                        }
+                    } else {
+                        best_per_line.push((lid.clone(), j, dist));
+                    }
+                }
+            }
+
+            let mut used_targets = HashSet::new();
+            for (_, target_idx, dist) in best_per_line {
+                if !used_targets.insert(target_idx) {
+                    continue;
+                }
+                adjacency[i].push(GraphEdge::Transfer {
+                    from_idx: i,
+                    to_idx: target_idx,
+                    distance_meters: round_meters_u32(dist),
+                });
+            }
+        }
+
+        Self { adjacency }
+    }
+}
+
+fn estimate_transit_leg_fare(line: &TransitLine, distance_meters: u32) -> [u64; 2] {
+    if line.mode == TransitMode::Mikrotrans {
+        return [0, 0];
+    }
+    let km = ((distance_meters as f64) / 1000.0).max(1.0);
+    if let Some(fare_per_km) = line.fare_per_km_idr {
+        if fare_per_km > 0.0 {
+            let raw = (line.base_fare_idr as f64) + (km - 2.0).max(0.0) * fare_per_km;
+            let cap = if line.mode == TransitMode::Mrt {
+                14_000.0
+            } else {
+                20_000.0
+            };
+            let fare = round_to_500(raw.min(cap));
+            return [fare, fare];
+        }
+    }
+    [line.base_fare_idr, line.base_fare_idr]
+}
+
+fn get_line_wait_range(line: &TransitLine, after_hours: bool) -> [u32; 2] {
+    if after_hours && line.operating_hours.is_24h == Some(true) {
+        return [18, 32];
+    }
+    line.headway_min
+}
+
+fn estimate_ride_minutes(
+    mode: TransitMode,
+    distance_meters: u32,
+    closed_warning: bool,
+) -> [u32; 2] {
+    let speed = mode_speed_kmh(mode);
+    let km = ((distance_meters as f64) / 1000.0).max(0.25);
+    let low = ((km / (speed * 1.12)) * 60.0).floor().max(1.0) as u32;
+    let variance = match mode {
+        TransitMode::Mikrotrans => 1.35,
+        TransitMode::Tj => 1.24,
+        _ => 1.14,
+    };
+    let high = ((km / (speed / variance)) * 60.0)
+        .ceil()
+        .max((low + 1) as f64) as u32;
+    if closed_warning {
+        [low, high + 6]
+    } else {
+        [low, high]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccessKind {
+    Walk,
+    OjolMoto,
+    OjolCar,
+}
+
+#[derive(Debug, Clone)]
+struct AccessOption {
+    stop_idx: usize,
+    kind: AccessKind,
+    distance_meters: u32,
+    duration_min: [u32; 2],
+    fare_idr: [u64; 2],
+}
+
+fn build_access_options(
+    network: &TransitNetwork,
+    coord: Coord,
+    kind: AccessKind,
+    conditions: &HashSet<ConditionId>,
+    after_hours: bool,
+) -> Vec<AccessOption> {
+    let stops = network.stops();
+    let raining = conditions.contains(&ConditionId::Raining);
+    let heavy_bags = conditions.contains(&ConditionId::HeavyBags);
+    let in_hurry = conditions.contains(&ConditionId::InHurry);
+
+    if kind == AccessKind::Walk {
+        let mut sorted: Vec<(usize, f64)> = stops
+            .iter()
+            .enumerate()
+            .map(|(i, stop)| (i, haversine_meters(coord, stop.coord)))
+            .collect();
+        sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+        let in_radius: Vec<(usize, f64)> = sorted
+            .iter()
+            .copied()
+            .filter(|&(_, dist)| dist <= MAX_WALK_ACCESS_M)
+            .take(6)
+            .collect();
+        let picked = if !in_radius.is_empty() {
+            in_radius
+        } else {
+            sorted.into_iter().take(3).collect()
+        };
+
+        return picked
+            .into_iter()
+            .map(|(stop_idx, dist)| {
+                let dm = round_meters_u32(dist);
+                AccessOption {
+                    stop_idx,
+                    kind: AccessKind::Walk,
+                    distance_meters: dm,
+                    duration_min: estimate_walk_minutes(
+                        dm as f64,
+                        WalkOptions {
+                            heavy_bags,
+                            raining,
+                        },
+                    ),
+                    fare_idr: [0, 0],
+                }
+            })
+            .collect();
+    }
+
+    let mut eligible: Vec<(usize, f64, f64)> = stops
+        .iter()
+        .enumerate()
+        .filter(|(_, stop)| {
+            stop.mode != TransitMode::Mikrotrans || stop.is_interchange == Some(true)
+        })
+        .map(|(i, stop)| {
+            let dist = haversine_meters(coord, stop.coord);
+            let bonus = if stop.is_interchange == Some(true) {
+                450.0
+            } else {
+                0.0
+            };
+            (i, dist, dist - bonus)
+        })
+        .filter(|&(_, dist, _)| (OJOL_BRIDGE_THRESHOLD_M..=OJOL_HUB_RADIUS_M).contains(&dist))
+        .collect();
+
+    eligible.sort_by(|a, b| a.2.total_cmp(&b.2));
+
+    eligible
+        .into_iter()
+        .take(5)
+        .map(|(stop_idx, dist, _)| {
+            let est = match kind {
+                AccessKind::OjolMoto => estimate_ojol_moto(
+                    dist,
+                    OjolMotoOptions {
+                        in_hurry,
+                        after_hours,
+                    },
+                ),
+                AccessKind::OjolCar => estimate_ojol_car(
+                    dist,
+                    OjolCarOptions {
+                        raining,
+                        after_hours,
+                    },
+                ),
+                AccessKind::Walk => unreachable!(),
+            };
+            AccessOption {
+                stop_idx,
+                kind,
+                distance_meters: est.distance_meters,
+                duration_min: est.duration_min,
+                fare_idr: est.fare_idr,
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SearchProfile {
+    id: &'static str,
+    walk_penalty: f64,
+    transfer_penalty: f64,
+    fare_penalty_per_1k: f64,
+    time_penalty_per_min: f64,
+    mikrotrans_penalty: f64,
+    crowd_hub_penalty: f64,
+    closed_line_penalty: f64,
+    night_bonus: f64,
+    max_transfers: u32,
+}
+
+const SEARCH_PROFILES: &[SearchProfile] = &[
+    SearchProfile {
+        id: "balanced",
+        walk_penalty: 0.018,
+        transfer_penalty: 9.0,
+        fare_penalty_per_1k: 0.45,
+        time_penalty_per_min: 1.0,
+        mikrotrans_penalty: 3.5,
+        crowd_hub_penalty: 0.0,
+        closed_line_penalty: 90.0,
+        night_bonus: 0.0,
+        max_transfers: 2,
+    },
+    SearchProfile {
+        id: "fastest",
+        walk_penalty: 0.008,
+        transfer_penalty: 5.0,
+        fare_penalty_per_1k: 0.1,
+        time_penalty_per_min: 1.5,
+        mikrotrans_penalty: 8.0,
+        crowd_hub_penalty: 0.0,
+        closed_line_penalty: 120.0,
+        night_bonus: 0.0,
+        max_transfers: 3,
+    },
+    SearchProfile {
+        id: "cheapest",
+        walk_penalty: 0.012,
+        transfer_penalty: 4.0,
+        fare_penalty_per_1k: 2.2,
+        time_penalty_per_min: 0.45,
+        mikrotrans_penalty: -2.0,
+        crowd_hub_penalty: 0.0,
+        closed_line_penalty: 80.0,
+        night_bonus: 0.0,
+        max_transfers: 3,
+    },
+    SearchProfile {
+        id: "least-walk",
+        walk_penalty: 0.085,
+        transfer_penalty: 10.0,
+        fare_penalty_per_1k: 0.25,
+        time_penalty_per_min: 0.85,
+        mikrotrans_penalty: 0.0,
+        crowd_hub_penalty: 0.0,
+        closed_line_penalty: 95.0,
+        night_bonus: 0.0,
+        max_transfers: 2,
+    },
+    SearchProfile {
+        id: "fewest-transfers",
+        walk_penalty: 0.02,
+        transfer_penalty: 38.0,
+        fare_penalty_per_1k: 0.3,
+        time_penalty_per_min: 0.9,
+        mikrotrans_penalty: 4.0,
+        crowd_hub_penalty: 0.0,
+        closed_line_penalty: 95.0,
+        night_bonus: 0.0,
+        max_transfers: 2,
+    },
+    SearchProfile {
+        id: "calm",
+        walk_penalty: 0.022,
+        transfer_penalty: 16.0,
+        fare_penalty_per_1k: 0.3,
+        time_penalty_per_min: 0.95,
+        mikrotrans_penalty: 2.0,
+        crowd_hub_penalty: 22.0,
+        closed_line_penalty: 95.0,
+        night_bonus: 0.0,
+        max_transfers: 2,
+    },
+    SearchProfile {
+        id: "night-safe",
+        walk_penalty: 0.016,
+        transfer_penalty: 9.0,
+        fare_penalty_per_1k: 0.35,
+        time_penalty_per_min: 1.0,
+        mikrotrans_penalty: 6.0,
+        crowd_hub_penalty: 0.0,
+        closed_line_penalty: 260.0,
+        night_bonus: -14.0,
+        max_transfers: 2,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum StateSlot {
+    Start,
+    Transfer,
+    Line(usize),
+}
+
+#[derive(Debug, Clone)]
+struct SearchNode {
+    stop_idx: usize,
+    slot: StateSlot,
+    transfers_used: u32,
+    prev_node: Option<usize>,
+    edge: Option<GraphEdge>,
+    origin_access_idx: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HeapEntry {
+    cost: f64,
+    node_idx: usize,
+}
+
+impl PartialEq for HeapEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.cost == other.cost && self.node_idx == other.node_idx
+    }
+}
+
+impl Eq for HeapEntry {}
+
+impl PartialOrd for HeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Reverse ordering for min-heap
+        other
+            .cost
+            .total_cmp(&self.cost)
+            .then_with(|| other.node_idx.cmp(&self.node_idx))
+    }
+}
+
+struct GraphSolution {
+    origin_access: AccessOption,
+    egress: AccessOption,
+    edges: Vec<GraphEdge>,
+}
+
+fn search_graph(
+    network: &TransitNetwork,
+    graph: &RoutingGraph,
+    origins: &[AccessOption],
+    destinations: &[AccessOption],
+    profile: &SearchProfile,
+    hour: f64,
+    after_hours: bool,
+) -> Option<GraphSolution> {
+    if origins.is_empty() || destinations.is_empty() {
+        return None;
+    }
+
+    let stops = network.stops();
+    let lines = network.lines();
+
+    let mut dest_map: HashMap<usize, usize> = HashMap::new();
+    for (d_idx, d) in destinations.iter().enumerate() {
+        dest_map
+            .entry(d.stop_idx)
+            .and_modify(|existing_idx| {
+                if d.distance_meters < destinations[*existing_idx].distance_meters {
+                    *existing_idx = d_idx;
+                }
+            })
+            .or_insert(d_idx);
+    }
+
+    let mut best_cost: HashMap<(usize, StateSlot), f64> = HashMap::new();
+    let mut nodes: Vec<SearchNode> = Vec::new();
+    let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::new();
+
+    for (o_idx, acc) in origins.iter().enumerate() {
+        let avg_dur = ((acc.duration_min[0] + acc.duration_min[1]) as f64) / 2.0;
+        let avg_fare = ((acc.fare_idr[0] + acc.fare_idr[1]) as f64) / 2.0;
+        let walk_pen = if acc.kind == AccessKind::Walk {
+            (acc.distance_meters as f64) * profile.walk_penalty
+        } else {
+            0.0
+        };
+        let init_cost = avg_dur * profile.time_penalty_per_min
+            + walk_pen
+            + (avg_fare / 1000.0) * profile.fare_penalty_per_1k;
+
+        let key = (acc.stop_idx, StateSlot::Start);
+        if best_cost.get(&key).is_some_and(|&c| c <= init_cost) {
+            continue;
+        }
+        best_cost.insert(key, init_cost);
+        let node_idx = nodes.len();
+        nodes.push(SearchNode {
+            stop_idx: acc.stop_idx,
+            slot: StateSlot::Start,
+            transfers_used: 0,
+            prev_node: None,
+            edge: None,
+            origin_access_idx: o_idx,
+        });
+        heap.push(HeapEntry {
+            cost: init_cost,
+            node_idx,
+        });
+    }
+
+    let mut best_solution: Option<(usize, usize, f64)> = None;
+
+    while let Some(HeapEntry { cost, node_idx }) = heap.pop() {
+        let cur = nodes[node_idx].clone();
+        let cur_key = (cur.stop_idx, cur.slot);
+        if cost > best_cost.get(&cur_key).copied().unwrap_or(f64::INFINITY) {
+            continue;
+        }
+        if best_solution.is_some_and(|(_, _, total)| cost >= total) {
+            break;
+        }
+
+        let cur_line_idx = match cur.slot {
+            StateSlot::Line(li) => Some(li),
+            StateSlot::Start | StateSlot::Transfer => None,
+        };
+
+        if let (Some(&d_idx), Some(_)) = (dest_map.get(&cur.stop_idx), cur_line_idx) {
+            let egress = &destinations[d_idx];
+            let e_dur = ((egress.duration_min[0] + egress.duration_min[1]) as f64) / 2.0;
+            let e_fare = ((egress.fare_idr[0] + egress.fare_idr[1]) as f64) / 2.0;
+            let e_walk_pen = if egress.kind == AccessKind::Walk {
+                (egress.distance_meters as f64) * profile.walk_penalty
+            } else {
+                0.0
+            };
+            let total = cost
+                + e_dur * profile.time_penalty_per_min
+                + e_walk_pen
+                + (e_fare / 1000.0) * profile.fare_penalty_per_1k;
+            if best_solution.is_none_or(|(_, _, prev_total)| total < prev_total) {
+                best_solution = Some((node_idx, d_idx, total));
+            }
+        }
+
+        for edge in &graph.adjacency[cur.stop_idx] {
+            match *edge {
+                GraphEdge::Transfer {
+                    to_idx,
+                    distance_meters,
+                    ..
+                } => {
+                    if cur_line_idx.is_none() || cur.transfers_used >= profile.max_transfers {
+                        continue;
+                    }
+                    let walk_range =
+                        estimate_walk_minutes(distance_meters as f64, WalkOptions::default());
+                    let walk_min = ((walk_range[0] + walk_range[1]) as f64) / 2.0;
+                    let crowd_extra = if network.crowded_hub_ids.contains(&stops[to_idx].id) {
+                        profile.crowd_hub_penalty
+                    } else {
+                        0.0
+                    };
+                    let add_cost = (walk_min * profile.time_penalty_per_min
+                        + (distance_meters as f64) * profile.walk_penalty
+                        + crowd_extra)
+                        .max(0.0);
+                    let next_cost = cost + add_cost;
+                    let next_key = (to_idx, StateSlot::Transfer);
+                    if next_cost < best_cost.get(&next_key).copied().unwrap_or(f64::INFINITY) {
+                        best_cost.insert(next_key, next_cost);
+                        let next_idx = nodes.len();
+                        nodes.push(SearchNode {
+                            stop_idx: to_idx,
+                            slot: StateSlot::Transfer,
+                            transfers_used: cur.transfers_used + 1,
+                            prev_node: Some(node_idx),
+                            edge: Some(edge.clone()),
+                            origin_access_idx: cur.origin_access_idx,
+                        });
+                        heap.push(HeapEntry {
+                            cost: next_cost,
+                            node_idx: next_idx,
+                        });
+                    }
+                }
+                GraphEdge::Ride {
+                    to_idx,
+                    line_idx,
+                    distance_meters,
+                    ..
+                } => {
+                    let line = &lines[line_idx];
+                    let is_boarding = cur_line_idx != Some(line_idx);
+                    let extra_transfers = u32::from(is_boarding && cur_line_idx.is_some());
+                    let next_transfers = cur.transfers_used + extra_transfers;
+                    if next_transfers > profile.max_transfers {
+                        continue;
+                    }
+
+                    let is_open = is_line_open_at_hour(line, hour);
+                    let ride_range = estimate_ride_minutes(line.mode, distance_meters, !is_open);
+                    let avg_ride = ((ride_range[0] + ride_range[1]) as f64) / 2.0;
+
+                    let mut add_cost = avg_ride * profile.time_penalty_per_min;
+                    if is_boarding {
+                        let wait = get_line_wait_range(line, after_hours);
+                        let avg_wait = ((wait[0] + wait[1]) as f64) / 2.0;
+                        let base_fare_k = (line.base_fare_idr as f64) / 1000.0;
+                        add_cost += avg_wait * 0.6 * profile.time_penalty_per_min;
+                        add_cost += base_fare_k * profile.fare_penalty_per_1k;
+                        if extra_transfers > 0 {
+                            add_cost += profile.transfer_penalty;
+                        }
+                        if line.mode == TransitMode::Mikrotrans {
+                            add_cost += profile.mikrotrans_penalty;
+                        }
+                        if !is_open {
+                            add_cost += profile.closed_line_penalty;
+                        }
+                        if after_hours && line.operating_hours.is_24h == Some(true) {
+                            add_cost += profile.night_bonus;
+                        }
+                    } else {
+                        let fpk = line.fare_per_km_idr.unwrap_or(0.0);
+                        add_cost += ((fpk * ((distance_meters as f64) / 1000.0)) / 1000.0)
+                            * profile.fare_penalty_per_1k;
+                    }
+
+                    let next_cost = cost + add_cost.max(0.0);
+                    let next_key = (to_idx, StateSlot::Line(line_idx));
+                    if next_cost < best_cost.get(&next_key).copied().unwrap_or(f64::INFINITY) {
+                        best_cost.insert(next_key, next_cost);
+                        let next_idx = nodes.len();
+                        nodes.push(SearchNode {
+                            stop_idx: to_idx,
+                            slot: StateSlot::Line(line_idx),
+                            transfers_used: next_transfers,
+                            prev_node: Some(node_idx),
+                            edge: Some(edge.clone()),
+                            origin_access_idx: cur.origin_access_idx,
+                        });
+                        heap.push(HeapEntry {
+                            cost: next_cost,
+                            node_idx: next_idx,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let (end_node_idx, dest_idx, _) = best_solution?;
+    let origin_access_idx = nodes[end_node_idx].origin_access_idx;
+
+    let mut edges = Vec::new();
+    let mut ptr = Some(end_node_idx);
+    while let Some(idx) = ptr {
+        if let Some(edge) = nodes[idx].edge.clone() {
+            edges.push(edge);
+        }
+        ptr = nodes[idx].prev_node;
+    }
+    edges.reverse();
+
+    Some(GraphSolution {
+        origin_access: origins[origin_access_idx].clone(),
+        egress: destinations[dest_idx].clone(),
+        edges,
+    })
+}
+
+struct AccessLegEndpoints<'a> {
+    from: (&'a str, Coord),
+    to: (&'a str, Coord),
+    deep_link_label: &'a str,
+    is_origin: bool,
+}
+
+fn make_access_leg(id: String, acc: &AccessOption, endpoints: AccessLegEndpoints<'_>) -> RouteLeg {
+    let (from_name, from_coord) = endpoints.from;
+    let (to_name, to_coord) = endpoints.to;
+    let target_label_for_deep_link = endpoints.deep_link_label;
+    let is_origin = endpoints.is_origin;
+    match acc.kind {
+        AccessKind::Walk => RouteLeg {
+            id,
+            mode: TransitMode::Walk,
+            line_id: None,
+            line_code: None,
+            line_name: None,
+            color: mode_color(TransitMode::Walk).to_string(),
+            from_name: from_name.to_string(),
+            to_name: to_name.to_string(),
+            stop_count: None,
+            distance_meters: acc.distance_meters,
+            duration_min: acc.duration_min,
+            wait_min: None,
+            fare_idr: [0, 0],
+            geometry: vec![from_coord, to_coord],
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: None,
+        },
+        AccessKind::OjolMoto => RouteLeg {
+            id,
+            mode: TransitMode::OjolMoto,
+            line_id: None,
+            line_code: Some("GoRide / GrabBike".to_string()),
+            line_name: Some(
+                if is_origin {
+                    "Motorcycle bridge to stop"
+                } else {
+                    "Motorcycle bridge to destination"
+                }
+                .to_string(),
+            ),
+            color: mode_color(TransitMode::OjolMoto).to_string(),
+            from_name: from_name.to_string(),
+            to_name: to_name.to_string(),
+            stop_count: None,
+            distance_meters: acc.distance_meters,
+            duration_min: acc.duration_min,
+            wait_min: None,
+            fare_idr: acc.fare_idr,
+            geometry: vec![from_coord, to_coord],
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: Some(build_ojol_deep_links(
+                to_coord,
+                target_label_for_deep_link,
+                false,
+            )),
+        },
+        AccessKind::OjolCar => RouteLeg {
+            id,
+            mode: TransitMode::OjolCar,
+            line_id: None,
+            line_code: Some("GoCar / GrabCar".to_string()),
+            line_name: Some(
+                if is_origin {
+                    "Car bridge to stop"
+                } else {
+                    "Car bridge to destination"
+                }
+                .to_string(),
+            ),
+            color: mode_color(TransitMode::OjolCar).to_string(),
+            from_name: from_name.to_string(),
+            to_name: to_name.to_string(),
+            stop_count: None,
+            distance_meters: acc.distance_meters,
+            duration_min: acc.duration_min,
+            wait_min: None,
+            fare_idr: acc.fare_idr,
+            geometry: vec![from_coord, to_coord],
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: Some(build_ojol_deep_links(
+                to_coord,
+                target_label_for_deep_link,
+                true,
+            )),
+        },
+    }
+}
+
+fn materialize_legs(
+    network: &TransitNetwork,
+    solution: &GraphSolution,
+    request: &RouteRequest,
+    conditions: &HashSet<ConditionId>,
+    hour: f64,
+    after_hours: bool,
+    route_key: &str,
+) -> Vec<RouteLeg> {
+    let stops = network.stops();
+    let lines = network.lines();
+    let heavy_bags = conditions.contains(&ConditionId::HeavyBags);
+    let raining = conditions.contains(&ConditionId::Raining);
+
+    let mut legs = Vec::new();
+    let mut leg_counter = 0usize;
+
+    if solution.origin_access.distance_meters >= 35 {
+        let stop = &stops[solution.origin_access.stop_idx];
+        legs.push(make_access_leg(
+            format!("{route_key}-l{leg_counter}"),
+            &solution.origin_access,
+            AccessLegEndpoints {
+                from: (&request.origin.label, request.origin.coord),
+                to: (&stop.name, stop.coord),
+                deep_link_label: &stop.name,
+                is_origin: true,
+            },
+        ));
+        leg_counter += 1;
+    }
+
+    let mut run: Option<(usize, usize, usize, u32, u32)> = None; // (line_idx, start_idx, end_idx, stops, dist)
+
+    let flush_run = |run_slot: &mut Option<(usize, usize, usize, u32, u32)>,
+                     legs: &mut Vec<RouteLeg>,
+                     leg_counter: &mut usize| {
+        let Some((line_idx, start_idx, end_idx, stop_count, run_dist)) = run_slot.take() else {
+            return;
+        };
+        let line = &lines[line_idx];
+        let from_stop = &stops[start_idx];
+        let to_stop = &stops[end_idx];
+
+        let primary_path: &[Coord] = line.paths.first().map(Vec::as_slice).unwrap_or(&[]);
+        let sliced = slice_polyline_between_coords(
+            primary_path,
+            from_stop.coord,
+            to_stop.coord,
+            SliceOptions {
+                is_loop: line.is_loop == Some(true),
+                one_way: line.one_way == Some(true),
+            },
+        );
+        let dist = run_dist.max(sliced.distance_meters);
+        let closed_warning = !is_line_open_at_hour(line, hour);
+        let duration_min = estimate_ride_minutes(line.mode, dist, closed_warning);
+        let wait_min = get_line_wait_range(line, after_hours);
+        let fare_idr = estimate_transit_leg_fare(line, dist);
+        let is_mikro = line.mode == TransitMode::Mikrotrans;
+
+        legs.push(RouteLeg {
+            id: format!("{route_key}-l{}", *leg_counter),
+            mode: line.mode,
+            line_id: Some(line.id.clone()),
+            line_code: Some(line.code.clone()),
+            line_name: Some(line.name.clone()),
+            color: line.color.clone(),
+            from_name: from_stop.name.clone(),
+            to_name: to_stop.name.clone(),
+            stop_count: Some(stop_count.max(1)),
+            distance_meters: dist,
+            duration_min,
+            wait_min: Some(wait_min),
+            fare_idr,
+            geometry: sliced.geometry,
+            is_hail_anywhere: is_mikro.then_some(true),
+            direction_hint: line.direction_note.clone(),
+            low_confidence_wait: is_mikro.then_some(true),
+            closed_warning: closed_warning.then_some(true),
+            deep_link: None,
+        });
+        *leg_counter += 1;
+    };
+
+    for edge in &solution.edges {
+        match *edge {
+            GraphEdge::Transfer {
+                from_idx,
+                to_idx,
+                distance_meters,
+            } => {
+                flush_run(&mut run, &mut legs, &mut leg_counter);
+                if distance_meters >= 25 {
+                    let from_stop = &stops[from_idx];
+                    let to_stop = &stops[to_idx];
+                    legs.push(RouteLeg {
+                        id: format!("{route_key}-l{leg_counter}"),
+                        mode: TransitMode::Walk,
+                        line_id: None,
+                        line_code: None,
+                        line_name: None,
+                        color: mode_color(TransitMode::Walk).to_string(),
+                        from_name: from_stop.name.clone(),
+                        to_name: to_stop.name.clone(),
+                        stop_count: None,
+                        distance_meters,
+                        duration_min: estimate_walk_minutes(
+                            distance_meters as f64,
+                            WalkOptions {
+                                heavy_bags,
+                                raining,
+                            },
+                        ),
+                        wait_min: None,
+                        fare_idr: [0, 0],
+                        geometry: vec![from_stop.coord, to_stop.coord],
+                        is_hail_anywhere: None,
+                        direction_hint: None,
+                        low_confidence_wait: None,
+                        closed_warning: None,
+                        deep_link: None,
+                    });
+                    leg_counter += 1;
+                }
+            }
+            GraphEdge::Ride {
+                from_idx,
+                to_idx,
+                line_idx,
+                distance_meters,
+            } => {
+                if let Some((cur_line, _, ref mut cur_end, ref mut cur_stops, ref mut cur_dist)) =
+                    run
+                {
+                    if cur_line == line_idx {
+                        *cur_end = to_idx;
+                        *cur_stops += 1;
+                        *cur_dist += distance_meters;
+                        continue;
+                    }
+                }
+                flush_run(&mut run, &mut legs, &mut leg_counter);
+                run = Some((line_idx, from_idx, to_idx, 1, distance_meters));
+            }
+        }
+    }
+    flush_run(&mut run, &mut legs, &mut leg_counter);
+
+    if solution.egress.distance_meters >= 35 {
+        let stop = &stops[solution.egress.stop_idx];
+        legs.push(make_access_leg(
+            format!("{route_key}-l{leg_counter}"),
+            &solution.egress,
+            AccessLegEndpoints {
+                from: (&stop.name, stop.coord),
+                to: (&request.destination.label, request.destination.coord),
+                deep_link_label: &request.destination.label,
+                is_origin: false,
+            },
+        ));
+    }
+
+    legs
+}
+
+struct LegStats {
+    total_duration_min: [u32; 2],
+    total_fare_idr: [u64; 2],
+    total_walk_meters: u32,
+    transfers: u32,
+}
+
+fn summarize_legs(legs: &[RouteLeg]) -> LegStats {
+    let mut dur_low: u32 = 0;
+    let mut dur_high: u32 = 0;
+    let mut fare_low: u64 = 0;
+    let mut fare_high: u64 = 0;
+    let mut total_walk_meters: u32 = 0;
+    let mut ride_leg_count: u32 = 0;
+    let mut transit_wait_count: u32 = 0;
+
+    for leg in legs {
+        if let Some(wait) = leg.wait_min {
+            transit_wait_count += 1;
+            dur_low += leg.duration_min[0] + ((wait[0] as f64) * 0.4).round() as u32;
+            let high_wait_share = if transit_wait_count == 1 { 0.78 } else { 0.55 };
+            let blended_wait =
+                (wait[0] as f64) * (1.0 - high_wait_share) + (wait[1] as f64) * high_wait_share;
+            dur_high += leg.duration_min[1] + blended_wait.round() as u32;
+        } else {
+            dur_low += leg.duration_min[0];
+            dur_high += leg.duration_min[1];
+        }
+        fare_low += leg.fare_idr[0];
+        fare_high += leg.fare_idr[1];
+        if leg.mode == TransitMode::Walk {
+            total_walk_meters += leg.distance_meters;
+        } else {
+            ride_leg_count += 1;
+        }
+    }
+
+    let final_low = dur_low.max(1);
+    let final_high = dur_high.max(dur_low + 1);
+    LegStats {
+        total_duration_min: [final_low, final_high],
+        total_fare_idr: [fare_low, fare_high],
+        total_walk_meters,
+        transfers: ride_leg_count.saturating_sub(1),
+    }
+}
+
+fn signature_of_legs(legs: &[RouteLeg]) -> String {
+    let parts: Vec<&str> = legs
+        .iter()
+        .filter(|l| l.mode != TransitMode::Walk)
+        .map(|l| l.line_id.as_deref().unwrap_or_else(|| l.mode.as_str()))
+        .collect();
+    if parts.is_empty() {
+        "walk-only".to_string()
+    } else {
+        parts.join(">")
+    }
+}
+
+fn evaluate_candidate(
+    network: &TransitNetwork,
+    id: String,
+    legs: Vec<RouteLeg>,
+    request: &RouteRequest,
+    conditions: &HashSet<ConditionId>,
+    hour: f64,
+    after_hours: bool,
+) -> RouteOption {
+    let prefs = &request.preferences;
+    let stats = summarize_legs(&legs);
+    let mut violations = Vec::new();
+
+    let uses_moto = legs.iter().any(|l| l.mode == TransitMode::OjolMoto);
+    let uses_car = legs.iter().any(|l| l.mode == TransitMode::OjolCar);
+    let uses_mikro = legs.iter().any(|l| l.mode == TransitMode::Mikrotrans);
+    let closed_legs: Vec<&RouteLeg> = legs
+        .iter()
+        .filter(|l| l.closed_warning == Some(true))
+        .collect();
+
+    // 1. Max walking distance
+    if stats.total_walk_meters > prefs.max_walk_meters {
+        let delta = stats.total_walk_meters - prefs.max_walk_meters;
+        let is_soft = delta <= 350 || (delta as f64) <= (prefs.max_walk_meters as f64) * 0.5;
+        violations.push(RuleViolation {
+            rule: RuleKey::MaxWalk,
+            severity: if is_soft {
+                RuleSeverity::Soft
+            } else {
+                RuleSeverity::Hard
+            },
+            delta_value: Some(delta as u64),
+            summary: LocalizedText::new(
+                format!(
+                    "Walks {}m instead of {}m (+{}m)",
+                    stats.total_walk_meters, prefs.max_walk_meters, delta
+                ),
+                format!(
+                    "Jalan {}m, batas {}m (+{}m)",
+                    stats.total_walk_meters, prefs.max_walk_meters, delta
+                ),
+            ),
+        });
+    }
+
+    // 2. Ojol motorcycle comfort
+    if uses_moto && !prefs.allow_ojol_moto {
+        violations.push(RuleViolation {
+            rule: RuleKey::OjolMoto,
+            severity: RuleSeverity::Hard,
+            delta_value: None,
+            summary: LocalizedText::new(
+                "Uses motorcycle ojol (turned off in rules)",
+                "Pakai ojol motor (dimatikan di aturan)",
+            ),
+        });
+    }
+
+    // 3. Ojol car comfort
+    if uses_car && !prefs.allow_ojol_car {
+        violations.push(RuleViolation {
+            rule: RuleKey::OjolCar,
+            severity: RuleSeverity::Hard,
+            delta_value: None,
+            summary: LocalizedText::new(
+                "Uses GoCar / GrabCar (turned off in rules)",
+                "Pakai GoCar / GrabCar (dimatikan di aturan)",
+            ),
+        });
+    }
+
+    // 4. Budget ceiling (check upper bound honestly)
+    if let Some(max_budget) = prefs.max_budget_idr {
+        if stats.total_fare_idr[1] > max_budget {
+            let delta = stats.total_fare_idr[1] - max_budget;
+            let is_soft = delta <= 10_000 || (delta as f64) <= (max_budget as f64) * 0.35;
+            violations.push(RuleViolation {
+                rule: RuleKey::MaxBudget,
+                severity: if is_soft {
+                    RuleSeverity::Soft
+                } else {
+                    RuleSeverity::Hard
+                },
+                delta_value: Some(delta),
+                summary: LocalizedText::new(
+                    format!(
+                        "Up to {} instead of {} (+{})",
+                        format_idr_short(stats.total_fare_idr[1]),
+                        format_idr_short(max_budget),
+                        format_idr_short(delta)
+                    ),
+                    format!(
+                        "Hingga {}, batas {} (+{})",
+                        format_idr_short(stats.total_fare_idr[1]),
+                        format_idr_short(max_budget),
+                        format_idr_short(delta)
+                    ),
+                ),
+            });
+        }
+    }
+
+    // 5. Max transfers
+    if let Some(max_transfers) = prefs.max_transfers {
+        if stats.transfers > max_transfers {
+            let delta = stats.transfers - max_transfers;
+            let plural = if stats.transfers > 1 { "s" } else { "" };
+            violations.push(RuleViolation {
+                rule: RuleKey::MaxTransfers,
+                severity: if delta == 1 {
+                    RuleSeverity::Soft
+                } else {
+                    RuleSeverity::Hard
+                },
+                delta_value: Some(delta as u64),
+                summary: LocalizedText::new(
+                    format!(
+                        "{} transfer{plural} instead of {} (+{})",
+                        stats.transfers, max_transfers, delta
+                    ),
+                    format!(
+                        "{} transit, batas {} (+{})",
+                        stats.transfers, max_transfers, delta
+                    ),
+                ),
+            });
+        }
+    }
+
+    // 6. Trip condition checks
+    if conditions.contains(&ConditionId::Raining) {
+        if uses_moto {
+            violations.push(RuleViolation {
+                rule: RuleKey::ConditionConflict,
+                severity: RuleSeverity::Hard,
+                delta_value: None,
+                summary: LocalizedText::new(
+                    "Motorcycle ojol exposed to rain",
+                    "Ojol motor kehujanan di jalan",
+                ),
+            });
+        } else if uses_mikro {
+            violations.push(RuleViolation {
+                rule: RuleKey::ConditionConflict,
+                severity: RuleSeverity::Soft,
+                delta_value: None,
+                summary: LocalizedText::new(
+                    "Open-air curb wait for Mikrotrans in rain",
+                    "Menunggu Mikrotrans di pinggir jalan saat hujan",
+                ),
+            });
+        }
+    }
+
+    if conditions.contains(&ConditionId::HeavyBags) && uses_moto {
+        violations.push(RuleViolation {
+            rule: RuleKey::ConditionConflict,
+            severity: RuleSeverity::Hard,
+            delta_value: None,
+            summary: LocalizedText::new(
+                "Motorcycle ojol is hard with heavy bags",
+                "Ojol motor sulit untuk barang bawaan berat",
+            ),
+        });
+    }
+
+    // 7. Operating-hours / late-night service check
+    if !closed_legs.is_empty() {
+        let closed_names = closed_legs
+            .iter()
+            .map(|l| {
+                l.line_code
+                    .as_deref()
+                    .or(l.line_name.as_deref())
+                    .unwrap_or_else(|| l.mode.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let time_str = format_hour_wib(hour);
+        violations.push(RuleViolation {
+            rule: RuleKey::NightService,
+            severity: RuleSeverity::Hard,
+            delta_value: None,
+            summary: LocalizedText::new(
+                format!("{closed_names} likely closed at {time_str}"),
+                format!("{closed_names} kemungkinan tutup pukul {time_str}"),
+            ),
+        });
+    }
+
+    // Fallback Guarantee Ladder tier
+    let tier = match violations.len() {
+        0 => RouteTier::BestMatch,
+        1 => RouteTier::CloseAlternative,
+        _ => RouteTier::Fallback,
+    };
+
+    // Personalized ranking score (lower = better)
+    let avg_dur = ((stats.total_duration_min[0] + stats.total_duration_min[1]) as f64) / 2.0;
+    let avg_fare = ((stats.total_fare_idr[0] + stats.total_fare_idr[1]) as f64) / 2.0;
+    let uses_transit = legs.iter().any(|l| l.mode.is_public_transit());
+    let is_direct_ojol = !uses_transit && (uses_moto || uses_car);
+
+    let mut score = avg_dur * 1.35
+        + avg_fare / 2000.0
+        + (stats.total_walk_meters as f64) / 210.0
+        + (stats.transfers as f64) * 6.0;
+
+    if is_direct_ojol
+        && !conditions.contains(&ConditionId::InHurry)
+        && !after_hours
+        && !(conditions.contains(&ConditionId::Raining)
+            && conditions.contains(&ConditionId::HeavyBags))
+    {
+        score += 18.0;
+    }
+
+    if conditions.contains(&ConditionId::InHurry) {
+        score += avg_dur * 1.9 + if uses_mikro { 18.0 } else { 0.0 };
+    }
+    if conditions.contains(&ConditionId::Raining) {
+        score += (stats.total_walk_meters as f64) / 70.0
+            + if uses_moto { 80.0 } else { 0.0 }
+            + if uses_mikro { 18.0 } else { 0.0 }
+            + if uses_car { -12.0 } else { 0.0 };
+    }
+    if conditions.contains(&ConditionId::HeavyBags) {
+        score += (stats.total_walk_meters as f64) / 60.0
+            + (stats.transfers as f64) * 18.0
+            + if uses_moto { 75.0 } else { 0.0 }
+            + if uses_car { -14.0 } else { 0.0 };
+    }
+    if conditions.contains(&ConditionId::AvoidCrowds) {
+        let touches_crowded = legs.iter().any(|l| {
+            network.crowded_hub_ids.iter().any(|hid| {
+                network
+                    .stop(hid)
+                    .is_some_and(|st| l.from_name == st.name || l.to_name == st.name)
+            })
+        });
+        score += if touches_crowded { 22.0 } else { 0.0 } + (stats.transfers as f64) * 9.0;
+    }
+    if after_hours && closed_legs.is_empty() {
+        score -= 20.0;
+    }
+
+    for v in &violations {
+        match v.rule {
+            RuleKey::NightService => score += 140.0,
+            RuleKey::OjolMoto | RuleKey::OjolCar => score += 95.0,
+            _ if v.severity == RuleSeverity::Hard => score += 45.0,
+            _ => score += 18.0,
+        }
+    }
+
+    let summary_note = if !closed_legs.is_empty() {
+        let t = format_hour_wib(hour);
+        Some(LocalizedText::new(
+            format!("Outside typical hours ({t} WIB). Prefer 24h TransJakarta or ride-hailing."),
+            format!(
+                "Di luar jam operasional biasa ({t} WIB). Utamakan TransJakarta 24 jam atau ojol."
+            ),
+        ))
+    } else if after_hours
+        && legs
+            .iter()
+            .any(|l| matches!(l.line_id.as_deref(), Some("tj-1") | Some("tj-9")))
+    {
+        Some(LocalizedText::new(
+            "Uses 24-hour night TransJakarta (AMARI) — expect 20–30 min gaps between buses.",
+            "Memakai koridor malam TransJakarta (AMARI) 24 jam — jarak antar bus sekitar 20–30 menit.",
+        ))
+    } else if conditions.contains(&ConditionId::AvoidCrowds) {
+        Some(LocalizedText::new(
+            "Ranked to soften known peak hubs (v1 has no live crowd sensors).",
+            "Diurutkan untuk menghindari simpul padat umum (v1 belum punya sensor keramaian langsung).",
+        ))
+    } else if uses_mikro && !conditions.contains(&ConditionId::Raining) {
+        Some(LocalizedText::new(
+            "Includes a one-way Mikrotrans loop — hail from the marked curb; waits vary more than rail.",
+            "Melewati loop Mikrotrans satu arah — setop dari sisi jalan yang ditandai; waktu tunggu lebih bervariasi.",
+        ))
+    } else {
+        None
+    };
+
+    RouteOption {
+        id,
+        tier,
+        legs,
+        total_duration_min: stats.total_duration_min,
+        total_fare_idr: stats.total_fare_idr,
+        total_walk_meters: stats.total_walk_meters,
+        transfers: stats.transfers,
+        violations,
+        tags: Vec::new(),
+        score: (score * 10.0).round() / 10.0,
+        summary_note,
+    }
+}
+
+fn build_conflict_notes(
+    prefs: &Preferences,
+    conditions: &HashSet<ConditionId>,
+    after_hours: bool,
+    hour: f64,
+) -> Vec<LocalizedText> {
+    let mut notes = Vec::new();
+
+    if conditions.contains(&ConditionId::Raining)
+        && conditions.contains(&ConditionId::InHurry)
+        && !prefs.allow_ojol_car
+    {
+        notes.push(LocalizedText::new(
+            "Raining + In a hurry conflict: motorcycle ojol is discouraged in rain and cars are turned off, so covered rail/BRT leads with fallback time trade-offs noted.",
+            "Konflik Hujan + Buru-buru: ojol motor dihindari saat hujan dan mobil dimatikan, jadi kereta/BRT tertutup diprioritaskan dengan selisih waktu tertulis jelas.",
+        ));
+    }
+
+    if conditions.contains(&ConditionId::HeavyBags)
+        && !prefs.allow_ojol_car
+        && prefs.max_walk_meters <= 500
+    {
+        notes.push(LocalizedText::new(
+            "Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its rule label.",
+            "Barang berat + batas jalan pendek tanpa opsi mobil membatasi rute; DipJKT menampilkan transit minim pindah serta alternatif mobil berlabel jelas.",
+        ));
+    }
+
+    if after_hours {
+        let t = format_hour_wib(hour);
+        notes.push(LocalizedText::new(
+            format!("Late-night schedule ({t} WIB): MRT, LRT, KRL, feeders, and Mikrotrans may be closed. 24-hour TransJakarta Cor. 1/9 and car/ojol options are pushed up."),
+            format!("Jadwal larut malam ({t} WIB): MRT, LRT, KRL, feeder, dan Mikrotrans kemungkinan tutup. TransJakarta Kor. 1/9 (24 jam) dan ojol dinaikkan."),
+        ));
+    }
+
+    notes
+}
+
+fn assign_tags(routes: &mut [RouteOption]) {
+    if routes.is_empty() {
+        return;
+    }
+
+    let open_indices: Vec<usize> = routes
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.violations.iter().any(|v| v.rule == RuleKey::NightService))
+        .map(|(i, _)| i)
+        .collect();
+
+    let pool: Vec<usize> = if !open_indices.is_empty() {
+        open_indices
+    } else {
+        (0..routes.len()).collect()
+    };
+
+    let pick_best = |cmp: fn(&RouteOption, &RouteOption) -> Ordering| -> Option<usize> {
+        pool.iter()
+            .copied()
+            .min_by(|&a, &b| cmp(&routes[a], &routes[b]))
+    };
+
+    let fastest = pick_best(|a, b| {
+        (a.total_duration_min[0] + a.total_duration_min[1])
+            .cmp(&(b.total_duration_min[0] + b.total_duration_min[1]))
+    });
+    let cheapest = pick_best(|a, b| {
+        (a.total_fare_idr[0] + a.total_fare_idr[1])
+            .cmp(&(b.total_fare_idr[0] + b.total_fare_idr[1]))
+            .then_with(|| a.total_duration_min[0].cmp(&b.total_duration_min[0]))
+    });
+    let least_walk = pick_best(|a, b| {
+        a.total_walk_meters
+            .cmp(&b.total_walk_meters)
+            .then_with(|| a.score.total_cmp(&b.score))
+    });
+    let fewest_transfers = pick_best(|a, b| {
+        a.transfers
+            .cmp(&b.transfers)
+            .then_with(|| a.score.total_cmp(&b.score))
+    });
+
+    for (idx_opt, tag) in [
+        (fastest, RouteTag::Fastest),
+        (cheapest, RouteTag::Cheapest),
+        (least_walk, RouteTag::LeastWalk),
+        (fewest_transfers, RouteTag::FewestTransfers),
+    ] {
+        if let Some(idx) = idx_opt {
+            if !routes[idx].tags.contains(&tag) {
+                routes[idx].tags.push(tag);
+            }
+        }
+    }
+}
+
+fn tier_order(tier: RouteTier) -> u8 {
+    match tier {
+        RouteTier::BestMatch => 0,
+        RouteTier::CloseAlternative => 1,
+        RouteTier::Fallback => 2,
+    }
+}
+
+fn sort_routes(routes: &mut [RouteOption]) {
+    routes.sort_by(|a, b| {
+        tier_order(a.tier)
+            .cmp(&tier_order(b.tier))
+            .then_with(|| a.score.total_cmp(&b.score))
+    });
+}
+
+/// Main personalized multimodal routing entrypoint backed by a prebuilt graph.
+pub fn route_trip_with_graph(
+    network: &TransitNetwork,
+    graph: &RoutingGraph,
+    request: &RouteRequest,
+) -> Result<RouteResponse, RouteValidationError> {
+    if !is_finite_coord(request.origin.coord) {
+        return Err(RouteValidationError::InvalidCoordinate("origin"));
+    }
+    if !is_finite_coord(request.destination.coord) {
+        return Err(RouteValidationError::InvalidCoordinate("destination"));
+    }
+    if !is_coord_in_jakarta_bounds(request.origin.coord) {
+        return Err(RouteValidationError::OutOfJakarta("origin"));
+    }
+    if !is_coord_in_jakarta_bounds(request.destination.coord) {
+        return Err(RouteValidationError::OutOfJakarta("destination"));
+    }
+
+    let hour = effective_hour(request.departure_hour)?;
+    let after_hours = is_after_hours_jakarta(hour);
+    let conditions: HashSet<ConditionId> = request.conditions.iter().copied().collect();
+    let conflict_notes = build_conflict_notes(&request.preferences, &conditions, after_hours, hour);
+
+    let straight_dist = round_meters_u32(haversine_meters(
+        request.origin.coord,
+        request.destination.coord,
+    ));
+
+    // Trivial same-spot trip fallback
+    if straight_dist < 120 {
+        let walk_leg = RouteLeg {
+            id: "direct-short-l0".to_string(),
+            mode: TransitMode::Walk,
+            line_id: None,
+            line_code: None,
+            line_name: None,
+            color: mode_color(TransitMode::Walk).to_string(),
+            from_name: request.origin.label.clone(),
+            to_name: request.destination.label.clone(),
+            stop_count: None,
+            distance_meters: straight_dist,
+            duration_min: [0, 1],
+            wait_min: None,
+            fare_idr: [0, 0],
+            geometry: vec![request.origin.coord, request.destination.coord],
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: None,
+        };
+        let mut option = evaluate_candidate(
+            network,
+            "route-same-spot".to_string(),
+            vec![walk_leg],
+            request,
+            &conditions,
+            hour,
+            after_hours,
+        );
+        assign_tags(std::slice::from_mut(&mut option));
+        return Ok(RouteResponse {
+            request: request.clone(),
+            routes: vec![option],
+            conflict_notes,
+            is_after_hours: after_hours,
+            generated_at: now_iso_utc(),
+            engine: ENGINE_ID.to_string(),
+        });
+    }
+
+    let mut candidate_legs: Vec<(String, Vec<RouteLeg>)> = Vec::new();
+    let raining = conditions.contains(&ConditionId::Raining);
+    let heavy_bags = conditions.contains(&ConditionId::HeavyBags);
+    let in_hurry = conditions.contains(&ConditionId::InHurry);
+
+    // Family A: Direct walk (if under 2.8km)
+    if straight_dist <= 2800 {
+        candidate_legs.push((
+            "walk-direct".to_string(),
+            vec![RouteLeg {
+                id: "walk-direct-l0".to_string(),
+                mode: TransitMode::Walk,
+                line_id: None,
+                line_code: None,
+                line_name: None,
+                color: mode_color(TransitMode::Walk).to_string(),
+                from_name: request.origin.label.clone(),
+                to_name: request.destination.label.clone(),
+                stop_count: None,
+                distance_meters: round_meters_u32((straight_dist as f64) * 1.18),
+                duration_min: estimate_walk_minutes(
+                    straight_dist as f64,
+                    WalkOptions {
+                        heavy_bags,
+                        raining,
+                    },
+                ),
+                wait_min: None,
+                fare_idr: [0, 0],
+                geometry: vec![request.origin.coord, request.destination.coord],
+                is_hail_anywhere: None,
+                direction_hint: None,
+                low_confidence_wait: None,
+                closed_warning: None,
+                deep_link: None,
+            }],
+        ));
+    }
+
+    // Family B: Direct Gojek/Grab options
+    let moto_direct = estimate_ojol_moto(
+        straight_dist as f64,
+        OjolMotoOptions {
+            in_hurry,
+            after_hours,
+        },
+    );
+    candidate_legs.push((
+        "ojol-moto-direct".to_string(),
+        vec![RouteLeg {
+            id: "ojol-moto-direct-l0".to_string(),
+            mode: TransitMode::OjolMoto,
+            line_id: None,
+            line_code: Some("GoRide / GrabBike".to_string()),
+            line_name: Some("Direct motorcycle ride-hail".to_string()),
+            color: mode_color(TransitMode::OjolMoto).to_string(),
+            from_name: request.origin.label.clone(),
+            to_name: request.destination.label.clone(),
+            stop_count: None,
+            distance_meters: moto_direct.distance_meters,
+            duration_min: moto_direct.duration_min,
+            wait_min: None,
+            fare_idr: moto_direct.fare_idr,
+            geometry: vec![request.origin.coord, request.destination.coord],
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: Some(build_ojol_deep_links(
+                request.destination.coord,
+                &request.destination.label,
+                false,
+            )),
+        }],
+    ));
+
+    let car_direct = estimate_ojol_car(
+        straight_dist as f64,
+        OjolCarOptions {
+            raining,
+            after_hours,
+        },
+    );
+    candidate_legs.push((
+        "ojol-car-direct".to_string(),
+        vec![RouteLeg {
+            id: "ojol-car-direct-l0".to_string(),
+            mode: TransitMode::OjolCar,
+            line_id: None,
+            line_code: Some("GoCar / GrabCar".to_string()),
+            line_name: Some("Direct car ride-hail".to_string()),
+            color: mode_color(TransitMode::OjolCar).to_string(),
+            from_name: request.origin.label.clone(),
+            to_name: request.destination.label.clone(),
+            stop_count: None,
+            distance_meters: car_direct.distance_meters,
+            duration_min: car_direct.duration_min,
+            wait_min: None,
+            fare_idr: car_direct.fare_idr,
+            geometry: vec![request.origin.coord, request.destination.coord],
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: Some(build_ojol_deep_links(
+                request.destination.coord,
+                &request.destination.label,
+                true,
+            )),
+        }],
+    ));
+
+    // Family C: Multimodal transit graph search across access combinations
+    let walk_origin = build_access_options(
+        network,
+        request.origin.coord,
+        AccessKind::Walk,
+        &conditions,
+        after_hours,
+    );
+    let walk_dest = build_access_options(
+        network,
+        request.destination.coord,
+        AccessKind::Walk,
+        &conditions,
+        after_hours,
+    );
+    let moto_origin = build_access_options(
+        network,
+        request.origin.coord,
+        AccessKind::OjolMoto,
+        &conditions,
+        after_hours,
+    );
+    let moto_dest = build_access_options(
+        network,
+        request.destination.coord,
+        AccessKind::OjolMoto,
+        &conditions,
+        after_hours,
+    );
+    let car_origin = build_access_options(
+        network,
+        request.origin.coord,
+        AccessKind::OjolCar,
+        &conditions,
+        after_hours,
+    );
+    let car_dest = build_access_options(
+        network,
+        request.destination.coord,
+        AccessKind::OjolCar,
+        &conditions,
+        after_hours,
+    );
+
+    let mut access_combos: Vec<(&str, &[AccessOption], &[AccessOption])> = vec![
+        ("w-w", &walk_origin, &walk_dest),
+        ("m-w", &moto_origin, &walk_dest),
+        ("w-m", &walk_origin, &moto_dest),
+        ("c-w", &car_origin, &walk_dest),
+        ("w-c", &walk_origin, &car_dest),
+    ];
+
+    let nearest_origin_dist = walk_origin
+        .first()
+        .map(|o| o.distance_meters)
+        .unwrap_or(9999);
+    let nearest_dest_dist = walk_dest.first().map(|o| o.distance_meters).unwrap_or(9999);
+    if nearest_origin_dist > 600 && nearest_dest_dist > 600 {
+        access_combos.push(("m-m", &moto_origin, &moto_dest));
+        access_combos.push(("c-c", &car_origin, &car_dest));
+    }
+
+    for (label, origins, dests) in access_combos {
+        if origins.is_empty() || dests.is_empty() {
+            continue;
+        }
+        let use_all = label == "w-w";
+        for profile in SEARCH_PROFILES {
+            if !use_all
+                && !matches!(
+                    profile.id,
+                    "balanced" | "fastest" | "cheapest" | "night-safe"
+                )
+            {
+                continue;
+            }
+            let Some(found) =
+                search_graph(network, graph, origins, dests, profile, hour, after_hours)
+            else {
+                continue;
+            };
+            let key = format!("{label}-{}", profile.id);
+            let legs = materialize_legs(
+                network,
+                &found,
+                request,
+                &conditions,
+                hour,
+                after_hours,
+                &key,
+            );
+            if legs.iter().any(|l| l.mode.is_public_transit()) {
+                candidate_legs.push((key, legs));
+            }
+        }
+    }
+
+    // Evaluate & deduplicate by ride/line signature (keeping lower score)
+    let mut dedup: HashMap<String, RouteOption> = HashMap::new();
+    let mut sig_order: Vec<String> = Vec::new();
+    for (key, legs) in candidate_legs {
+        let sig = signature_of_legs(&legs);
+        let evaluated = evaluate_candidate(
+            network,
+            format!("route-{key}"),
+            legs,
+            request,
+            &conditions,
+            hour,
+            after_hours,
+        );
+        match dedup.get_mut(&sig) {
+            Some(existing) => {
+                if evaluated.score < existing.score {
+                    *existing = evaluated;
+                }
+            }
+            None => {
+                sig_order.push(sig.clone());
+                dedup.insert(sig, evaluated);
+            }
+        }
+    }
+
+    let mut all_routes: Vec<RouteOption> = sig_order
+        .into_iter()
+        .filter_map(|sig| dedup.remove(&sig))
+        .collect();
+    sort_routes(&mut all_routes);
+
+    // Select diverse top routes up to MAX_RETURNED_ROUTES
+    let mut selected: Vec<RouteOption> = Vec::new();
+    let push_unique = |list: &mut Vec<RouteOption>, candidate: &RouteOption| {
+        if !list.iter().any(|s| s.id == candidate.id) {
+            list.push(candidate.clone());
+        }
+    };
+
+    for r in all_routes
+        .iter()
+        .filter(|x| x.tier == RouteTier::BestMatch)
+        .take(5)
+    {
+        push_unique(&mut selected, r);
+    }
+
+    if let Some(pure_transit) = all_routes.iter().find(|r| {
+        r.legs.iter().any(|l| l.mode.is_public_transit())
+            && !r
+                .legs
+                .iter()
+                .any(|l| matches!(l.mode, TransitMode::OjolMoto | TransitMode::OjolCar))
+    }) {
+        push_unique(&mut selected, pure_transit);
+    }
+
+    if let Some(hybrid_ojol) = all_routes.iter().find(|r| {
+        r.legs
+            .iter()
+            .any(|l| matches!(l.mode, TransitMode::OjolMoto | TransitMode::OjolCar))
+            && r.legs.iter().any(|l| l.mode.is_public_transit())
+    }) {
+        push_unique(&mut selected, hybrid_ojol);
+    }
+
+    for r in &all_routes {
+        if selected.len() >= MAX_RETURNED_ROUTES {
+            break;
+        }
+        push_unique(&mut selected, r);
+    }
+
+    sort_routes(&mut selected);
+    assign_tags(&mut selected);
+
+    Ok(RouteResponse {
+        request: request.clone(),
+        routes: selected,
+        conflict_notes,
+        is_after_hours: after_hours,
+        generated_at: now_iso_utc(),
+        engine: ENGINE_ID.to_string(),
+    })
+}
+
+/// Convenience entrypoint building the static graph on the fly (useful for tests/CLI).
+/// Servers should prefer `RoutingGraph::build` once at startup + `route_trip_with_graph`.
+pub fn route_trip(
+    network: &TransitNetwork,
+    request: &RouteRequest,
+) -> Result<RouteResponse, RouteValidationError> {
+    let graph = RoutingGraph::build(network);
+    route_trip_with_graph(network, &graph, request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{OperatingHours, RouteEndpoint, Stop, TransitNetworkPayload};
+
+    fn test_network() -> TransitNetwork {
+        let stops = vec![
+            Stop {
+                id: "mik-a".to_string(),
+                name: "Kemang Raya".to_string(),
+                mode: TransitMode::Mikrotrans,
+                coord: [106.8148, -6.2610],
+                district: "South Jakarta".to_string(),
+                line_ids: vec!["jak-31".to_string()],
+                is_interchange: None,
+            },
+            Stop {
+                id: "mik-b".to_string(),
+                name: "Blok M Mikrotrans".to_string(),
+                mode: TransitMode::Mikrotrans,
+                coord: [106.7998, -6.2440],
+                district: "South Jakarta".to_string(),
+                line_ids: vec!["jak-31".to_string()],
+                is_interchange: Some(true),
+            },
+            Stop {
+                id: "tj-blok-m".to_string(),
+                name: "Halte Blok M".to_string(),
+                mode: TransitMode::Tj,
+                coord: [106.7995, -6.2435],
+                district: "South Jakarta".to_string(),
+                line_ids: vec!["tj-1".to_string()],
+                is_interchange: Some(true),
+            },
+            Stop {
+                id: "tj-hi".to_string(),
+                name: "Halte Bundaran HI".to_string(),
+                mode: TransitMode::Tj,
+                coord: [106.8231, -6.1916],
+                district: "Central Jakarta".to_string(),
+                line_ids: vec!["tj-1".to_string()],
+                is_interchange: Some(true),
+            },
+            Stop {
+                id: "mrt-blok-m".to_string(),
+                name: "Blok M BCA".to_string(),
+                mode: TransitMode::Mrt,
+                coord: [106.7981, -6.2445],
+                district: "South Jakarta".to_string(),
+                line_ids: vec!["mrt-ns".to_string()],
+                is_interchange: Some(true),
+            },
+            Stop {
+                id: "mrt-hi".to_string(),
+                name: "Bundaran HI".to_string(),
+                mode: TransitMode::Mrt,
+                coord: [106.8230, -6.1919],
+                district: "Central Jakarta".to_string(),
+                line_ids: vec!["mrt-ns".to_string()],
+                is_interchange: Some(true),
+            },
+        ];
+
+        let lines = vec![
+            TransitLine {
+                id: "jak-31".to_string(),
+                code: "JAK 31".to_string(),
+                name: "Mikrotrans Kemang Loop".to_string(),
+                mode: TransitMode::Mikrotrans,
+                color: "#D97706".to_string(),
+                is_loop: Some(true),
+                one_way: Some(true),
+                operating_hours: OperatingHours {
+                    open: 5.0,
+                    close: 22.0,
+                    is_24h: None,
+                },
+                headway_min: [10, 24],
+                base_fare_idr: 0,
+                fare_per_km_idr: None,
+                paths: vec![vec![
+                    [106.7998, -6.2440],
+                    [106.8148, -6.2610],
+                    [106.8214, -6.2618],
+                    [106.7998, -6.2440],
+                ]],
+                stop_ids: vec!["mik-b".to_string(), "mik-a".to_string()],
+                direction_note: Some(LocalizedText::new("One-way clockwise.", "Satu arah.")),
+            },
+            TransitLine {
+                id: "tj-1".to_string(),
+                code: "TJ 1".to_string(),
+                name: "TransJakarta Cor. 1".to_string(),
+                mode: TransitMode::Tj,
+                color: "#0B63B6".to_string(),
+                is_loop: None,
+                one_way: None,
+                operating_hours: OperatingHours {
+                    open: 0.0,
+                    close: 24.0,
+                    is_24h: Some(true),
+                },
+                headway_min: [4, 10],
+                base_fare_idr: 3500,
+                fare_per_km_idr: None,
+                paths: vec![vec![[106.7995, -6.2435], [106.8231, -6.1916]]],
+                stop_ids: vec!["tj-blok-m".to_string(), "tj-hi".to_string()],
+                direction_note: None,
+            },
+            TransitLine {
+                id: "mrt-ns".to_string(),
+                code: "MRT".to_string(),
+                name: "MRT North-South".to_string(),
+                mode: TransitMode::Mrt,
+                color: "#00668F".to_string(),
+                is_loop: None,
+                one_way: None,
+                operating_hours: OperatingHours {
+                    open: 5.0,
+                    close: 24.0,
+                    is_24h: None,
+                },
+                headway_min: [5, 10],
+                base_fare_idr: 3000,
+                fare_per_km_idr: Some(750.0),
+                paths: vec![vec![[106.7981, -6.2445], [106.8230, -6.1919]]],
+                stop_ids: vec!["mrt-blok-m".to_string(), "mrt-hi".to_string()],
+                direction_note: None,
+            },
+        ];
+
+        TransitNetwork::from_payload(TransitNetworkPayload {
+            version: "1.0.0".to_string(),
+            updated_at: "2026-12-28".to_string(),
+            lines,
+            stops,
+            crowded_hub_ids: vec!["tj-blok-m".to_string()],
+        })
+    }
+
+    fn base_req(conditions: Vec<ConditionId>, prefs: Preferences, hour: f64) -> RouteRequest {
+        RouteRequest {
+            origin: RouteEndpoint {
+                label: "Kemang".to_string(),
+                coord: [106.8146, -6.2607],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            destination: RouteEndpoint {
+                label: "Grand Indonesia".to_string(),
+                coord: [106.8208, -6.1950],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: prefs,
+            conditions,
+            departure_hour: Some(hour),
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_jakarta_and_nan_coords() {
+        let net = test_network();
+        let mut req = base_req(vec![], DEFAULT_PREFERENCES, 10.0);
+        req.destination.coord = [107.6191, -6.9175]; // Bandung
+        assert!(matches!(
+            route_trip(&net, &req),
+            Err(RouteValidationError::OutOfJakarta("destination"))
+        ));
+
+        req.origin.coord = [f64::NAN, -6.2];
+        assert!(matches!(
+            route_trip(&net, &req),
+            Err(RouteValidationError::InvalidCoordinate("origin"))
+        ));
+    }
+
+    #[test]
+    fn raining_in_hurry_without_car_emits_conflict_note() {
+        let net = test_network();
+        let mut prefs = DEFAULT_PREFERENCES;
+        prefs.allow_ojol_car = false;
+        let req = base_req(
+            vec![ConditionId::Raining, ConditionId::InHurry],
+            prefs,
+            14.0,
+        );
+        let resp = route_trip(&net, &req).expect("route ok");
+        assert_eq!(resp.engine, "rust-axum-v1");
+        assert!(!resp.routes.is_empty());
+        assert!(resp
+            .conflict_notes
+            .iter()
+            .any(|n| n.en.contains("Raining + In a hurry")));
+    }
+
+    #[test]
+    fn after_hours_marks_closed_lines_and_keeps_24h_tj_open() {
+        let net = test_network();
+        let req = base_req(vec![], DEFAULT_PREFERENCES, 2.0);
+        let resp = route_trip(&net, &req).expect("after-hours route ok");
+        assert!(resp.is_after_hours);
+        assert!(resp.routes.iter().any(|r| {
+            r.legs
+                .iter()
+                .any(|l| l.line_id.as_deref() == Some("tj-1") && l.closed_warning.is_none())
+        }));
+    }
+
+    #[test]
+    fn strict_rules_never_return_empty_routes() {
+        let net = test_network();
+        let strict = Preferences {
+            max_walk_meters: 250,
+            allow_ojol_moto: false,
+            allow_ojol_car: false,
+            max_budget_idr: Some(10_000),
+            max_transfers: Some(0),
+        };
+        let req = base_req(vec![], strict, 10.0);
+        let resp = route_trip(&net, &req).expect("strict route ok");
+        assert!(!resp.routes.is_empty());
+        assert!(resp.routes.iter().all(|r| {
+            matches!(r.tier, RouteTier::CloseAlternative | RouteTier::Fallback)
+                || r.violations.is_empty()
+        }));
+    }
+
+    #[test]
+    fn same_spot_returns_single_walk_leg() {
+        let net = test_network();
+        let mut req = base_req(vec![], DEFAULT_PREFERENCES, 12.0);
+        req.destination = req.origin.clone();
+        let resp = route_trip(&net, &req).expect("same spot ok");
+        assert_eq!(resp.routes.len(), 1);
+        assert_eq!(resp.routes[0].id, "route-same-spot");
+        assert_eq!(resp.routes[0].total_duration_min, [1, 1]);
+    }
+
+    #[test]
+    fn jakarta_hour_and_iso_utc_format() {
+        let h = current_jakarta_hour();
+        assert!(h < 24);
+        let hf = current_jakarta_hour_fractional();
+        assert!((0.0..24.0).contains(&hf));
+        assert_eq!(format_hour_wib(5.75), "05:45");
+        assert_eq!(
+            format_hour_wib(effective_hour(Some(-22.0)).unwrap()),
+            "02:00"
+        );
+        assert!(is_after_hours_jakarta(effective_hour(Some(-22.0)).unwrap()));
+        let iso = now_iso_utc();
+        assert!(iso.ends_with('Z') && iso.contains('T'), "bad iso: {iso}");
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+    }
+
+    #[test]
+    fn canonical_json_loads_and_routes_all_quick_trips() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
+        let places =
+            crate::data::PlacesData::load_from_dir(&data_dir).expect("load canonical places");
+        let graph = RoutingGraph::build(&net);
+
+        assert_eq!(net.lines().len(), 16);
+        assert_eq!(net.stops().len(), 137);
+        assert_eq!(net.crowded_hub_ids.len(), 8);
+        assert_eq!(places.places().len(), 54);
+        assert_eq!(places.quick_trips().len(), 4);
+
+        for qt in places.quick_trips() {
+            let req = RouteRequest {
+                origin: qt.origin.clone(),
+                destination: qt.destination.clone(),
+                preferences: DEFAULT_PREFERENCES,
+                conditions: vec![],
+                departure_hour: Some(10.0),
+            };
+            let resp = route_trip_with_graph(&net, &graph, &req).expect("quick trip route ok");
+            assert!(!resp.routes.is_empty(), "empty routes for {}", qt.id);
+            assert_eq!(resp.engine, "rust-axum-v1");
+            let mut ids = HashSet::new();
+            for r in &resp.routes {
+                assert!(
+                    ids.insert(&r.id),
+                    "duplicate route id {} in {}",
+                    r.id,
+                    qt.id
+                );
+            }
+        }
+
+        // Verify fractional operating hour parity (lrt-jkt opens 5.5)
+        let lrt_jkt = net.line("lrt-jkt").expect("lrt-jkt exists");
+        assert!(!is_line_open_at_hour(lrt_jkt, 5.25));
+        assert!(is_line_open_at_hour(lrt_jkt, 5.75));
+        let krl_bogor = net.line("krl-bogor").expect("krl-bogor exists");
+        assert!(is_line_open_at_hour(krl_bogor, 23.25));
+        assert!(!is_line_open_at_hour(krl_bogor, 23.75));
+    }
+}

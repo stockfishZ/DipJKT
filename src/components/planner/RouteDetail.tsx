@@ -1,0 +1,535 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { motion } from 'framer-motion';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Clock,
+  Compass,
+  Copy,
+  ExternalLink,
+  Flag,
+  Footprints,
+  Hand,
+  Moon,
+  Repeat2,
+} from 'lucide-react';
+import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
+import type { Lang, LocalizedText, RouteLeg, RouteOption } from '../../types';
+import { ModeBadge } from './ModeBadge';
+
+export interface RouteDetailProps {
+  route: RouteOption;
+  originLabel: string;
+  destinationLabel: string;
+  conflictNotes: LocalizedText[];
+  isAfterHours: boolean;
+  lang: Lang;
+  onBack: () => void;
+  onOpenReport: (route: RouteOption) => void;
+  onToast?: (message: string) => void;
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function formatDurationRange(dur: [number, number], exactText: (min: number) => string, rangeText: (min: number, max: number) => string): string {
+  const [min, max] = dur;
+  if (min === max) return exactText(min);
+  return rangeText(min, max);
+}
+
+function formatFareRange(fare: [number, number], freeLabel: string): string {
+  const [min, max] = fare;
+  if (min === 0 && max === 0) return freeLabel;
+  if (min === max) return formatIdrShort(min);
+  return `${formatIdrShort(min)}–${formatIdrShort(max).replace(/^Rp/, '')}`;
+}
+
+export function RouteDetail({
+  route,
+  originLabel,
+  destinationLabel,
+  conflictNotes,
+  isAfterHours,
+  lang,
+  onBack,
+  onOpenReport,
+  onToast,
+}: RouteDetailProps) {
+  const { t } = useTranslation();
+  const [copiedLegId, setCopiedLegId] = useState<string | null>(null);
+  const [handoffLegId, setHandoffLegId] = useState<string | null>(null);
+
+  const [minDur, maxDur] = route.totalDurationMin;
+  const durationText = minDur === maxDur ? `${minDur}` : `${minDur}–${maxDur}`;
+
+  const [minFare, maxFare] = route.totalFareIdr;
+  const fareText =
+    minFare === maxFare
+      ? formatIdrShort(minFare)
+      : `${formatIdrShort(minFare)}–${formatIdrShort(maxFare).replace(/^Rp/, '')}`;
+
+  const walkText =
+    route.totalWalkMeters < 1000
+      ? t('routeCard.walkDistance', { meters: Math.round(route.totalWalkMeters) })
+      : t('routeCard.walkKm', { km: (route.totalWalkMeters / 1000).toFixed(1) });
+
+  const transferText =
+    route.transfers === 0
+      ? t('routeCard.transfersZero')
+      : t('routeCard.transfers', { count: route.transfers });
+
+  const isBestMatch = route.tier === 'best_match' && route.violations.length === 0;
+  const hasClosedLeg = route.legs.some((leg) => leg.closedWarning);
+
+  const handleCopyStop = async (leg: RouteLeg, text: string) => {
+    const ok = await copyTextSafe(text);
+    if (ok) {
+      setCopiedLegId(leg.id);
+      onToast?.(t('routeDetail.copiedStopName'));
+      window.setTimeout(() => {
+        setCopiedLegId((prev) => (prev === leg.id ? null : prev));
+      }, 2000);
+    } else {
+      onToast?.(t('errors.clipboardFailed'));
+    }
+  };
+
+  const handleOpenRideApp = async (leg: RouteLeg, url: string) => {
+    if (leg.deepLink?.targetLabel) {
+      await copyTextSafe(leg.deepLink.targetLabel);
+    }
+    setHandoffLegId(leg.id);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, x: 8 }}
+      animate={{ opacity: 1, x: 0 }}
+      transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
+      className="space-y-4"
+    >
+      {/* Back button */}
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] px-2 text-[13px] font-semibold text-accent transition-colors duration-150 hover:bg-surface/65 lg:min-h-[34px]"
+      >
+        <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>{t('routeDetail.backToResults')}</span>
+      </button>
+
+      {/* Summary card */}
+      <section className="rounded-[14px] border border-line bg-paper p-3.5" aria-labelledby="route-detail-heading">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 id="route-detail-heading" className="sr-only">
+              {t('routeDetail.summaryTitle')}
+            </h2>
+            <p className="m-0 truncate text-[12px] font-medium text-muted">
+              {originLabel} → {destinationLabel}
+            </p>
+            <div className="mt-1 flex items-baseline gap-1.5">
+              <span className="tabular-nums text-[24px] font-bold leading-none tracking-[-0.025em] text-ink">
+                {durationText}
+              </span>
+              <span className="text-[13px] font-medium text-muted">
+                {t('routeCard.minUnit')}
+              </span>
+            </div>
+          </div>
+
+          <div className="shrink-0 text-right">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+              {t('routeCard.fareRange')}
+            </div>
+            <div className="mt-0.5 tabular-nums font-mono-code text-[15px] font-bold text-ink">
+              {fareText}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] font-medium text-muted">
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <Footprints className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{walkText}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <Repeat2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{transferText}</span>
+          </span>
+        </div>
+
+        {/* Rule match / violations list */}
+        <div className="mt-3 border-t border-line pt-2.5">
+          {isBestMatch ? (
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-ok-bg px-2.5 py-1 text-[12px] font-semibold text-ok">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('rules.fitsAll')}</span>
+            </div>
+          ) : (
+            <ul className="space-y-1.5">
+              {route.violations.map((v, idx) => (
+                <li
+                  key={`${v.rule}-${idx}`}
+                  className={`flex items-start gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[12px] font-semibold leading-snug ${
+                    v.severity === 'hard'
+                      ? 'bg-danger-bg text-danger'
+                      : 'bg-warn-bg text-warn'
+                  }`}
+                >
+                  <AlertTriangle className="mt-[1px] h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="tabular-nums">{v.summary[lang]}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      {/* Operating-hour banner */}
+      {(isAfterHours || hasClosedLeg) && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-[12px] border border-danger/25 bg-danger-bg px-3 py-2.5 text-[12.5px] leading-snug text-danger"
+        >
+          <Moon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div>
+            <div className="font-semibold">{t('routeDetail.afterHoursBannerTitle')}</div>
+            <p className="m-0 mt-0.5 text-[12px] text-danger/90">
+              {t('routeDetail.afterHoursBannerBody')}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Conflict banner */}
+      {conflictNotes.length > 0 && (
+        <div
+          role="status"
+          className="space-y-1 rounded-[12px] border border-warn/25 bg-warn-bg px-3 py-2.5 text-[12px] leading-snug text-warn"
+        >
+          <div className="flex items-center gap-1.5 font-semibold">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t('conditions.conflictTitle')}</span>
+          </div>
+          {conflictNotes.map((note, idx) => (
+            <p key={idx} className="m-0">
+              {note[lang]}
+            </p>
+          ))}
+        </div>
+      )}
+
+      {/* Timeline steps */}
+      <section aria-labelledby="route-steps-heading" className="space-y-2.5">
+        <h3 id="route-steps-heading" className="text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
+          {t('routeDetail.stepsTitle')}
+        </h3>
+
+        <ol className="m-0 list-none space-y-0 p-0">
+          {route.legs.map((leg, index) => {
+            const isLast = index === route.legs.length - 1;
+            const isWalk = leg.mode === 'walk';
+            const isMikro = leg.mode === 'mikrotrans';
+            const isOjol = leg.mode === 'ojol_moto' || leg.mode === 'ojol_car';
+            const isRailOrBrt = !isWalk && !isMikro && !isOjol;
+            const isNightCorridor = leg.lineId === 'tj-1' || leg.lineId === 'tj-9';
+            const copyTarget = leg.deepLink?.targetLabel || leg.fromName;
+
+            const lineStyle: React.CSSProperties = isWalk
+              ? { borderLeft: `3px dotted ${leg.color}` }
+              : isMikro || isOjol
+                ? { borderLeft: `3px dashed ${leg.color}` }
+                : { borderLeft: `4px solid ${leg.color}` };
+
+            return (
+              <li key={leg.id} className="relative flex gap-3 pb-4 last:pb-1">
+                {/* Timeline dot + colored track */}
+                <div className="flex w-5 shrink-0 flex-col items-center">
+                  <span
+                    className="mt-1 h-3 w-3 shrink-0 rounded-full border-2 border-card"
+                    style={{ backgroundColor: leg.color }}
+                    aria-hidden="true"
+                  />
+                  {!isLast && (
+                    <span
+                      className="mt-1 w-0 flex-1"
+                      style={lineStyle}
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+
+                {/* Step body */}
+                <div className="min-w-0 flex-1 rounded-[12px] border border-line bg-card p-3">
+                  {/* Top metadata row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ModeBadge
+                        mode={leg.mode}
+                        lineCode={isRailOrBrt || isMikro ? leg.lineCode : undefined}
+                        compact
+                      />
+                      {leg.closedWarning && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-2 py-0.5 text-[11px] font-semibold text-danger">
+                          <Moon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          {t('routeDetail.closedLineBadge')}
+                        </span>
+                      )}
+                      {isMikro && leg.isHailAnywhere && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-warn-bg px-2 py-0.5 text-[11px] font-semibold text-warn">
+                          <Hand className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          {t('routeDetail.hailAnywhereBadge')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="tabular-nums text-[12px] font-semibold text-ink">
+                      {formatDurationRange(
+                        leg.durationMin,
+                        (min) => t('routeDetail.legDurationExact', { min }),
+                        (min, max) => t('routeDetail.legDuration', { min, max }),
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Leg instruction */}
+                  <div className="mt-2 space-y-1">
+                    {isWalk ? (
+                      <>
+                        <p className="m-0 text-[13.5px] font-semibold text-ink">
+                          {leg.distanceMeters < 1000
+                            ? t('routeDetail.walkStep', {
+                                distance: Math.round(leg.distanceMeters),
+                                min: Math.max(1, Math.round((leg.durationMin[0] + leg.durationMin[1]) / 2)),
+                              })
+                            : t('routeDetail.walkStepKm', {
+                                distance: (leg.distanceMeters / 1000).toFixed(1),
+                                min: Math.max(1, Math.round((leg.durationMin[0] + leg.durationMin[1]) / 2)),
+                              })}
+                        </p>
+                        <p className="m-0 text-[12px] text-muted">
+                          {leg.fromName} → {leg.toName}
+                        </p>
+                      </>
+                    ) : isOjol ? (
+                      <>
+                        <p className="m-0 text-[13.5px] font-semibold text-ink">
+                          {t('routeDetail.ojolStep', {
+                            service: leg.mode === 'ojol_moto' ? 'GoRide / GrabBike' : 'GoCar / GrabCar',
+                            target: copyTarget,
+                          })}
+                        </p>
+                        <p className="m-0 text-[12px] text-muted tabular-nums">
+                          {formatDistanceShort(leg.distanceMeters)} ·{' '}
+                          <span className="font-mono-code font-semibold text-ink">
+                            {formatFareRange(leg.fareIdr, t('routeDetail.fareFree'))}
+                          </span>
+                        </p>
+                        <p className="m-0 text-[11.5px] leading-snug text-muted">
+                          {t('routeDetail.ojolEstimateNote')}
+                        </p>
+
+                        {/* Gojek / Grab handoff + Copy stop name */}
+                        {leg.deepLink && (
+                          <div className="mt-2 space-y-2 pt-1">
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenRideApp(leg, leg.deepLink!.gojek)}
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#15803d] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[#116932] active:scale-[0.98] lg:min-h-[34px]"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>{t('routeDetail.openInGojek')}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenRideApp(leg, leg.deepLink!.grab)}
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#0f766e] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[#0c5e58] active:scale-[0.98] lg:min-h-[34px]"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>{t('routeDetail.openInGrab')}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyStop(leg, copyTarget)}
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] border border-line bg-paper px-3 text-[12px] font-semibold text-ink transition-colors hover:bg-surface active:scale-[0.98] lg:min-h-[34px]"
+                              >
+                                {copiedLegId === leg.id ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+                                    <span className="text-ok">{t('routeDetail.copiedStopName')}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                                    <span>{t('routeDetail.copyStopName')}</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            {handoffLegId === leg.id && (
+                              <p className="m-0 text-[11.5px] leading-snug text-muted">
+                                {t('routeDetail.deepLinkFailNote')}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {leg.lineName && (
+                          <p className="m-0 text-[13.5px] font-bold text-ink">
+                            {leg.lineName}
+                          </p>
+                        )}
+                        <p className="m-0 text-[12.5px] font-medium text-ink">
+                          {t('routeDetail.boardAt', { stop: leg.fromName })}
+                        </p>
+                        <p className="m-0 text-[12.5px] text-muted">
+                          {t('routeDetail.exitAt', { stop: leg.toName })}
+                          {leg.stopCount && leg.stopCount > 0 ? (
+                            <span className="tabular-nums">
+                              {' '}
+                              · {t('routeDetail.rideStops', { count: leg.stopCount })}
+                            </span>
+                          ) : null}
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11.5px] text-muted">
+                          {leg.waitMin && (
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              {t('routeDetail.waitRange', {
+                                min: leg.waitMin[0],
+                                max: leg.waitMin[1],
+                              })}
+                            </span>
+                          )}
+                          <span className="font-mono-code font-semibold text-ink">
+                            {formatFareRange(leg.fareIdr, t('routeDetail.fareFree'))}
+                          </span>
+                        </div>
+
+                        {/* Mikrotrans hail-along-loop & direction guidance */}
+                        {isMikro && (
+                          <div className="mt-2 space-y-1.5 rounded-[10px] border border-warn/25 bg-warn-bg px-2.5 py-2 text-[11.5px] leading-snug text-warn">
+                            {leg.directionHint && (
+                              <div className="flex items-start gap-1.5 font-semibold text-ink">
+                                <Compass className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden="true" />
+                                <span>
+                                  {t('routeDetail.oneWayDirectionLabel')}: {leg.directionHint[lang]}
+                                </span>
+                              </div>
+                            )}
+                            <p className="m-0">{t('routeDetail.hailAlongLoopNote')}</p>
+                            {leg.lowConfidenceWait && (
+                              <p className="m-0 font-medium text-warn">
+                                {t('routeDetail.lowConfidenceWaitNote')}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {!isMikro && leg.directionHint && (
+                          <p className="m-0 pt-0.5 text-[11.5px] text-muted">
+                            {leg.directionHint[lang]}
+                          </p>
+                        )}
+
+                        {isNightCorridor && (
+                          <p className="m-0 pt-0.5 text-[11.5px] font-medium text-ok">
+                            {t('routeDetail.nightServiceNote')}
+                          </p>
+                        )}
+
+                        {/* Quick copy boarding stop name */}
+                        <div className="pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyStop(leg, leg.fromName)}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[8px] border border-line bg-paper px-3 text-[12px] font-semibold text-muted transition-colors hover:bg-surface hover:text-ink lg:min-h-[30px] lg:px-2.5 lg:text-[11.5px]"
+                          >
+                            {copiedLegId === leg.id ? (
+                              <>
+                                <Check className="h-3 w-3 shrink-0 text-ok" aria-hidden="true" />
+                                <span className="text-ok">{t('routeDetail.copiedStopName')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                <span>{t('routeDetail.copyStopName')}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+
+      {/* Report a mistake right inside the detail view */}
+      <div className="rounded-[12px] border border-line bg-paper p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="m-0 text-[12.5px] font-semibold text-ink">
+              {t('routeDetail.reportMistake')}
+            </p>
+            <p className="m-0 text-[11.5px] text-muted">
+              {t('routeDetail.reportHint')}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenReport(route)}
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[10px] border border-line-strong bg-card px-3 text-[12.5px] font-semibold text-ink transition-colors hover:bg-surface active:scale-[0.98] lg:min-h-[36px]"
+          >
+            <Flag className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+            <span>{t('routeDetail.reportMistake')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Honest estimate disclaimer */}
+      <p className="m-0 px-1 text-[11.5px] leading-snug text-muted">
+        {t('routeDetail.estimateCaption')}
+      </p>
+    </motion.div>
+  );
+}

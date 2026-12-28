@@ -1,0 +1,180 @@
+import { DEFAULT_PREFERENCES } from '../engine/router';
+import type { Lang, MistakeReport, Preferences, RouteEndpoint } from '../types';
+
+const KEYS = {
+  preferences: 'dipjkt_preferences',
+  lang: 'dipjkt_lang',
+  recentTrips: 'dipjkt_recent_trips',
+  mistakeReports: 'dipjkt_mistake_reports',
+} as const;
+
+const MAX_RECENT_TRIPS = 8;
+const MAX_REPORTS = 50;
+
+export interface RecentTrip {
+  id: string;
+  origin: RouteEndpoint;
+  destination: RouteEndpoint;
+  timestamp: string;
+}
+
+function safeGetItem(key: string): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage full or disabled (private browsing) — ignore silently.
+  }
+}
+
+function safeRemoveItem(key: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+export function loadPreferences(): Preferences {
+  const raw = safeGetItem(KEYS.preferences);
+  if (!raw) return { ...DEFAULT_PREFERENCES };
+  try {
+    const parsed = JSON.parse(raw) as Partial<Preferences>;
+    return {
+      maxWalkMeters:
+        typeof parsed.maxWalkMeters === 'number' && Number.isFinite(parsed.maxWalkMeters)
+          ? Math.max(100, parsed.maxWalkMeters)
+          : DEFAULT_PREFERENCES.maxWalkMeters,
+      allowOjolMoto:
+        typeof parsed.allowOjolMoto === 'boolean'
+          ? parsed.allowOjolMoto
+          : DEFAULT_PREFERENCES.allowOjolMoto,
+      allowOjolCar:
+        typeof parsed.allowOjolCar === 'boolean'
+          ? parsed.allowOjolCar
+          : DEFAULT_PREFERENCES.allowOjolCar,
+      maxBudgetIdr:
+        parsed.maxBudgetIdr === null ||
+        (typeof parsed.maxBudgetIdr === 'number' && Number.isFinite(parsed.maxBudgetIdr))
+          ? parsed.maxBudgetIdr
+          : DEFAULT_PREFERENCES.maxBudgetIdr,
+      maxTransfers:
+        parsed.maxTransfers === null ||
+        (typeof parsed.maxTransfers === 'number' && Number.isFinite(parsed.maxTransfers))
+          ? parsed.maxTransfers
+          : DEFAULT_PREFERENCES.maxTransfers,
+    };
+  } catch {
+    return { ...DEFAULT_PREFERENCES };
+  }
+}
+
+export function savePreferences(preferences: Preferences): void {
+  safeSetItem(KEYS.preferences, JSON.stringify(preferences));
+}
+
+export function resetPreferences(): Preferences {
+  const defaults = { ...DEFAULT_PREFERENCES };
+  savePreferences(defaults);
+  return defaults;
+}
+
+export function loadLang(): Lang {
+  const raw = safeGetItem(KEYS.lang);
+  return raw === 'id' ? 'id' : 'en';
+}
+
+export function saveLang(lang: Lang): void {
+  safeSetItem(KEYS.lang, lang);
+}
+
+export function loadRecentTrips(): RecentTrip[] {
+  const raw = safeGetItem(KEYS.recentTrips);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, MAX_RECENT_TRIPS).filter((item): item is RecentTrip => {
+      return (
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        item.origin &&
+        Array.isArray(item.origin.coord) &&
+        item.destination &&
+        Array.isArray(item.destination.coord)
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+function tripFingerprint(origin: RouteEndpoint, destination: RouteEndpoint): string {
+  const oKey = `${origin.label.toLowerCase()}|${origin.coord[0].toFixed(3)},${origin.coord[1].toFixed(3)}`;
+  const dKey = `${destination.label.toLowerCase()}|${destination.coord[0].toFixed(3)},${destination.coord[1].toFixed(3)}`;
+  return `${oKey}->${dKey}`;
+}
+
+export function saveRecentTrip(
+  origin: RouteEndpoint,
+  destination: RouteEndpoint,
+): RecentTrip[] {
+  const current = loadRecentTrips();
+  const fp = tripFingerprint(origin, destination);
+  const filtered = current.filter((t) => tripFingerprint(t.origin, t.destination) !== fp);
+  const next: RecentTrip[] = [
+    {
+      id: `trip-${Date.now().toString(36)}`,
+      origin,
+      destination,
+      timestamp: new Date().toISOString(),
+    },
+    ...filtered,
+  ].slice(0, MAX_RECENT_TRIPS);
+
+  safeSetItem(KEYS.recentTrips, JSON.stringify(next));
+  return next;
+}
+
+export function clearRecentTrips(): void {
+  safeRemoveItem(KEYS.recentTrips);
+}
+
+export function loadMistakeReports(): MistakeReport[] {
+  const raw = safeGetItem(KEYS.mistakeReports);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((r): r is MistakeReport => Boolean(r && typeof r.id === 'string'));
+  } catch {
+    return [];
+  }
+}
+
+export function saveMistakeReport(
+  input: Omit<MistakeReport, 'id' | 'createdAt'>,
+): MistakeReport {
+  const report: MistakeReport = {
+    ...input,
+    id: `rpt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+  };
+  const next = [report, ...loadMistakeReports()].slice(0, MAX_REPORTS);
+  safeSetItem(KEYS.mistakeReports, JSON.stringify(next));
+  return report;
+}
+
+export function clearMistakeReports(): void {
+  safeRemoveItem(KEYS.mistakeReports);
+}
