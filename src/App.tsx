@@ -69,26 +69,19 @@ function DipBrandMark({ size = 28 }: { size?: number }) {
     <svg
       width={size}
       height={size}
-      viewBox="0 0 32 32"
+      viewBox="0 0 256 256"
       fill="none"
       aria-hidden="true"
-      className="shrink-0"
+      className="shrink-0 text-ink"
     >
-      <rect width="32" height="32" rx="8" fill="#1d2530" />
       <path
-        d="M9.5 8.5H15.5C19.6421 8.5 23 11.8579 23 16C23 20.1421 19.6421 23.5 15.5 23.5H9.5V8.5Z"
-        stroke="#f3f1ec"
-        strokeWidth="2.8"
-        strokeLinejoin="round"
+        fill="currentColor"
+        d="M 64 24 H 192 A 40 40 0 0 1 232 64 V 148 H 188 A 45 45 0 0 1 146.46 120.31 A 85 85 0 0 0 68 68 H 24 V 64 A 40 40 0 0 1 64 24 Z"
       />
       <path
-        d="M14.5 13H16.2C17.8569 13 19.2 14.3431 19.2 16C19.2 17.6569 17.8569 19 16.2 19H14.5"
-        stroke="#d97706"
-        strokeWidth="2.2"
-        strokeLinecap="round"
+        fill="currentColor"
+        d="M 24 108 H 68 A 45 45 0 0 1 109.54 135.69 A 85 85 0 0 0 188 188 H 232 V 192 A 40 40 0 0 1 192 232 H 64 A 40 40 0 0 1 24 192 Z"
       />
-      <circle cx="9.5" cy="8.5" r="2.1" fill="#2c5877" />
-      <circle cx="9.5" cy="23.5" r="2.1" fill="#f3f1ec" />
     </svg>
   );
 }

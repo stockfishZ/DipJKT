@@ -11,7 +11,15 @@ export default defineConfig({
       registerType: 'autoUpdate',
       // Use public/manifest.webmanifest as single source of truth
       manifest: false,
-      includeAssets: ['favicon.svg', 'manifest.webmanifest'],
+      includeAssets: [
+        'favicon.ico',
+        'favicon.svg',
+        'apple-touch-icon.png',
+        'icon-192.png',
+        'icon-512.png',
+        'maskable-512.png',
+        'manifest.webmanifest',
+      ],
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest,woff2}'],
         navigateFallbackDenylist: [/^\/api\//],
