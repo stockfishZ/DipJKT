@@ -55,7 +55,7 @@ function SwitchRow({
         <label htmlFor={id} className="block cursor-pointer text-[13.5px] font-semibold text-ink">
           {label}
         </label>
-        <p className="m-0 mt-0.5 text-[12px] leading-snug text-muted">{description}</p>
+        <p className="mt-0.5 text-[12px] leading-snug text-muted">{description}</p>
       </div>
       <button
         id={id}
@@ -154,15 +154,15 @@ export function PreferencesDrawer({
             </div>
 
             {/* Header */}
-            <header className="flex items-start justify-between gap-3 border-b border-line px-5 pb-4 pt-3.5 lg:pt-5">
-              <div>
+            <header className="flex items-start justify-between gap-4 border-b border-line px-6 pb-4 pt-4 lg:pt-6">
+              <div className="min-w-0">
                 <h2
                   id="preferences-dialog-title"
-                  className="m-0 text-[18px] font-bold tracking-[-0.02em] text-ink"
+                  className="text-[18px] font-bold tracking-[-0.02em] text-ink"
                 >
                   {t('preferences.title')}
                 </h2>
-                <p className="m-0 mt-1 text-[13px] leading-snug text-muted">
+                <p className="mt-1 text-[13px] leading-snug text-muted">
                   {t('preferences.subtitle')}
                 </p>
               </div>
@@ -177,17 +177,17 @@ export function PreferencesDrawer({
               </button>
             </header>
 
-            {/* Controls */}
-            <div className="scroll-subtle flex-1 space-y-5 overflow-y-auto px-5 py-5">
+            {/* Controls — explicit flex gap so Tailwind v4 never collapses space-y-* */}
+            <div className="scroll-subtle flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 pb-8 pt-6">
               {/* 1. Max walk */}
-              <fieldset className="m-0 space-y-2 border-0 p-0">
+              <fieldset className="flex flex-col gap-2 border-0 p-0">
                 <legend className="text-[13.5px] font-bold text-ink">
                   {t('preferences.maxWalk.label')}
                 </legend>
-                <p className="m-0 text-[12px] leading-snug text-muted">
+                <p className="text-[12px] leading-snug text-muted">
                   {t('preferences.maxWalk.helper')}
                 </p>
-                <div className="grid grid-cols-2 gap-1.5 pt-1 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2 pt-1.5 sm:grid-cols-4">
                   {WALK_OPTIONS.map((opt) => {
                     const active = preferences.maxWalkMeters === opt.value;
                     return (
@@ -212,7 +212,7 @@ export function PreferencesDrawer({
               </fieldset>
 
               {/* 2. Ride-hailing comfort */}
-              <div className="space-y-2.5">
+              <div className="flex flex-col gap-3 border-t border-line pt-6">
                 <SwitchRow
                   id="pref-ojol-moto"
                   label={t('preferences.ojolMoto.label')}
@@ -234,76 +234,80 @@ export function PreferencesDrawer({
               </div>
 
               {/* 3. Max budget */}
-              <fieldset className="m-0 space-y-2 border-0 p-0">
-                <legend className="text-[13.5px] font-bold text-ink">
-                  {t('preferences.maxBudget.label')}
-                </legend>
-                <p className="m-0 text-[12px] leading-snug text-muted">
-                  {t('preferences.maxBudget.helper')}
-                </p>
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  {BUDGET_OPTIONS.map((opt) => {
-                    const active = preferences.maxBudgetIdr === opt.value;
-                    return (
-                      <button
-                        key={String(opt.value)}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() =>
-                          onChange((prev) => ({ ...prev, maxBudgetIdr: opt.value }))
-                        }
-                        className={`min-h-[44px] rounded-[10px] border px-2.5 text-[12.5px] font-semibold tabular-nums transition-colors duration-150 ${
-                          active
-                            ? 'border-ink bg-ink text-card'
-                            : 'border-line bg-paper text-ink hover:bg-surface/70'
-                        }`}
-                      >
-                        {t(opt.labelKey)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </fieldset>
+              <div className="border-t border-line pt-6">
+                <fieldset className="flex flex-col gap-2 border-0 p-0">
+                  <legend className="text-[13.5px] font-bold text-ink">
+                    {t('preferences.maxBudget.label')}
+                  </legend>
+                  <p className="text-[12px] leading-snug text-muted">
+                    {t('preferences.maxBudget.helper')}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1.5">
+                    {BUDGET_OPTIONS.map((opt) => {
+                      const active = preferences.maxBudgetIdr === opt.value;
+                      return (
+                        <button
+                          key={String(opt.value)}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            onChange((prev) => ({ ...prev, maxBudgetIdr: opt.value }))
+                          }
+                          className={`min-h-[44px] rounded-[10px] border px-2.5 text-[12.5px] font-semibold tabular-nums transition-colors duration-150 ${
+                            active
+                              ? 'border-ink bg-ink text-card'
+                              : 'border-line bg-paper text-ink hover:bg-surface/70'
+                          }`}
+                        >
+                          {t(opt.labelKey)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              </div>
 
               {/* 4. Max transfers */}
-              <fieldset className="m-0 space-y-2 border-0 p-0">
-                <legend className="text-[13.5px] font-bold text-ink">
-                  {t('preferences.maxTransfers.label')}
-                </legend>
-                <p className="m-0 text-[12px] leading-snug text-muted">
-                  {t('preferences.maxTransfers.helper')}
-                </p>
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  {TRANSFER_OPTIONS.map((opt) => {
-                    const active = preferences.maxTransfers === opt.value;
-                    return (
-                      <button
-                        key={String(opt.value)}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() =>
-                          onChange((prev) => ({ ...prev, maxTransfers: opt.value }))
-                        }
-                        className={`min-h-[44px] rounded-[10px] border px-2.5 text-[12.5px] font-semibold transition-colors duration-150 ${
-                          active
-                            ? 'border-ink bg-ink text-card'
-                            : 'border-line bg-paper text-ink hover:bg-surface/70'
-                        }`}
-                      >
-                        {t(opt.labelKey)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </fieldset>
+              <div className="border-t border-line pt-6">
+                <fieldset className="flex flex-col gap-2 border-0 p-0">
+                  <legend className="text-[13.5px] font-bold text-ink">
+                    {t('preferences.maxTransfers.label')}
+                  </legend>
+                  <p className="text-[12px] leading-snug text-muted">
+                    {t('preferences.maxTransfers.helper')}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 pt-1.5">
+                    {TRANSFER_OPTIONS.map((opt) => {
+                      const active = preferences.maxTransfers === opt.value;
+                      return (
+                        <button
+                          key={String(opt.value)}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            onChange((prev) => ({ ...prev, maxTransfers: opt.value }))
+                          }
+                          className={`min-h-[44px] rounded-[10px] border px-2.5 text-[12.5px] font-semibold transition-colors duration-150 ${
+                            active
+                              ? 'border-ink bg-ink text-card'
+                              : 'border-line bg-paper text-ink hover:bg-surface/70'
+                          }`}
+                        >
+                          {t(opt.labelKey)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              </div>
 
-              <p className="m-0 rounded-[10px] border border-line bg-paper px-3 py-2 text-[12px] text-muted">
+              <p className="rounded-[12px] border border-line bg-paper px-3.5 py-2.5 text-[12px] leading-snug text-muted">
                 {t('preferences.localNote')}
               </p>
             </div>
 
             {/* Footer actions */}
-            <footer className="flex items-center justify-between gap-2.5 border-t border-line bg-card px-5 py-3.5">
+            <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-line bg-card px-6 py-4">
               <button
                 type="button"
                 disabled={isDefault}

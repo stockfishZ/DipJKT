@@ -33,7 +33,7 @@ export function ConditionChips({
   const showCrowdNote = activeSet.has('avoidCrowds');
 
   return (
-    <div className="space-y-2">
+    <div className="flex flex-col gap-2">
       {showHeader && (
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted">

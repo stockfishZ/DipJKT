@@ -264,29 +264,45 @@ export function MapControls({
               </li>
 
               <li className="my-1.5 flex items-center gap-2.5 border-t border-[#1d2530]/10 pt-2">
-                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                <svg width="28" height="12" aria-hidden="true" className="shrink-0">
                   <line
                     x1="1"
-                    y1="5"
+                    y1="6"
                     x2="27"
-                    y2="5"
+                    y2="6"
                     stroke={MODE_COLORS.ojol_moto}
-                    strokeWidth="2.8"
-                    strokeDasharray="5 3.5"
+                    strokeWidth="4.2"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M12.5 3.6 L16 6 L12.5 8.4"
+                    fill="none"
+                    stroke="#FFFFFF"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
                 </svg>
                 <span>{t('modes.ojol_moto')}</span>
               </li>
               <li className="flex items-center gap-2.5">
-                <svg width="28" height="10" aria-hidden="true" className="shrink-0">
+                <svg width="28" height="12" aria-hidden="true" className="shrink-0">
                   <line
                     x1="1"
-                    y1="5"
+                    y1="6"
                     x2="27"
-                    y2="5"
+                    y2="6"
                     stroke={MODE_COLORS.ojol_car}
-                    strokeWidth="2.8"
-                    strokeDasharray="5 3.5"
+                    strokeWidth="4.2"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M12.5 3.6 L16 6 L12.5 8.4"
+                    fill="none"
+                    stroke="#FFFFFF"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
                 </svg>
                 <span>{t('modes.ojol_car')}</span>

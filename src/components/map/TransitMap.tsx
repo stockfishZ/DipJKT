@@ -19,6 +19,12 @@ import { MapPin, Navigation, X } from 'lucide-react';
 import type { Coord, RouteEndpoint, RouteOption, Stop, TransitLine } from '../../types';
 import { MapControls } from './MapControls';
 import {
+  isRoadRoutableMode,
+  snapRouteLegsToRoads,
+  type RoadSnapResult,
+} from '../../lib/roadRouter';
+import {
+  IMAGE_IDS,
   JAKARTA_BAY_COASTLINE,
   JAKARTA_CENTER,
   JAKARTA_INITIAL_ZOOM,
@@ -37,7 +43,6 @@ import {
   computeBounds,
   createJakartaSchematicProjection,
   ensureArrowImages,
-  getLegDisplayColor,
   isFilterableMode,
   isValidCoord,
   prefersReducedMotion,
@@ -158,11 +163,16 @@ export function TransitMap({
   const [containerSize, setContainerSize] = useState({ width: 1280, height: 800 });
   const [selectedStop, setSelectedStop] = useState<Stop | null>(null);
   const [popupPoint, setPopupPoint] = useState<{ x: number; y: number } | null>(null);
+  const [snappedState, setSnappedState] = useState<{
+    routeId: string;
+    legs: Record<string, RoadSnapResult>;
+  } | null>(null);
 
   // Refs to avoid stale closures inside MapLibre listeners
   const styleIndexRef = useRef(0);
   const styleReadyRef = useRef(false);
   const lastFittedKeyRef = useRef<string>('');
+  const userMovedForRouteRef = useRef<string>('');
   const onMapPickRef = useRef(onMapPick);
   const pinDropTargetRef = useRef(pinDropTarget);
   const stopsByIdRef = useRef<Map<string, Stop>>(new Map());
@@ -185,6 +195,41 @@ export function TransitMap({
     return map;
   }, [lines]);
 
+  // Only apply snapped road paths that belong to the currently selected route
+  const activeSnappedLegs = useMemo(() => {
+    if (!selectedRoute || !snappedState || snappedState.routeId !== selectedRoute.id) {
+      return undefined;
+    }
+    return snappedState.legs;
+  }, [selectedRoute, snappedState]);
+
+  // Asynchronously snap walk / ojol_moto / ojol_car legs onto real OSM streets
+  useEffect(() => {
+    if (!selectedRoute) {
+      setSnappedState(null);
+      return;
+    }
+    const hasRoadLeg = selectedRoute.legs.some((leg) => isRoadRoutableMode(leg.mode));
+    if (!hasRoadLeg) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const targetRouteId = selectedRoute.id;
+
+    snapRouteLegsToRoads(selectedRoute, { signal: controller.signal }).then((legs) => {
+      if (controller.signal.aborted) return;
+      const anySnapped = Object.values(legs).some((res) => res.snapped);
+      if (anySnapped) {
+        setSnappedState({ routeId: targetRouteId, legs });
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [selectedRoute]);
+
   // Derived GeoJSON payloads
   const linesGeoJson = useMemo(
     () => buildLinesGeoJson(lines, enabledModes),
@@ -199,8 +244,8 @@ export function TransitMap({
     [stops, lines, enabledModes],
   );
   const activeRouteGeo = useMemo(
-    () => buildActiveRouteGeoJson(selectedRoute),
-    [selectedRoute],
+    () => buildActiveRouteGeoJson(selectedRoute, activeSnappedLegs),
+    [selectedRoute, activeSnappedLegs],
   );
 
   const latestDataRef = useRef({
@@ -291,6 +336,8 @@ export function TransitMap({
         stopsData: d.stopsGeoJson,
         activeLegsData: d.activeRouteGeo.legs,
         activeMikroData: d.activeRouteGeo.mikroLegs,
+        activeOjolData: d.activeRouteGeo.ojolLegs,
+        activeConnectorsData: d.activeRouteGeo.connectors,
         activeTransfersData: d.activeRouteGeo.transfers,
         hasActiveRoute: d.hasActiveRoute,
       });
@@ -397,7 +444,12 @@ export function TransitMap({
 
     const handleImageMissing = (e: { id: string }) => {
       if (cancelled) return;
-      if (e.id === 'dipjkt-arrow-mikro' || e.id === 'dipjkt-arrow-mikro-active') {
+      if (
+        e.id === IMAGE_IDS.mikroArrow ||
+        e.id === IMAGE_IDS.mikroArrowActive ||
+        e.id === IMAGE_IDS.ojolMotoArrow ||
+        e.id === IMAGE_IDS.ojolCarArrow
+      ) {
         ensureArrowImages(map);
       }
     };
@@ -491,12 +543,19 @@ export function TransitMap({
     };
     canvas.addEventListener('webglcontextlost', handleContextLost, false);
 
+    const handleUserMoveStart = (ev: { originalEvent?: unknown }) => {
+      if (ev.originalEvent) {
+        userMovedForRouteRef.current = lastFittedKeyRef.current;
+      }
+    };
+
     map.on('style.load', handleStyleLoad);
     map.on('styleimagemissing', handleImageMissing);
     map.on('error', handleError);
     map.on('click', handleClick);
     map.on('mousemove', handleMouseMove);
     map.on('mouseout', handleMouseLeave);
+    map.on('movestart', handleUserMoveStart);
     map.on('move', handleMoveOrZoom);
     map.on('zoom', handleMoveOrZoom);
 
@@ -597,11 +656,25 @@ export function TransitMap({
     if (destination && isValidCoord(destination.coord)) fitCoords.push(destination.coord);
 
     const modeKey = containerSize.width >= 1024 ? 'desk' : 'mob';
+    const snappedTag = activeSnappedLegs ? ':snapped' : '';
     const key = selectedRoute
-      ? `route:${selectedRoute.id}:${modeKey}:left${leftInsetPx}`
+      ? `route:${selectedRoute.id}:${modeKey}:left${leftInsetPx}${snappedTag}`
       : `pts:${modeKey}:${origin?.coord.join(',') ?? ''}|${destination?.coord.join(',') ?? ''}`;
 
     if (fitCoords.length === 0 || key === lastFittedKeyRef.current) return;
+
+    // Don't hijack camera after user manually pans the same active route while road snap arrives
+    const baseRouteKey = selectedRoute
+      ? `route:${selectedRoute.id}:${modeKey}:left${leftInsetPx}`
+      : '';
+    if (
+      activeSnappedLegs &&
+      baseRouteKey &&
+      userMovedForRouteRef.current === baseRouteKey
+    ) {
+      lastFittedKeyRef.current = key;
+      return;
+    }
 
     // Avoid hijacking camera while user is dragging/clicking pin-drop
     if (pinDropTarget !== null && !selectedRoute) return;
@@ -649,6 +722,7 @@ export function TransitMap({
     }
   }, [
     selectedRoute,
+    activeSnappedLegs,
     activeRouteGeo.coords,
     origin,
     destination,
@@ -989,36 +1063,75 @@ export function TransitMap({
           {/* Active route legs */}
           {selectedRoute && (
             <g>
-              {selectedRoute.legs.map((leg, idx) => {
-                const coords = leg.geometry.filter(isValidCoord);
+              {activeRouteGeo.connectors.features.map((conn) => {
+                const pts = conn.geometry.coordinates
+                  .map((c) => schematicProj.project(c).join(','))
+                  .join(' ');
+                return (
+                  <polyline
+                    key={conn.properties.id}
+                    points={pts}
+                    fill="none"
+                    stroke={conn.properties.color}
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeDasharray="1 5"
+                    opacity="0.75"
+                  />
+                );
+              })}
+
+              {activeRouteGeo.legs.features.map((feat) => {
+                const coords = feat.geometry.coordinates;
                 if (coords.length < 2) return null;
                 const pts = coords.map((c) => schematicProj.project(c).join(',')).join(' ');
-                const color = getLegDisplayColor(leg.mode, leg.color);
-                const isMikro = leg.mode === 'mikrotrans';
-                const isOjol = leg.mode === 'ojol_moto' || leg.mode === 'ojol_car';
-                const isWalk = leg.mode === 'walk';
-                const dash = isMikro ? '8 5' : isOjol ? '6 5' : isWalk ? '1 6' : undefined;
-                const width = isWalk ? 4 : isOjol ? 4.4 : isMikro ? 4.8 : 5.8;
+                const { color, casingColor, isMikrotrans, isOjol, isWalk, isSnapped } =
+                  feat.properties;
+                const dash = isMikrotrans
+                  ? '8 5'
+                  : isOjol && !isSnapped
+                    ? '6 5'
+                    : isWalk
+                      ? '0.5 6'
+                      : undefined;
+                const width = isWalk ? 4.2 : isOjol ? (isSnapped ? 5.0 : 4.4) : isMikrotrans ? 4.8 : 6.0;
 
                 return (
-                  <g key={leg.id || idx}>
+                  <g key={feat.properties.id}>
                     <polyline
                       points={pts}
                       fill="none"
                       stroke="#FFFFFF"
-                      strokeWidth={width + 4.4}
+                      strokeWidth={width + 4.8}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
+                    {isOjol && isSnapped && (
+                      <polyline
+                        points={pts}
+                        fill="none"
+                        stroke={casingColor}
+                        strokeWidth={width + 1.8}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        opacity="0.9"
+                      />
+                    )}
                     <polyline
                       points={pts}
                       fill="none"
                       stroke={color}
                       strokeWidth={width}
-                      strokeLinecap={isWalk ? 'round' : isMikro || isOjol ? 'butt' : 'round'}
+                      strokeLinecap={
+                        isWalk
+                          ? 'round'
+                          : isMikrotrans || (isOjol && !isSnapped)
+                            ? 'butt'
+                            : 'round'
+                      }
                       strokeLinejoin="round"
                       strokeDasharray={dash}
-                      markerMid={isMikro ? 'url(#dipjkt-svg-arrow-active)' : undefined}
+                      markerMid={isMikrotrans ? 'url(#dipjkt-svg-arrow-active)' : undefined}
                     />
                   </g>
                 );

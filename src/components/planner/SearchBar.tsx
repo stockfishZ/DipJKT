@@ -274,7 +274,7 @@ export function SearchBar({
   }
 
   return (
-    <div ref={wrapperRef} className="relative space-y-2">
+    <div ref={wrapperRef} className="relative flex flex-col gap-2">
       {/* Stacked A -> B input container */}
       <div className="relative rounded-[14px] border border-line bg-paper p-2">
         <div className="flex items-center gap-2">
@@ -472,7 +472,7 @@ export function SearchBar({
             </div>
 
             {matchingPlaces.length > 0 ? (
-              <ul role="listbox" aria-label={t('search.resultsLabel')} className="scroll-subtle max-h-[220px] space-y-0.5 overflow-y-auto p-1.5">
+              <ul role="listbox" aria-label={t('search.resultsLabel')} className="scroll-subtle flex max-h-[220px] flex-col gap-0.5 overflow-y-auto p-1.5">
                 {matchingPlaces.map((place) => (
                   <li key={place.id}>
                     <button
@@ -519,7 +519,7 @@ export function SearchBar({
                     {t('search.clearRecent')}
                   </button>
                 </div>
-                <ul className="space-y-0.5">
+                <ul className="flex flex-col gap-0.5">
                   {recentTrips.slice(0, 3).map((trip) => (
                     <li key={trip.id}>
                       <button

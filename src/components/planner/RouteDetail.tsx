@@ -134,13 +134,13 @@ export function RouteDetail({
       initial={{ opacity: 0, x: 8 }}
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-      className="space-y-4"
+      className="flex flex-col gap-4"
     >
       {/* Back button */}
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] px-2 text-[13px] font-semibold text-accent transition-colors duration-150 hover:bg-surface/65 lg:min-h-[34px]"
+        className="inline-flex min-h-[44px] w-fit items-center gap-1.5 rounded-[10px] px-2 text-[13px] font-semibold text-accent transition-colors duration-150 hover:bg-surface/65 lg:min-h-[34px]"
       >
         <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
         <span>{t('routeDetail.backToResults')}</span>
@@ -195,7 +195,7 @@ export function RouteDetail({
               <span>{t('rules.fitsAll')}</span>
             </div>
           ) : (
-            <ul className="space-y-1.5">
+            <ul className="flex flex-col gap-1.5">
               {route.violations.map((v, idx) => (
                 <li
                   key={`${v.rule}-${idx}`}
@@ -221,9 +221,9 @@ export function RouteDetail({
           className="flex items-start gap-2.5 rounded-[12px] border border-danger/25 bg-danger-bg px-3 py-2.5 text-[12.5px] leading-snug text-danger"
         >
           <Moon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <div>
+          <div className="flex flex-col gap-0.5">
             <div className="font-semibold">{t('routeDetail.afterHoursBannerTitle')}</div>
-            <p className="m-0 mt-0.5 text-[12px] text-danger/90">
+            <p className="text-[12px] text-danger/90">
               {t('routeDetail.afterHoursBannerBody')}
             </p>
           </div>
@@ -234,14 +234,14 @@ export function RouteDetail({
       {conflictNotes.length > 0 && (
         <div
           role="status"
-          className="space-y-1 rounded-[12px] border border-warn/25 bg-warn-bg px-3 py-2.5 text-[12px] leading-snug text-warn"
+          className="flex flex-col gap-1 rounded-[12px] border border-warn/25 bg-warn-bg px-3 py-2.5 text-[12px] leading-snug text-warn"
         >
           <div className="flex items-center gap-1.5 font-semibold">
             <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t('conditions.conflictTitle')}</span>
           </div>
           {conflictNotes.map((note, idx) => (
-            <p key={idx} className="m-0">
+            <p key={idx}>
               {note[lang]}
             </p>
           ))}
@@ -249,12 +249,12 @@ export function RouteDetail({
       )}
 
       {/* Timeline steps */}
-      <section aria-labelledby="route-steps-heading" className="space-y-2.5">
+      <section aria-labelledby="route-steps-heading" className="flex flex-col gap-2.5">
         <h3 id="route-steps-heading" className="text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
           {t('routeDetail.stepsTitle')}
         </h3>
 
-        <ol className="m-0 list-none space-y-0 p-0">
+        <ol className="flex list-none flex-col p-0">
           {route.legs.map((leg, index) => {
             const isLast = index === route.legs.length - 1;
             const isWalk = leg.mode === 'walk';
@@ -322,10 +322,10 @@ export function RouteDetail({
                   </div>
 
                   {/* Leg instruction */}
-                  <div className="mt-2 space-y-1">
+                  <div className="mt-2 flex flex-col gap-1">
                     {isWalk ? (
                       <>
-                        <p className="m-0 text-[13.5px] font-semibold text-ink">
+                        <p className="text-[13.5px] font-semibold text-ink">
                           {leg.distanceMeters < 1000
                             ? t('routeDetail.walkStep', {
                                 distance: Math.round(leg.distanceMeters),
@@ -336,31 +336,31 @@ export function RouteDetail({
                                 min: Math.max(1, Math.round((leg.durationMin[0] + leg.durationMin[1]) / 2)),
                               })}
                         </p>
-                        <p className="m-0 text-[12px] text-muted">
+                        <p className="text-[12px] text-muted">
                           {leg.fromName} → {leg.toName}
                         </p>
                       </>
                     ) : isOjol ? (
                       <>
-                        <p className="m-0 text-[13.5px] font-semibold text-ink">
+                        <p className="text-[13.5px] font-semibold text-ink">
                           {t('routeDetail.ojolStep', {
                             service: leg.mode === 'ojol_moto' ? 'GoRide / GrabBike' : 'GoCar / GrabCar',
                             target: copyTarget,
                           })}
                         </p>
-                        <p className="m-0 text-[12px] text-muted tabular-nums">
+                        <p className="text-[12px] text-muted tabular-nums">
                           {formatDistanceShort(leg.distanceMeters)} ·{' '}
                           <span className="font-mono-code font-semibold text-ink">
                             {formatFareRange(leg.fareIdr, t('routeDetail.fareFree'))}
                           </span>
                         </p>
-                        <p className="m-0 text-[11.5px] leading-snug text-muted">
+                        <p className="text-[11.5px] leading-snug text-muted">
                           {t('routeDetail.ojolEstimateNote')}
                         </p>
 
                         {/* Gojek / Grab handoff + Copy stop name */}
                         {leg.deepLink && (
-                          <div className="mt-2 space-y-2 pt-1">
+                          <div className="mt-1 flex flex-col gap-2 pt-1">
                             <div className="flex flex-wrap gap-1.5">
                               <button
                                 type="button"
@@ -444,7 +444,7 @@ export function RouteDetail({
 
                         {/* Mikrotrans hail-along-loop & direction guidance */}
                         {isMikro && (
-                          <div className="mt-2 space-y-1.5 rounded-[10px] border border-warn/25 bg-warn-bg px-2.5 py-2 text-[11.5px] leading-snug text-warn">
+                          <div className="mt-1 flex flex-col gap-1.5 rounded-[10px] border border-warn/25 bg-warn-bg px-2.5 py-2 text-[11.5px] leading-snug text-warn">
                             {leg.directionHint && (
                               <div className="flex items-start gap-1.5 font-semibold text-ink">
                                 <Compass className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden="true" />
@@ -453,9 +453,9 @@ export function RouteDetail({
                                 </span>
                               </div>
                             )}
-                            <p className="m-0">{t('routeDetail.hailAlongLoopNote')}</p>
+                            <p>{t('routeDetail.hailAlongLoopNote')}</p>
                             {leg.lowConfidenceWait && (
-                              <p className="m-0 font-medium text-warn">
+                              <p className="font-medium text-warn">
                                 {t('routeDetail.lowConfidenceWaitNote')}
                               </p>
                             )}
@@ -527,7 +527,7 @@ export function RouteDetail({
       </div>
 
       {/* Honest estimate disclaimer */}
-      <p className="m-0 px-1 text-[11.5px] leading-snug text-muted">
+      <p className="px-1 text-[11.5px] leading-snug text-muted">
         {t('routeDetail.estimateCaption')}
       </p>
     </motion.div>

@@ -38,7 +38,7 @@ export function RouteList({
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-      className="space-y-4"
+      className="flex flex-col gap-4"
     >
       {/* Late-night operating hours banner */}
       {response.isAfterHours && (
@@ -47,9 +47,9 @@ export function RouteList({
           className="flex items-start gap-2.5 rounded-[12px] border border-danger/25 bg-danger-bg px-3 py-2.5 text-[12.5px] leading-snug text-danger"
         >
           <Moon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <div>
+          <div className="flex flex-col gap-0.5">
             <div className="font-semibold">{t('routeDetail.afterHoursBannerTitle')}</div>
-            <div className="mt-0.5 text-[12px] text-danger/90">
+            <div className="text-[12px] text-danger/90">
               {t('routeDetail.afterHoursBannerBody')}
             </div>
           </div>
@@ -60,14 +60,14 @@ export function RouteList({
       {response.conflictNotes.length > 0 && (
         <div
           role="status"
-          className="space-y-1.5 rounded-[12px] border border-warn/25 bg-warn-bg px-3 py-2.5 text-[12.5px] leading-snug text-warn"
+          className="flex flex-col gap-1.5 rounded-[12px] border border-warn/25 bg-warn-bg px-3 py-2.5 text-[12.5px] leading-snug text-warn"
         >
           <div className="flex items-center gap-1.5 font-semibold">
             <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t('conditions.conflictTitle')}</span>
           </div>
           {response.conflictNotes.map((note, idx) => (
-            <p key={idx} className="m-0 text-[12px] text-warn/95">
+            <p key={idx} className="text-[12px] text-warn/95">
               {note[lang]}
             </p>
           ))}
@@ -94,8 +94,8 @@ export function RouteList({
         if (tierRoutes.length === 0) return null;
 
         return (
-          <section key={tier} aria-labelledby={`tier-heading-${tier}`} className="space-y-2">
-            <div className="space-y-0.5">
+          <section key={tier} aria-labelledby={`tier-heading-${tier}`} className="flex flex-col gap-2">
+            <div className="flex flex-col gap-0.5">
               <div className="flex items-center justify-between gap-2">
                 <h3
                   id={`tier-heading-${tier}`}
@@ -107,12 +107,12 @@ export function RouteList({
                   {tierRoutes.length}
                 </span>
               </div>
-              <p className="m-0 text-[12px] leading-snug text-muted">
+              <p className="text-[12px] leading-snug text-muted">
                 {t(`tiers.${tier}.desc`)}
               </p>
             </div>
 
-            <div className="space-y-2">
+            <div className="flex flex-col gap-2">
               {tierRoutes.map((route) => (
                 <RouteCard
                   key={route.id}

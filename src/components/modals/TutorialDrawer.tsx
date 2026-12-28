@@ -232,7 +232,7 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
             </nav>
 
             {/* Card body */}
-            <div className="scroll-subtle flex-1 overflow-y-auto px-5 py-4">
+            <div className="scroll-subtle flex-1 overflow-y-auto px-6 py-5">
               <AnimatePresence mode="wait">
                 <motion.div
                   key={activeCard.id}
@@ -240,20 +240,20 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-                  className="space-y-4"
+                  className="flex flex-col gap-4"
                 >
                   <div>
-                    <h3 className="m-0 text-[16px] font-bold tracking-[-0.015em] text-ink">
+                    <h3 className="text-[16px] font-bold tracking-[-0.015em] text-ink">
                       {activeCard.title[lang]}
                     </h3>
-                    <p className="m-0 mt-1 text-[13.5px] leading-relaxed text-muted">
+                    <p className="mt-1 text-[13.5px] leading-relaxed text-muted">
                       {activeCard.summary[lang]}
                     </p>
                   </div>
 
                   {/* Special visual block per section */}
                   {activeCard.id === 'modes' && (
-                    <div className="space-y-2">
+                    <div className="flex flex-col gap-2">
                       {TUTORIAL_MODE_ROWS.map((row) => (
                         <div
                           key={row.mode}
@@ -272,10 +272,10 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
                               {row.typicalWait[lang]}
                             </span>
                           </div>
-                          <p className="m-0 mt-1 text-[12px] leading-snug text-ink/85">
+                          <p className="mt-1 text-[12px] leading-snug text-ink/85">
                             {row.coverage[lang]}
                           </p>
-                          <p className="m-0 mt-1 text-[11.5px] leading-snug text-muted">
+                          <p className="mt-1 text-[11.5px] leading-snug text-muted">
                             {row.boarding[lang]}
                           </p>
                         </div>
@@ -284,8 +284,8 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
                   )}
 
                   {activeCard.id === 'payment' && (
-                    <div className="space-y-2.5">
-                      <div className="inline-flex items-center gap-1.5 rounded-full bg-ok-bg px-2.5 py-1 text-[12px] font-semibold text-ok">
+                    <div className="flex flex-col gap-2.5">
+                      <div className="inline-flex w-fit items-center gap-1.5 rounded-full bg-ok-bg px-2.5 py-1 text-[12px] font-semibold text-ok">
                         <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />
                         {t('tutorial.tapInOutRule')}
                       </div>
@@ -301,7 +301,7 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
                             <div className="text-[11.5px] font-medium text-muted">
                               {method.issuer[lang]}
                             </div>
-                            <p className="m-0 mt-1.5 text-[11.5px] leading-snug text-ink/85">
+                            <p className="mt-1.5 text-[11.5px] leading-snug text-ink/85">
                               {method.note[lang]}
                             </p>
                           </div>
@@ -315,7 +315,7 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
                   )}
 
                   {/* Scannable tips */}
-                  <div className="space-y-2">
+                  <div className="flex flex-col gap-2">
                     {activeCard.tips.map((tip) => (
                       <div
                         key={tip.id}
@@ -324,14 +324,14 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
                         <div className="text-[13px] font-bold text-ink">
                           {tip.title[lang]}
                         </div>
-                        <p className="m-0 mt-1 text-[12.5px] leading-snug text-muted">
+                        <p className="mt-1 text-[12.5px] leading-snug text-muted">
                           {tip.body[lang]}
                         </p>
                       </div>
                     ))}
                   </div>
 
-                  <p className="m-0 text-[11.5px] leading-snug text-muted">
+                  <p className="text-[11.5px] leading-snug text-muted">
                     {t('tutorial.footerNote')}
                   </p>
                 </motion.div>

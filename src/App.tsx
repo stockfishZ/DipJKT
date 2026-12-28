@@ -776,7 +776,7 @@ export default function App() {
 
     if (routeResponse) {
       return (
-        <div className="space-y-2.5">
+        <div className="flex flex-col gap-2.5">
           {routeUsingFallback && (
             <div
               role="status"
@@ -800,8 +800,8 @@ export default function App() {
 
     // Idle zero-friction launch: quick demo trips + recent trips
     return (
-      <div className="space-y-4">
-        <section aria-labelledby="quick-trips-heading" className="space-y-2">
+      <div className="flex flex-col gap-4">
+        <section aria-labelledby="quick-trips-heading" className="flex flex-col gap-2">
           <h2
             id="quick-trips-heading"
             className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted"
@@ -837,7 +837,7 @@ export default function App() {
         </section>
 
         {recentTrips.length > 0 && (
-          <section aria-labelledby="recent-trips-heading" className="space-y-2">
+          <section aria-labelledby="recent-trips-heading" className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <h2
                 id="recent-trips-heading"
@@ -853,7 +853,7 @@ export default function App() {
                 {t('search.clearRecent')}
               </button>
             </div>
-            <div className="space-y-1">
+            <div className="flex flex-col gap-1">
               {recentTrips.slice(0, 3).map((trip) => (
                 <button
                   key={trip.id}
@@ -875,8 +875,8 @@ export default function App() {
   };
 
   const renderPanelFooter = () => (
-    <footer className="mt-3 space-y-1.5 border-t border-line pt-2.5 text-[11.5px] leading-snug text-muted">
-      <p className="m-0">{t('common.estimateDisclaimer')}</p>
+    <footer className="mt-3 flex flex-col gap-1.5 border-t border-line pt-2.5 text-[11.5px] leading-snug text-muted">
+      <p>{t('common.estimateDisclaimer')}</p>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span>{t('brand.coverage')}</span>
@@ -911,7 +911,7 @@ export default function App() {
         </button>
       </div>
       {reportCount > 0 && (
-        <p className="m-0 tabular-nums text-[11px] font-medium text-muted">
+        <p className="tabular-nums text-[11px] font-medium text-muted">
           {reportCountSource === 'server'
             ? t('report.serverReportsCount', { count: reportCount })
             : t('report.localReportsCount', { count: reportCount })}
@@ -1014,7 +1014,7 @@ export default function App() {
 
                 {/* Scrollable planner interior */}
                 <div className="scroll-subtle min-h-0 flex-1 overflow-y-auto px-4 py-3">
-                  <div className="space-y-3">
+                  <div className="flex flex-col gap-3">
                     <SearchBar
                       origin={origin}
                       destination={destination}
@@ -1100,7 +1100,7 @@ export default function App() {
             className="pointer-events-none fixed left-0 right-0 top-0 z-20 px-3"
             style={{ paddingTop: 'max(10px, var(--safe-top))' }}
           >
-            <div className="pointer-events-auto space-y-2">
+            <div className="pointer-events-auto flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <div
                   className="flex min-h-[44px] items-center gap-2 rounded-[12px] border border-line bg-card/96 px-2.5 backdrop-blur-md"

@@ -1025,8 +1025,6 @@ function evaluateCandidate(
 function buildConflictNotes(
   preferences: Preferences,
   conditions: Set<ConditionId>,
-  afterHours: boolean,
-  hour: number,
 ): LocalizedText[] {
   const notes: LocalizedText[] = [];
 
@@ -1045,13 +1043,6 @@ function buildConflictNotes(
     notes.push({
       en: 'Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its rule label.',
       id: 'Barang berat + batas jalan pendek tanpa opsi mobil membatasi rute; DipJKT menampilkan transit minim pindah serta alternatif mobil berlabel jelas.',
-    });
-  }
-
-  if (afterHours) {
-    notes.push({
-      en: `Late-night schedule (${formatHourWib(hour)} WIB): MRT, LRT, KRL, feeders, and Mikrotrans may be closed. 24-hour TransJakarta Cor. 1/9 and car/ojol options are pushed up.`,
-      id: `Jadwal larut malam (${formatHourWib(hour)} WIB): MRT, LRT, KRL, feeder, dan Mikrotrans kemungkinan tutup. TransJakarta Kor. 1/9 (24 jam) dan ojol dinaikkan.`,
     });
   }
 
@@ -1112,7 +1103,7 @@ export function routeTrip(request: RouteRequest): RouteResponse {
   const hour = getEffectiveHour(request.departureHour);
   const afterHours = isAfterHoursJakarta(hour);
   const conditions = new Set<ConditionId>(request.conditions);
-  const conflictNotes = buildConflictNotes(request.preferences, conditions, afterHours, hour);
+  const conflictNotes = buildConflictNotes(request.preferences, conditions);
 
   const straightDist = Math.round(haversineMeters(request.origin.coord, request.destination.coord));
 

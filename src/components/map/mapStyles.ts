@@ -1,5 +1,6 @@
 import type { Map as MapLibreMap, GeoJSONSource, LayerSpecification } from 'maplibre-gl';
 import type { Coord, RouteOption, Stop, TransitLine, TransitMode } from '../../types';
+import type { RoadSnapResult } from '../../lib/roadRouter';
 
 export type FilterableTransitMode = Exclude<TransitMode, 'walk' | 'ojol_moto' | 'ojol_car'>;
 
@@ -37,6 +38,8 @@ export const SOURCE_IDS = {
   stops: 'dipjkt-stops',
   activeLegs: 'dipjkt-active-legs',
   activeMikro: 'dipjkt-active-mikrotrans',
+  activeOjol: 'dipjkt-active-ojol-src',
+  activeConnectors: 'dipjkt-active-connectors',
   activeTransfers: 'dipjkt-active-transfers',
 } as const;
 
@@ -50,11 +53,15 @@ export const LAYER_IDS = {
   stopsHit: 'dipjkt-stops-hit',
   stopsLabelInterchange: 'dipjkt-stops-label-interchange',
   stopsLabelRegular: 'dipjkt-stops-label-regular',
+  activeConnectors: 'dipjkt-active-connectors',
   activeHalo: 'dipjkt-active-halo',
+  activeOjolCasing: 'dipjkt-active-ojol-casing',
   activeSolid: 'dipjkt-active-solid',
   activeMikro: 'dipjkt-active-mikrotrans',
   activeMikroArrows: 'dipjkt-active-mikrotrans-arrows',
   activeOjol: 'dipjkt-active-ojol',
+  activeOjolFallback: 'dipjkt-active-ojol-fallback',
+  activeOjolArrows: 'dipjkt-active-ojol-arrows',
   activeWalk: 'dipjkt-active-walk',
   activeTransfers: 'dipjkt-active-transfers',
 } as const;
@@ -62,6 +69,8 @@ export const LAYER_IDS = {
 export const IMAGE_IDS = {
   mikroArrow: 'dipjkt-arrow-mikro',
   mikroArrowActive: 'dipjkt-arrow-mikro-active',
+  ojolMotoArrow: 'dipjkt-arrow-ojol-moto',
+  ojolCarArrow: 'dipjkt-arrow-ojol-car',
 } as const;
 
 /** Authoritative DipJKT linen-harbour + Jakarta civic-wayfinding palette (no violet/lavender) */
@@ -137,12 +146,19 @@ export interface ActiveLegFeatureProps {
   id: string;
   mode: TransitMode;
   color: string;
+  casingColor: string;
   lineCode: string;
   isRail: boolean;
   isBrt: boolean;
   isMikrotrans: boolean;
   isOjol: boolean;
   isWalk: boolean;
+  isSnapped: boolean;
+}
+
+export interface ConnectorFeatureProps {
+  id: string;
+  color: string;
 }
 
 export interface TransferFeatureProps {
@@ -304,9 +320,14 @@ export function buildStopsGeoJson(
   return { type: 'FeatureCollection', features };
 }
 
-export function buildActiveRouteGeoJson(route: RouteOption | null): {
+export function buildActiveRouteGeoJson(
+  route: RouteOption | null,
+  snappedLegs?: Record<string, RoadSnapResult>,
+): {
   legs: GeoFeatureCollection<GeoLineString, ActiveLegFeatureProps>;
   mikroLegs: GeoFeatureCollection<GeoLineString, ActiveLegFeatureProps>;
+  ojolLegs: GeoFeatureCollection<GeoLineString, ActiveLegFeatureProps>;
+  connectors: GeoFeatureCollection<GeoLineString, ConnectorFeatureProps>;
   transfers: GeoFeatureCollection<GeoPoint, TransferFeatureProps>;
   coords: Coord[];
 } {
@@ -314,6 +335,8 @@ export function buildActiveRouteGeoJson(route: RouteOption | null): {
     return {
       legs: emptyFeatureCollection(),
       mikroLegs: emptyFeatureCollection(),
+      ojolLegs: emptyFeatureCollection(),
+      connectors: emptyFeatureCollection(),
       transfers: emptyFeatureCollection(),
       coords: [],
     };
@@ -321,36 +344,52 @@ export function buildActiveRouteGeoJson(route: RouteOption | null): {
 
   const legFeatures: GeoFeature<GeoLineString, ActiveLegFeatureProps>[] = [];
   const mikroFeatures: GeoFeature<GeoLineString, ActiveLegFeatureProps>[] = [];
+  const ojolFeatures: GeoFeature<GeoLineString, ActiveLegFeatureProps>[] = [];
+  const connectorFeatures: GeoFeature<GeoLineString, ConnectorFeatureProps>[] = [];
   const transferFeatures: GeoFeature<GeoPoint, TransferFeatureProps>[] = [];
   const allCoords: Coord[] = [];
 
   route.legs.forEach((leg, idx) => {
-    const coords = leg.geometry.filter(isValidCoord);
-    if (coords.length === 0) return;
-
-    allCoords.push(...coords);
-
+    const legKey = leg.id || `leg-${idx}`;
+    const snap = snappedLegs?.[legKey];
     const isRail = leg.mode === 'mrt' || leg.mode === 'lrt' || leg.mode === 'krl';
     const isBrt = leg.mode === 'tj';
     const isMikrotrans = leg.mode === 'mikrotrans';
     const isOjol = leg.mode === 'ojol_moto' || leg.mode === 'ojol_car';
     const isWalk = leg.mode === 'walk';
+
+    const rawCoords = leg.geometry.filter(isValidCoord);
+    const coords =
+      snap?.snapped && snap.coords.length >= 2 ? snap.coords.filter(isValidCoord) : rawCoords;
+    if (coords.length === 0) return;
+
+    allCoords.push(...coords);
+
     const color = getLegDisplayColor(leg.mode, leg.color);
+    const casingColor =
+      leg.mode === 'ojol_moto'
+        ? '#0f5a2c'
+        : leg.mode === 'ojol_car'
+          ? '#0b4f49'
+          : '#1d2530';
+    const isSnapped = Boolean(snap?.snapped && (isOjol || isWalk));
 
     if (coords.length >= 2) {
       const feature: GeoFeature<GeoLineString, ActiveLegFeatureProps> = {
         type: 'Feature',
         geometry: { type: 'LineString', coordinates: coords },
         properties: {
-          id: leg.id || `leg-${idx}`,
+          id: legKey,
           mode: leg.mode,
           color,
+          casingColor,
           lineCode: leg.lineCode || '',
           isRail,
           isBrt,
           isMikrotrans,
           isOjol,
           isWalk,
+          isSnapped,
         },
       };
       legFeatures.push(feature);
@@ -358,11 +397,29 @@ export function buildActiveRouteGeoJson(route: RouteOption | null): {
       if (isMikrotrans) {
         mikroFeatures.push(feature);
       }
+      if (isOjol && isSnapped) {
+        ojolFeatures.push(feature);
+      }
     }
 
-    // Mark leg transitions (excluding very start of leg 0 & very end of final leg, handled by A/B pins)
+    if (snap?.startConnector && snap.startConnector.every(isValidCoord)) {
+      connectorFeatures.push({
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: snap.startConnector },
+        properties: { id: `${legKey}-conn-start`, color: MODE_COLORS.walk },
+      });
+    }
+    if (snap?.endConnector && snap.endConnector.every(isValidCoord)) {
+      connectorFeatures.push({
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: snap.endConnector },
+        properties: { id: `${legKey}-conn-end`, color: MODE_COLORS.walk },
+      });
+    }
+
+    // Mark leg transitions using the original station/pin anchor so transfer dots align cleanly
     if (idx > 0) {
-      const transferPoint = coords[0];
+      const transferPoint = rawCoords[0] ?? coords[0];
       transferFeatures.push({
         type: 'Feature',
         geometry: { type: 'Point', coordinates: transferPoint },
@@ -380,6 +437,8 @@ export function buildActiveRouteGeoJson(route: RouteOption | null): {
   return {
     legs: { type: 'FeatureCollection', features: legFeatures },
     mikroLegs: { type: 'FeatureCollection', features: mikroFeatures },
+    ojolLegs: { type: 'FeatureCollection', features: ojolFeatures },
+    connectors: { type: 'FeatureCollection', features: connectorFeatures },
     transfers: { type: 'FeatureCollection', features: transferFeatures },
     coords: allCoords,
   };
@@ -474,6 +533,51 @@ export function pickBasemapFont(map: MapLibreMap): string[] {
   return ['Open Sans Regular', 'Noto Sans Regular'];
 }
 
+/**
+ * Generates a delicate white forward chevron with subtle colored outline
+ * for solid road-snapped GoRide/GrabBike & GoCar/GrabCar route legs.
+ */
+export function createRoadArrowImageData(
+  edgeColor: string,
+  size = 24,
+): ImageData | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, size, size);
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const halfH = size * 0.24;
+  const backX = cx - size * 0.16;
+  const tipX = cx + size * 0.18;
+
+  ctx.beginPath();
+  ctx.moveTo(backX, cy - halfH);
+  ctx.lineTo(tipX, cy);
+  ctx.lineTo(backX, cy + halfH);
+  ctx.strokeStyle = edgeColor;
+  ctx.lineWidth = 4.6;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(backX, cy - halfH);
+  ctx.lineTo(tipX, cy);
+  ctx.lineTo(backX, cy + halfH);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  return ctx.getImageData(0, 0, size, size);
+}
+
 export function ensureArrowImages(map: MapLibreMap): void {
   if (!map.hasImage(IMAGE_IDS.mikroArrow)) {
     const img = createArrowImageData('#9A4D00', 'rgba(255,255,255,0.96)', 28);
@@ -487,6 +591,18 @@ export function ensureArrowImages(map: MapLibreMap): void {
       map.addImage(IMAGE_IDS.mikroArrowActive, img, { pixelRatio: 2 });
     }
   }
+  if (!map.hasImage(IMAGE_IDS.ojolMotoArrow)) {
+    const img = createRoadArrowImageData('rgba(15, 90, 44, 0.55)', 24);
+    if (img) {
+      map.addImage(IMAGE_IDS.ojolMotoArrow, img, { pixelRatio: 2 });
+    }
+  }
+  if (!map.hasImage(IMAGE_IDS.ojolCarArrow)) {
+    const img = createRoadArrowImageData('rgba(11, 79, 73, 0.55)', 24);
+    if (img) {
+      map.addImage(IMAGE_IDS.ojolCarArrow, img, { pixelRatio: 2 });
+    }
+  }
 }
 
 export function upsertTransitLayers(
@@ -497,6 +613,8 @@ export function upsertTransitLayers(
     stopsData: GeoFeatureCollection<GeoPoint, StopFeatureProps>;
     activeLegsData: GeoFeatureCollection<GeoLineString, ActiveLegFeatureProps>;
     activeMikroData: GeoFeatureCollection<GeoLineString, ActiveLegFeatureProps>;
+    activeOjolData: GeoFeatureCollection<GeoLineString, ActiveLegFeatureProps>;
+    activeConnectorsData: GeoFeatureCollection<GeoLineString, ConnectorFeatureProps>;
     activeTransfersData: GeoFeatureCollection<GeoPoint, TransferFeatureProps>;
     hasActiveRoute: boolean;
   },
@@ -520,6 +638,8 @@ export function upsertTransitLayers(
   upsertSource(SOURCE_IDS.stops, options.stopsData);
   upsertSource(SOURCE_IDS.activeLegs, options.activeLegsData);
   upsertSource(SOURCE_IDS.activeMikro, options.activeMikroData);
+  upsertSource(SOURCE_IDS.activeOjol, options.activeOjolData);
+  upsertSource(SOURCE_IDS.activeConnectors, options.activeConnectorsData);
   upsertSource(SOURCE_IDS.activeTransfers, options.activeTransfersData);
 
   const textFont = pickBasemapFont(map);
@@ -533,8 +653,8 @@ export function upsertTransitLayers(
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': '#FFFFFF',
-        'line-opacity': options.hasActiveRoute ? 0.14 : 0.72,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.6, 13, 6.2, 16, 8.2],
+        'line-opacity': options.hasActiveRoute ? 0.14 : 0.78,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.8, 13, 6.4, 16, 8.6],
       },
     },
     // Rail (MRT / LRT / KRL) — thickest solid civic lines
@@ -546,8 +666,8 @@ export function upsertTransitLayers(
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-opacity': options.hasActiveRoute ? 0.18 : 0.92,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.2, 12.5, 3.6, 15.5, 5.2],
+        'line-opacity': options.hasActiveRoute ? 0.18 : 0.94,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.4, 12.5, 3.8, 15.5, 5.4],
       },
     },
     // TransJakarta BRT — crisp solid medium lines
@@ -559,8 +679,8 @@ export function upsertTransitLayers(
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-opacity': options.hasActiveRoute ? 0.16 : 0.84,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.7, 12.5, 2.8, 15.5, 4.2],
+        'line-opacity': options.hasActiveRoute ? 0.16 : 0.86,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.8, 12.5, 3.0, 15.5, 4.4],
       },
     },
     // Mikrotrans (JakLingko) — crisp orange dashed loops
@@ -572,9 +692,9 @@ export function upsertTransitLayers(
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-opacity': options.hasActiveRoute ? 0.18 : 0.9,
+        'line-opacity': options.hasActiveRoute ? 0.18 : 0.92,
         'line-dasharray': [2.2, 1.6],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.6, 12.5, 2.5, 15.5, 3.6],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.7, 12.5, 2.6, 15.5, 3.8],
       },
     },
     // Directional arrows along Mikrotrans loops
@@ -684,7 +804,20 @@ export function upsertTransitLayers(
         'text-halo-blur': 0.2,
       },
     },
-    // Active route crisp white halo (no neon glow; zoom interpolate at top level)
+    // Subtle dotted doorstep connectors when user pin is >20m off the snapped street
+    {
+      id: LAYER_IDS.activeConnectors,
+      type: 'line',
+      source: SOURCE_IDS.activeConnectors,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-opacity': 0.72,
+        'line-dasharray': [0.3, 1.5],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.2, 13, 3.0, 16, 3.8],
+      },
+    },
+    // Active route crisp white outer halo (dual-stroke civic legibility; zero neon blur)
     {
       id: LAYER_IDS.activeHalo,
       type: 'line',
@@ -692,18 +825,31 @@ export function upsertTransitLayers(
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': '#FFFFFF',
-        'line-opacity': 0.96,
+        'line-opacity': 0.98,
         'line-width': [
           'interpolate',
           ['linear'],
           ['zoom'],
           10,
-          ['case', ['any', ['==', ['get', 'isRail'], true], ['==', ['get', 'isBrt'], true]], 7.6, 6.2],
+          ['case', ['any', ['==', ['get', 'isRail'], true], ['==', ['get', 'isBrt'], true]], 8.4, 7.6],
           13,
-          ['case', ['any', ['==', ['get', 'isRail'], true], ['==', ['get', 'isBrt'], true]], 10.2, 8.2],
+          ['case', ['any', ['==', ['get', 'isRail'], true], ['==', ['get', 'isBrt'], true]], 11.2, 9.8],
           16,
-          ['case', ['any', ['==', ['get', 'isRail'], true], ['==', ['get', 'isBrt'], true]], 12.2, 9.8],
+          ['case', ['any', ['==', ['get', 'isRail'], true], ['==', ['get', 'isBrt'], true]], 13.6, 11.8],
         ],
+      },
+    },
+    // Subtle dark-tinted inner border casing on snapped Ojol roads for Google-Maps-grade depth
+    {
+      id: LAYER_IDS.activeOjolCasing,
+      type: 'line',
+      source: SOURCE_IDS.activeLegs,
+      filter: ['all', ['==', ['get', 'isOjol'], true], ['==', ['get', 'isSnapped'], true]],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'casingColor'],
+        'line-opacity': 0.9,
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 5.4, 13, 7.2, 16, 8.8],
       },
     },
     // Active route solid Rail & BRT legs
@@ -715,7 +861,7 @@ export function upsertTransitLayers(
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.4, 13, 6.0, 16, 7.4],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.6, 13, 6.4, 16, 8.0],
       },
     },
     // Active route Mikrotrans dashed orange leg
@@ -728,7 +874,7 @@ export function upsertTransitLayers(
       paint: {
         'line-color': ['get', 'color'],
         'line-dasharray': [2.2, 1.3],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.6, 13, 4.8, 16, 6.0],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.8, 13, 5.0, 16, 6.2],
       },
     },
     // Active route Mikrotrans directional arrows
@@ -747,20 +893,54 @@ export function upsertTransitLayers(
         'icon-keep-upright': false,
       },
     },
-    // Active route Ojol dashed green/teal bridge leg
+    // Active route road-snapped Ojol (solid vivid green/teal ribbon inside dual casing)
     {
       id: LAYER_IDS.activeOjol,
       type: 'line',
       source: SOURCE_IDS.activeLegs,
-      filter: ['==', ['get', 'isOjol'], true],
+      filter: ['all', ['==', ['get', 'isOjol'], true], ['==', ['get', 'isSnapped'], true]],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['get', 'color'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.8, 13, 5.2, 16, 6.6],
+      },
+    },
+    // Active route unsnapped offline Ojol fallback (dashed so honest vs real street path)
+    {
+      id: LAYER_IDS.activeOjolFallback,
+      type: 'line',
+      source: SOURCE_IDS.activeLegs,
+      filter: ['all', ['==', ['get', 'isOjol'], true], ['!=', ['get', 'isSnapped'], true]],
       layout: { 'line-cap': 'butt', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
         'line-dasharray': [1.8, 1.4],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.4, 13, 4.6, 16, 5.6],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.4, 13, 4.6, 16, 5.8],
       },
     },
-    // Active route Walking dotted slate leg
+    // Subtle directional white chevrons along snapped road-following Ojol legs
+    {
+      id: LAYER_IDS.activeOjolArrows,
+      type: 'symbol',
+      source: SOURCE_IDS.activeOjol,
+      minzoom: 11.4,
+      layout: {
+        'symbol-placement': 'line',
+        'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 11.4, 78, 14, 58, 16, 46],
+        'icon-image': [
+          'case',
+          ['==', ['get', 'mode'], 'ojol_car'],
+          IMAGE_IDS.ojolCarArrow,
+          IMAGE_IDS.ojolMotoArrow,
+        ],
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 11.4, 0.72, 14, 0.88, 16, 1.0],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'icon-rotation-alignment': 'map',
+        'icon-keep-upright': false,
+      },
+    },
+    // Active route Walking rounded-bead dotted slate path inside white halo
     {
       id: LAYER_IDS.activeWalk,
       type: 'line',
@@ -769,8 +949,8 @@ export function upsertTransitLayers(
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-dasharray': [0.35, 1.45],
-        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.0, 13, 4.0, 16, 4.8],
+        'line-dasharray': [0.15, 1.55],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.2, 13, 4.4, 16, 5.4],
       },
     },
     // Active transfer / boarding / hail-along-curb dots
@@ -779,10 +959,10 @@ export function upsertTransitLayers(
       type: 'circle',
       source: SOURCE_IDS.activeTransfers,
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 4.8, 13, 6.2, 16, 7.6],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5.2, 13, 6.8, 16, 8.2],
         'circle-color': '#FFFFFF',
         'circle-stroke-color': ['case', ['==', ['get', 'kind'], 'hail'], '#d97706', '#1d2530'],
-        'circle-stroke-width': 2.6,
+        'circle-stroke-width': 2.8,
       },
     },
   ];

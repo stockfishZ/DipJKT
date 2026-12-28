@@ -1454,8 +1454,6 @@ fn evaluate_candidate(
 fn build_conflict_notes(
     prefs: &Preferences,
     conditions: &HashSet<ConditionId>,
-    after_hours: bool,
-    hour: f64,
 ) -> Vec<LocalizedText> {
     let mut notes = Vec::new();
 
@@ -1476,14 +1474,6 @@ fn build_conflict_notes(
         notes.push(LocalizedText::new(
             "Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its rule label.",
             "Barang berat + batas jalan pendek tanpa opsi mobil membatasi rute; DipJKT menampilkan transit minim pindah serta alternatif mobil berlabel jelas.",
-        ));
-    }
-
-    if after_hours {
-        let t = format_hour_wib(hour);
-        notes.push(LocalizedText::new(
-            format!("Late-night schedule ({t} WIB): MRT, LRT, KRL, feeders, and Mikrotrans may be closed. 24-hour TransJakarta Cor. 1/9 and car/ojol options are pushed up."),
-            format!("Jadwal larut malam ({t} WIB): MRT, LRT, KRL, feeder, dan Mikrotrans kemungkinan tutup. TransJakarta Kor. 1/9 (24 jam) dan ojol dinaikkan."),
         ));
     }
 
@@ -1586,7 +1576,7 @@ pub fn route_trip_with_graph(
     let hour = effective_hour(request.departure_hour)?;
     let after_hours = is_after_hours_jakarta(hour);
     let conditions: HashSet<ConditionId> = request.conditions.iter().copied().collect();
-    let conflict_notes = build_conflict_notes(&request.preferences, &conditions, after_hours, hour);
+    let conflict_notes = build_conflict_notes(&request.preferences, &conditions);
 
     let straight_dist = round_meters_u32(haversine_meters(
         request.origin.coord,
@@ -2145,11 +2135,74 @@ mod tests {
         let req = base_req(vec![], DEFAULT_PREFERENCES, 2.0);
         let resp = route_trip(&net, &req).expect("after-hours route ok");
         assert!(resp.is_after_hours);
+        assert!(
+            resp.conflict_notes.is_empty(),
+            "late-night schedule must not appear inside conflict_notes: {:?}",
+            resp.conflict_notes
+        );
         assert!(resp.routes.iter().any(|r| {
             r.legs
                 .iter()
                 .any(|l| l.line_id.as_deref() == Some("tj-1") && l.closed_warning.is_none())
         }));
+    }
+
+    #[test]
+    fn max_budget_50k_flags_over_budget_fare_and_never_best_match() {
+        let net = test_network();
+        let req = RouteRequest {
+            origin: RouteEndpoint {
+                label: "Ciganjur".to_string(),
+                coord: [106.8050, -6.3450],
+                place_id: None,
+                is_pin_drop: Some(true),
+            },
+            destination: RouteEndpoint {
+                label: "Pondok Indah Mall".to_string(),
+                coord: [106.7839, -6.2655],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: Preferences {
+                max_walk_meters: 1000,
+                allow_ojol_moto: true,
+                allow_ojol_car: true,
+                max_budget_idr: Some(50_000),
+                max_transfers: Some(2),
+            },
+            conditions: vec![],
+            departure_hour: Some(23.5),
+        };
+        let resp = route_trip(&net, &req).expect("ciganjur route ok");
+        assert!(resp.is_after_hours);
+        assert!(resp.conflict_notes.is_empty());
+
+        let over_budget: Vec<&RouteOption> = resp
+            .routes
+            .iter()
+            .filter(|r| r.total_fare_idr[1] > 50_000)
+            .collect();
+        assert!(
+            !over_budget.is_empty(),
+            "expected at least one route with upper fare > Rp50k"
+        );
+        for route in over_budget {
+            assert_ne!(
+                route.tier,
+                RouteTier::BestMatch,
+                "over-budget route {} must never be best_match",
+                route.id
+            );
+            assert!(
+                route
+                    .violations
+                    .iter()
+                    .any(|v| v.rule == RuleKey::MaxBudget),
+                "over-budget route {} (Rp{}) missing maxBudget violation",
+                route.id,
+                route.total_fare_idr[1]
+            );
+        }
     }
 
     #[test]

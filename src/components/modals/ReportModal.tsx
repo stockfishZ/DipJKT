@@ -214,22 +214,22 @@ export function ReportModal({
             </header>
 
             {submitted ? (
-              <div className="space-y-4 px-5 py-6 text-center">
+              <div className="flex flex-col gap-4 px-6 py-6 text-center">
                 <span className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-ok-bg text-ok">
                   <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
                 </span>
-                <div className="space-y-1">
-                  <h3 className="m-0 text-[16px] font-bold text-ink">
+                <div className="flex flex-col gap-1.5">
+                  <h3 className="text-[16px] font-bold text-ink">
                     {submitSource === 'server'
                       ? t('report.confirmTitleServer')
                       : t('report.confirmTitle')}
                   </h3>
-                  <p className="m-0 text-[13px] leading-relaxed text-muted">
+                  <p className="text-[13px] leading-relaxed text-muted">
                     {submitSource === 'server'
                       ? t('report.confirmBodyServer')
                       : t('report.confirmBodyOffline')}
                   </p>
-                  <p className="m-0 pt-1 text-[12px] font-semibold text-ink tabular-nums">
+                  <p className="pt-1 text-[12px] font-semibold text-ink tabular-nums">
                     {submitSource === 'server'
                       ? t('report.serverReportsCount', { count: savedCount })
                       : t('report.localReportsCount', { count: savedCount })}
@@ -244,9 +244,9 @@ export function ReportModal({
                 </button>
               </div>
             ) : (
-              <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 px-5 py-4">
+              <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4 px-6 py-5">
                 {/* Attached route summary */}
-                <div className="rounded-[12px] border border-line bg-paper px-3 py-2.5">
+                <div className="rounded-[12px] border border-line bg-paper px-3.5 py-2.5">
                   <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
                     {t('report.attachedRoute')}
                   </div>
@@ -256,11 +256,11 @@ export function ReportModal({
                 </div>
 
                 {/* 5 category chips */}
-                <fieldset className="m-0 space-y-2 border-0 p-0">
+                <fieldset className="flex flex-col gap-2 border-0 p-0">
                   <legend className="text-[13px] font-bold text-ink">
                     {t('report.categoryLabel')}
                   </legend>
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  <div className="flex flex-wrap gap-2 pt-0.5">
                     {CATEGORIES.map((cat) => {
                       const active = category === cat;
                       return (
@@ -285,14 +285,14 @@ export function ReportModal({
                     })}
                   </div>
                   {validationError && (
-                    <p role="alert" className="m-0 text-[12px] font-semibold text-danger">
+                    <p role="alert" className="text-[12px] font-semibold text-danger">
                       {validationError}
                     </p>
                   )}
                 </fieldset>
 
                 {/* Optional note */}
-                <div className="space-y-1.5">
+                <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="report-note-input" className="block text-[13px] font-bold text-ink">
                       {t('report.noteLabel')}
