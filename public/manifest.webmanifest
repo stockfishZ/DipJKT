@@ -2,8 +2,8 @@
   "name": "DipJKT — Jakarta Smart Transit",
   "short_name": "DipJKT",
   "description": "Personalized multimodal public transit wayfinding for Core DKI Jakarta: MRT, LRT, KRL, TransJakarta, Mikrotrans, and Gojek/Grab bridge legs.",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#f3f1ec",
@@ -12,13 +12,13 @@
   "categories": ["navigation", "travel", "utilities"],
   "icons": [
     {
-      "src": "/favicon.svg",
+      "src": "./favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/favicon.svg",
+      "src": "./favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "maskable"
