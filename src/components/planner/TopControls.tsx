@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { BookOpen, SlidersHorizontal } from 'lucide-react';
+import { BookOpen, Flag, SlidersHorizontal } from 'lucide-react';
 import type { Lang } from '../../types';
 
 export interface TopControlsProps {
@@ -7,6 +7,7 @@ export interface TopControlsProps {
   onChangeLang: (lang: Lang) => void;
   onOpenPreferences: () => void;
   onOpenTutorial: () => void;
+  onOpenReport: () => void;
   hasCustomPreferences?: boolean;
   variant?: 'desktop' | 'mobile';
 }
@@ -16,6 +17,7 @@ export function TopControls({
   onChangeLang,
   onOpenPreferences,
   onOpenTutorial,
+  onOpenReport,
   hasCustomPreferences = false,
   variant = 'desktop',
 }: TopControlsProps) {
@@ -24,12 +26,12 @@ export function TopControls({
 
   if (variant === 'mobile') {
     return (
-      <nav aria-label={t('nav.menu')} className="flex shrink-0 items-center gap-0.5">
+      <nav aria-label={t('nav.menu')} className="flex shrink-0 items-center">
         <button
           type="button"
           onClick={() => onChangeLang(nextLang)}
           aria-label={lang === 'en' ? t('nav.switchToId') : t('nav.switchToEn')}
-          className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-full px-2 text-[12px] font-bold tracking-tight text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
+          className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-full px-1.5 text-[12px] font-bold tracking-tight text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
           <span className="font-mono-code">{lang === 'en' ? 'EN' : 'ID'}</span>
         </button>
@@ -40,13 +42,14 @@ export function TopControls({
           type="button"
           onClick={onOpenPreferences}
           aria-label={t('nav.preferencesAria')}
-          className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
+          title={t('nav.preferences')}
+          className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
           <SlidersHorizontal className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
-          <span className="hidden min-[380px]:inline">{t('nav.preferencesShort')}</span>
+          <span className="hidden min-[440px]:inline">{t('nav.preferencesShort')}</span>
           {hasCustomPreferences && (
             <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent max-[379px]:absolute max-[379px]:right-2 max-[379px]:top-2"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent max-[439px]:absolute max-[439px]:right-2 max-[439px]:top-2"
               aria-hidden="true"
             />
           )}
@@ -58,10 +61,23 @@ export function TopControls({
           type="button"
           onClick={onOpenTutorial}
           aria-label={t('nav.tutorialAria')}
-          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
+          title={t('nav.tutorialFull')}
+          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
           <BookOpen className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
-          <span className="hidden min-[440px]:inline">{t('nav.tutorial')}</span>
+          <span className="hidden min-[520px]:inline">{t('nav.tutorial')}</span>
+        </button>
+
+        <span className="h-4 w-px bg-line" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={onOpenReport}
+          aria-label={t('routeDetail.reportMistake')}
+          title={t('routeDetail.reportMistake')}
+          className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-full px-2 text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
+        >
+          <Flag className="h-[15px] w-[15px] shrink-0 text-muted" aria-hidden="true" />
         </button>
       </nav>
     );
@@ -133,6 +149,18 @@ export function TopControls({
       >
         <BookOpen className="h-4 w-4 text-muted" aria-hidden="true" />
         <span>{t('nav.tutorialFull')}</span>
+      </button>
+
+      <span className="mx-0.5 h-5 w-px bg-line" aria-hidden="true" />
+
+      <button
+        type="button"
+        onClick={onOpenReport}
+        aria-label={t('routeDetail.reportMistake')}
+        title={t('routeDetail.reportMistake')}
+        className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] text-ink transition-all duration-150 hover:-translate-y-px hover:bg-surface active:translate-y-px active:scale-[0.985]"
+      >
+        <Flag className="h-4 w-4 text-muted" aria-hidden="true" />
       </button>
     </nav>
   );

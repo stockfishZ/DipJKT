@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Flag,
   MapPinned,
   PanelLeftClose,
   PanelLeftOpen,
@@ -27,7 +26,6 @@ import { RouteDetail } from './components/planner/RouteDetail';
 import { RouteList } from './components/planner/RouteList';
 import { SearchBar } from './components/planner/SearchBar';
 import { TopControls } from './components/planner/TopControls';
-import { QUICK_TRIPS, type QuickTrip } from './data/places';
 import { STOPS, TRANSIT_LINES } from './data/transitNetwork';
 import { formatIdrShort, haversineMeters } from './engine/geo';
 import { DEFAULT_PREFERENCES, routeTrip } from './engine/router';
@@ -520,13 +518,6 @@ export default function App() {
     [isDesktop, panelOpen],
   );
 
-  const handleSelectQuickTrip = useCallback(
-    (trip: QuickTrip) => {
-      applyTrip(trip.origin, trip.destination);
-    },
-    [applyTrip],
-  );
-
   const handleSwapEndpoints = useCallback(() => {
     setOrigin(destination);
     setDestination(origin);
@@ -793,79 +784,42 @@ export default function App() {
       );
     }
 
-    // Idle zero-friction launch: quick demo trips + recent trips
+    // Idle state: quick routes removed — show only recent trips when present
+    if (recentTrips.length === 0) return null;
+
     return (
-      <div className="flex flex-col gap-4">
-        <section aria-labelledby="quick-trips-heading" className="flex flex-col gap-2">
+      <section aria-labelledby="recent-trips-heading" className="flex flex-col gap-2">
+        <div className="flex items-center justify-between">
           <h2
-            id="quick-trips-heading"
+            id="recent-trips-heading"
             className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted"
           >
-            {t('search.quickTripsTitle')}
+            {t('search.recentTrips')}
           </h2>
-          <div className="grid grid-cols-1 gap-1.5">
-            {QUICK_TRIPS.map((trip) => (
-              <motion.button
-                key={trip.id}
-                type="button"
-                whileHover={{ y: -1.5 }}
-                whileTap={{ scale: 0.985 }}
-                transition={{ duration: 0.14, ease: [0.2, 0.8, 0.2, 1] }}
-                onClick={() => handleSelectQuickTrip(trip)}
-                className="group flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-[12px] border border-line bg-paper px-3 py-2 text-left transition-colors duration-150 hover:border-line-strong hover:bg-card"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-semibold text-ink">
-                    {trip.label[lang]}
-                  </div>
-                  <div className="mt-0.5 text-[11.5px] font-medium text-muted">
-                    {trip.tag[lang]}
-                  </div>
-                </div>
-                <ArrowRight
-                  className="h-4 w-4 shrink-0 text-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-ink"
-                  aria-hidden="true"
-                />
-              </motion.button>
-            ))}
-          </div>
-        </section>
-
-        {recentTrips.length > 0 && (
-          <section aria-labelledby="recent-trips-heading" className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <h2
-                id="recent-trips-heading"
-                className="text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted"
-              >
-                {t('search.recentTrips')}
-              </h2>
-              <button
-                type="button"
-                onClick={handleClearRecent}
-                className="text-[11.5px] font-semibold text-muted hover:text-ink"
-              >
-                {t('search.clearRecent')}
-              </button>
-            </div>
-            <div className="flex flex-col gap-1">
-              {recentTrips.slice(0, 3).map((trip) => (
-                <button
-                  key={trip.id}
-                  type="button"
-                  onClick={() => applyTrip(trip.origin, trip.destination)}
-                  className="flex min-h-[44px] w-full items-center gap-2 rounded-[10px] border border-line bg-card px-3 py-2 text-left text-[12.5px] font-medium text-ink transition-colors hover:bg-surface/60"
-                >
-                  <Clock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
-                  <span className="truncate">
-                    {trip.origin.label} → {trip.destination.label}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-      </div>
+          <button
+            type="button"
+            onClick={handleClearRecent}
+            className="text-[11.5px] font-semibold text-muted hover:text-ink"
+          >
+            {t('search.clearRecent')}
+          </button>
+        </div>
+        <div className="flex flex-col gap-1">
+          {recentTrips.slice(0, 3).map((trip) => (
+            <button
+              key={trip.id}
+              type="button"
+              onClick={() => applyTrip(trip.origin, trip.destination)}
+              className="flex min-h-[44px] w-full items-center gap-2 rounded-[10px] border border-line bg-card px-3 py-2 text-left text-[12.5px] font-medium text-ink transition-colors hover:bg-surface/60"
+            >
+              <Clock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+              <span className="truncate">
+                {trip.origin.label} → {trip.destination.label}
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
     );
   };
 
@@ -896,24 +850,19 @@ export default function App() {
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => handleOpenReport(activeRoute)}
-          className="-mr-2 inline-flex min-h-[44px] items-center gap-1 rounded-[8px] px-2 font-semibold text-ink/80 transition-colors hover:text-accent lg:mr-0 lg:min-h-[28px] lg:px-0"
-        >
-          <Flag className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{t('routeDetail.reportMistake')}</span>
-        </button>
+        {reportCount > 0 && (
+          <span className="tabular-nums text-[11px] font-medium text-muted">
+            {reportCountSource === 'server'
+              ? t('report.serverReportsCount', { count: reportCount })
+              : t('report.localReportsCount', { count: reportCount })}
+          </span>
+        )}
       </div>
-      {reportCount > 0 && (
-        <p className="tabular-nums text-[11px] font-medium text-muted">
-          {reportCountSource === 'server'
-            ? t('report.serverReportsCount', { count: reportCount })
-            : t('report.localReportsCount', { count: reportCount })}
-        </p>
-      )}
     </footer>
   );
+
+  const hasBothEndpoints = Boolean(origin && destination);
+  const plannerResultsNode = renderPlannerResults();
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-paper text-ink">
@@ -938,7 +887,7 @@ export default function App() {
           onGpsLocate={() => handleUseGps(origin ? 'destination' : 'origin')}
           gpsStatus={gpsStatus}
           leftInsetPx={isDesktop && panelOpen ? 452 : 0}
-          bottomInsetPx={isDesktop ? 0 : currentSheetHeight}
+          bottomInsetPx={isDesktop || !hasBothEndpoints ? 0 : currentSheetHeight}
         />
       </div>
 
@@ -964,6 +913,7 @@ export default function App() {
               onChangeLang={handleChangeLang}
               onOpenPreferences={handleOpenPreferences}
               onOpenTutorial={handleOpenTutorial}
+              onOpenReport={() => handleOpenReport(activeRoute)}
               hasCustomPreferences={customPrefs}
               variant="desktop"
             />
@@ -1047,9 +997,11 @@ export default function App() {
                       showHeader
                     />
 
-                    <div className="border-t border-line pt-3">
-                      {renderPlannerResults()}
-                    </div>
+                    {plannerResultsNode && (
+                      <div className="border-t border-line pt-3">
+                        {plannerResultsNode}
+                      </div>
+                    )}
 
                     {renderPanelFooter()}
                   </div>
@@ -1136,6 +1088,7 @@ export default function App() {
                         onChangeLang={handleChangeLang}
                         onOpenPreferences={handleOpenPreferences}
                         onOpenTutorial={handleOpenTutorial}
+                        onOpenReport={() => handleOpenReport(activeRoute)}
                         hasCustomPreferences={customPrefs}
                         variant="mobile"
                       />
@@ -1397,80 +1350,86 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          {/* Mobile Framer Motion bottom sheet */}
-          <motion.section
-            id="planner-main"
-            aria-label={t('search.sectionTitle')}
-            initial={false}
-            animate={{ height: currentSheetHeight }}
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed bottom-0 left-0 right-0 z-20 flex flex-col overflow-hidden rounded-t-[20px] border-t border-line bg-card"
-            style={{
-              boxShadow: '0 -4px 20px rgba(29,37,48,0.10)',
-              paddingBottom: 'var(--safe-bottom)',
-            }}
-          >
-            {/* Drag handle / snap header */}
-            <div
-              onPointerDown={handleSheetPointerDown}
-              onPointerUp={handleSheetPointerUp}
-              className="flex shrink-0 cursor-grab touch-none select-none flex-col items-center px-3 pt-2 pb-1.5 active:cursor-grabbing"
-            >
-              <span className="h-1 w-10 rounded-full bg-ink/20" aria-hidden="true" />
-              <div className="mt-1.5 flex w-full items-center justify-between gap-2">
-                <span className="min-w-0 truncate text-[12.5px] font-bold text-ink">
-                  {detailRoute
-                    ? t('routeDetail.title')
-                    : routeResponse
-                      ? t('tiers.routesFound', { count: routeResponse.routes.length })
-                      : t('search.quickTripsTitle')}
-                </span>
-
-                <button
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onPointerUp={(e) => e.stopPropagation()}
-                  onClick={() =>
-                    setSheetSnap((prev) =>
-                      prev === 'collapsed' ? 'half' : prev === 'half' ? 'expanded' : 'half',
-                    )
-                  }
-                  aria-label={
-                    sheetSnap === 'expanded'
-                      ? t('common.sheetHalf')
-                      : t('common.sheetExpand')
-                  }
-                  className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-[10px] px-2 text-muted hover:bg-surface hover:text-ink"
+          {/* Mobile Framer Motion bottom sheet — ONLY appears once both endpoints are picked */}
+          <AnimatePresence>
+            {hasBothEndpoints && (
+              <motion.section
+                key="mobile-route-sheet"
+                id="planner-main"
+                aria-label={t('search.sectionTitle')}
+                initial={{ y: '100%', opacity: 0.92 }}
+                animate={{ y: 0, opacity: 1, height: currentSheetHeight }}
+                exit={{ y: '100%', opacity: 0 }}
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="fixed bottom-0 left-0 right-0 z-20 flex flex-col overflow-hidden rounded-t-[20px] border-t border-line bg-card"
+                style={{
+                  boxShadow: '0 -4px 20px rgba(29,37,48,0.10)',
+                  paddingBottom: 'var(--safe-bottom)',
+                }}
+              >
+                {/* Drag handle / snap header */}
+                <div
+                  onPointerDown={handleSheetPointerDown}
+                  onPointerUp={handleSheetPointerUp}
+                  className="flex shrink-0 cursor-grab touch-none select-none flex-col items-center px-3 pt-2 pb-1.5 active:cursor-grabbing"
                 >
-                  {sheetSnap === 'expanded' ? (
-                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
+                  <span className="h-1 w-10 rounded-full bg-ink/20" aria-hidden="true" />
+                  <div className="mt-1.5 flex w-full items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-[12.5px] font-bold text-ink">
+                      {detailRoute
+                        ? t('routeDetail.title')
+                        : routeResponse
+                          ? t('tiers.routesFound', { count: routeResponse.routes.length })
+                          : t('search.sectionTitle')}
+                    </span>
 
-            {/* Condition chips always 1-tap reachable at top of sheet */}
-            <div className="shrink-0 border-b border-line px-3 pb-2.5">
-              <ConditionChips
-                active={conditions}
-                onToggle={handleToggleCondition}
-                layout="scroll"
-              />
-            </div>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onPointerUp={(e) => e.stopPropagation()}
+                      onClick={() =>
+                        setSheetSnap((prev) =>
+                          prev === 'collapsed' ? 'half' : prev === 'half' ? 'expanded' : 'half',
+                        )
+                      }
+                      aria-label={
+                        sheetSnap === 'expanded'
+                          ? t('common.sheetHalf')
+                          : t('common.sheetExpand')
+                      }
+                      className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-[10px] px-2 text-muted hover:bg-surface hover:text-ink"
+                    >
+                      {sheetSnap === 'expanded' ? (
+                        <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
 
-            {/* Scrollable sheet body — hidden cleanly while collapsed so nothing slices */}
-            <div
-              className={`scroll-subtle flex-1 overflow-y-auto px-3 py-3 transition-opacity duration-150 ${
-                sheetSnap === 'collapsed' ? 'pointer-events-none opacity-0' : 'opacity-100'
-              }`}
-              aria-hidden={sheetSnap === 'collapsed'}
-            >
-              {renderPlannerResults()}
-              {renderPanelFooter()}
-            </div>
-          </motion.section>
+                {/* Condition chips always 1-tap reachable at top of sheet */}
+                <div className="shrink-0 border-b border-line px-3 pb-2.5">
+                  <ConditionChips
+                    active={conditions}
+                    onToggle={handleToggleCondition}
+                    layout="scroll"
+                  />
+                </div>
+
+                {/* Scrollable sheet body — hidden cleanly while collapsed so nothing slices */}
+                <div
+                  className={`scroll-subtle flex-1 overflow-y-auto px-3 py-3 transition-opacity duration-150 ${
+                    sheetSnap === 'collapsed' ? 'pointer-events-none opacity-0' : 'opacity-100'
+                  }`}
+                  aria-hidden={sheetSnap === 'collapsed'}
+                >
+                  {plannerResultsNode}
+                  {renderPanelFooter()}
+                </div>
+              </motion.section>
+            )}
+          </AnimatePresence>
         </>
       )}
 
