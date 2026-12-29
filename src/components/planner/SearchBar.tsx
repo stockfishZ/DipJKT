@@ -271,6 +271,15 @@ export function SearchBar({
     );
   }
 
+  const auroraState: 'none' | 'origin' | 'target' | 'both' =
+    origin && destination
+      ? 'both'
+      : origin
+        ? 'origin'
+        : destination
+          ? 'target'
+          : 'none';
+
   const shimmerTarget: 'origin' | 'destination' | null =
     pinDropTarget !== null
       ? null
@@ -282,26 +291,36 @@ export function SearchBar({
 
   return (
     <div ref={wrapperRef} className="relative flex flex-col gap-2">
-      {/* Side-by-side Current location (LEFT) | Swap | Target location (RIGHT) */}
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-1.5">
-        {/* LEFT: Current location capsule */}
+      {/* Continuous 4-state frosted glass aurora spanning Current (LEFT) -> Target (RIGHT), no inner lines */}
+      <div
+        data-aurora-state={auroraState}
+        className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch rounded-[14px] border border-line bg-card/95"
+      >
+        <div className="dip-aurora-field" aria-hidden="true">
+          <span className="dip-aurora-orb dip-aurora-sky" />
+          <span className="dip-aurora-orb dip-aurora-warm" />
+          <span className="dip-aurora-orb dip-aurora-iris" />
+        </div>
+        <div className="dip-aurora-fog-left" aria-hidden="true" />
+        <div className="dip-aurora-fog-right" aria-hidden="true" />
+        <div className="dip-aurora-spec" aria-hidden="true" />
+
+        {/* LEFT: Current location */}
         <div
-          className={`relative flex min-w-0 flex-col rounded-[12px] border px-2.5 pb-1 pt-1.5 transition-colors duration-150 ${
+          className={`relative z-10 flex min-w-0 flex-col rounded-l-[13px] px-3 pb-1.5 pt-2 transition-colors duration-150 ${
             pinDropTarget === 'origin'
-              ? 'z-10 border-accent bg-[#f0f4f7] ring-2 ring-accent/25'
-              : shimmerTarget === 'origin'
-                ? 'dip-next-step-shimmer z-10 border-transparent bg-card'
-                : 'border-line bg-paper'
+              ? 'bg-accent/10 ring-2 ring-inset ring-accent'
+              : ''
           }`}
         >
           <div className="flex items-center gap-1.5 px-0.5">
             <span
-              className="h-2 w-2 shrink-0 rounded-full bg-ink"
+              className="h-2 w-2 shrink-0 rounded-full bg-black"
               aria-hidden="true"
             />
             <label
               htmlFor={originInputId}
-              className="truncate text-[10px] font-semibold uppercase tracking-[0.05em] text-muted"
+              className="truncate text-[10px] font-bold uppercase tracking-[0.05em] text-black"
             >
               {t('search.originLabel')}
             </label>
@@ -321,7 +340,7 @@ export function SearchBar({
                 setActiveField('origin');
                 if (!e.target.value.trim()) onSelectOrigin(null);
               }}
-              className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-medium text-ink placeholder:text-muted/85 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+              className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
             />
             {originQuery && (
               <button
@@ -332,7 +351,7 @@ export function SearchBar({
                   originInputRef.current?.focus();
                 }}
                 aria-label={t('search.clearStop')}
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-ink lg:h-7 lg:w-7"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-black/70 transition-colors hover:bg-black/[0.06] hover:text-black lg:h-7 lg:w-7"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -340,37 +359,35 @@ export function SearchBar({
           </div>
         </div>
 
-        {/* CENTER: Horizontal Swap button */}
-        <div className="flex shrink-0 items-center">
+        {/* CENTER: Open Swap button — ZERO vertical divider lines */}
+        <div className="relative z-10 flex shrink-0 items-center justify-center px-0.5">
           <button
             type="button"
             onClick={onSwap}
             aria-label={t('search.swapStops')}
             title={t('search.swapStops')}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] border border-line bg-card text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.96] lg:min-h-[36px] lg:min-w-[36px]"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-black/80 transition-colors duration-150 hover:bg-black/[0.05] hover:text-black active:scale-[0.95] lg:min-h-[34px] lg:min-w-[34px]"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* RIGHT: Target location capsule */}
+        {/* RIGHT: Target location */}
         <div
-          className={`relative flex min-w-0 flex-col rounded-[12px] border px-2.5 pb-1 pt-1.5 transition-colors duration-150 ${
+          className={`relative z-10 flex min-w-0 flex-col rounded-r-[13px] px-3 pb-1.5 pt-2 transition-colors duration-150 ${
             pinDropTarget === 'destination'
-              ? 'z-10 border-accent bg-[#f0f4f7] ring-2 ring-accent/25'
-              : shimmerTarget === 'destination'
-                ? 'dip-next-step-shimmer z-10 border-transparent bg-card'
-                : 'border-line bg-paper'
+              ? 'bg-accent/10 ring-2 ring-inset ring-accent'
+              : ''
           }`}
         >
           <div className="flex items-center gap-1.5 px-0.5">
             <span
-              className="h-2 w-2 shrink-0 rounded-[2px] bg-accent"
+              className="h-2 w-2 shrink-0 rounded-[2px] bg-black"
               aria-hidden="true"
             />
             <label
               htmlFor={destInputId}
-              className="truncate text-[10px] font-semibold uppercase tracking-[0.05em] text-muted"
+              className="truncate text-[10px] font-bold uppercase tracking-[0.05em] text-black"
             >
               {t('search.destinationLabel')}
             </label>
@@ -390,7 +407,7 @@ export function SearchBar({
                 setActiveField('destination');
                 if (!e.target.value.trim()) onSelectDestination(null);
               }}
-              className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-medium text-ink placeholder:text-muted/85 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+              className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
             />
             {destQuery && (
               <button
@@ -401,7 +418,7 @@ export function SearchBar({
                   destInputRef.current?.focus();
                 }}
                 aria-label={t('search.clearStop')}
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-ink lg:h-7 lg:w-7"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-black/70 transition-colors hover:bg-black/[0.06] hover:text-black lg:h-7 lg:w-7"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>

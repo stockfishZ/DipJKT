@@ -1096,6 +1096,15 @@ export default function App() {
             style={{ paddingTop: 'max(10px, var(--safe-top))' }}
           >
             {(() => {
+              const auroraState: 'none' | 'origin' | 'target' | 'both' =
+                origin && destination
+                  ? 'both'
+                  : origin
+                    ? 'origin'
+                    : destination
+                      ? 'target'
+                      : 'none';
+
               const shimmerTarget: 'origin' | 'destination' | null =
                 pinDropTarget !== null
                   ? null
@@ -1132,16 +1141,26 @@ export default function App() {
                       />
                     </div>
 
-                    {/* Row 2: Side-by-side Current (LEFT) | Center arrow/swap | Target (RIGHT) */}
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch border-t border-line">
-                      {/* LEFT: Current location capsule */}
+                    {/* Row 2: Continuous glass aurora pane — NO vertical lines around arrow, full black text */}
+                    <div
+                      data-aurora-state={auroraState}
+                      className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch rounded-b-[19px] border-t border-line bg-card/92"
+                    >
+                      <div className="dip-aurora-field" aria-hidden="true">
+                        <span className="dip-aurora-orb dip-aurora-sky" />
+                        <span className="dip-aurora-orb dip-aurora-warm" />
+                        <span className="dip-aurora-orb dip-aurora-iris" />
+                      </div>
+                      <div className="dip-aurora-fog-left" aria-hidden="true" />
+                      <div className="dip-aurora-fog-right" aria-hidden="true" />
+                      <div className="dip-aurora-spec" aria-hidden="true" />
+
+                      {/* LEFT: Current location */}
                       <div
-                        className={`relative flex min-h-[58px] min-w-0 items-center rounded-bl-[19px] transition-colors duration-150 ${
+                        className={`relative z-10 flex min-h-[58px] min-w-0 items-center rounded-bl-[19px] transition-colors duration-150 ${
                           pinDropTarget === 'origin'
-                            ? 'z-10 bg-[#f0f4f7] ring-2 ring-inset ring-accent'
-                            : shimmerTarget === 'origin'
-                              ? 'dip-next-step-shimmer z-10 bg-card'
-                              : ''
+                            ? 'bg-accent/10 ring-2 ring-inset ring-accent'
+                            : ''
                         }`}
                       >
                         <button
@@ -1155,20 +1174,20 @@ export default function App() {
                               ? `${t('search.originLabel')}: ${origin.label}`
                               : t('search.originPlaceholder')
                           }
-                          className="flex min-h-[58px] min-w-0 flex-1 flex-col justify-center rounded-bl-[19px] pl-2.5 pr-0.5 text-left transition-colors hover:bg-surface/40 active:bg-surface/60"
+                          className="flex min-h-[58px] min-w-0 flex-1 flex-col justify-center rounded-bl-[19px] pl-3 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06]"
                         >
                           <span className="flex min-w-0 items-center gap-1">
                             <span
-                              className="h-2 w-2 shrink-0 rounded-full bg-ink"
+                              className="h-2 w-2 shrink-0 rounded-full bg-black"
                               aria-hidden="true"
                             />
-                            <span className="truncate text-[9.5px] font-semibold uppercase leading-none tracking-[0.04em] text-muted">
+                            <span className="truncate text-[10px] font-bold uppercase leading-none tracking-[0.04em] text-black">
                               {t('search.originShort')}
                             </span>
                           </span>
                           <span
-                            className={`mt-1 truncate text-[12.5px] leading-tight ${
-                              origin ? 'font-semibold text-ink' : 'font-medium text-muted/90'
+                            className={`mt-1 truncate text-[13px] leading-tight text-black ${
+                              origin ? 'font-bold' : 'font-semibold'
                             }`}
                           >
                             {origin ? origin.label : t('search.originShort')}
@@ -1189,40 +1208,38 @@ export default function App() {
                           className={`mr-0.5 inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[12px] transition-colors ${
                             pinDropTarget === 'origin'
                               ? 'bg-accent text-accent-ink'
-                              : 'text-accent hover:bg-surface/70'
+                              : 'text-black/80 hover:bg-black/[0.05] hover:text-black'
                           }`}
                         >
                           <MapPinned className="h-4 w-4 shrink-0" aria-hidden="true" />
                         </button>
                       </div>
 
-                      {/* CENTER: Hairline divider with subtle arrow or clickable Swap when both set */}
+                      {/* CENTER: Clean open arrow or Swap — ZERO vertical border lines */}
                       {bothSet ? (
                         <button
                           type="button"
                           onClick={handleSwapEndpoints}
                           aria-label={t('search.swapStops')}
-                          className="flex w-[44px] shrink-0 items-center justify-center border-x border-line text-muted transition-colors hover:bg-surface/60 hover:text-ink active:scale-[0.96]"
+                          className="relative z-10 flex w-[44px] shrink-0 items-center justify-center text-black/80 transition-colors hover:bg-black/[0.04] hover:text-black active:scale-[0.96]"
                         >
                           <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       ) : (
                         <div
-                          className="flex w-[26px] shrink-0 items-center justify-center border-x border-line text-muted/75"
+                          className="relative z-10 flex w-[22px] shrink-0 items-center justify-center text-black/80"
                           aria-hidden="true"
                         >
                           <ArrowRight className="h-3.5 w-3.5" />
                         </div>
                       )}
 
-                      {/* RIGHT: Target location capsule */}
+                      {/* RIGHT: Target location */}
                       <div
-                        className={`relative flex min-h-[58px] min-w-0 items-center rounded-br-[19px] transition-colors duration-150 ${
+                        className={`relative z-10 flex min-h-[58px] min-w-0 items-center rounded-br-[19px] transition-colors duration-150 ${
                           pinDropTarget === 'destination'
-                            ? 'z-10 bg-[#f0f4f7] ring-2 ring-inset ring-accent'
-                            : shimmerTarget === 'destination'
-                              ? 'dip-next-step-shimmer z-10 bg-card'
-                              : ''
+                            ? 'bg-accent/10 ring-2 ring-inset ring-accent'
+                            : ''
                         }`}
                       >
                         <button
@@ -1236,20 +1253,20 @@ export default function App() {
                               ? `${t('search.destinationLabel')}: ${destination.label}`
                               : t('search.destinationPlaceholder')
                           }
-                          className="flex min-h-[58px] min-w-0 flex-1 flex-col justify-center pl-2.5 pr-0.5 text-left transition-colors hover:bg-surface/40 active:bg-surface/60"
+                          className="flex min-h-[58px] min-w-0 flex-1 flex-col justify-center pl-2 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06]"
                         >
                           <span className="flex min-w-0 items-center gap-1">
                             <span
-                              className="h-2 w-2 shrink-0 rounded-[2px] bg-accent"
+                              className="h-2 w-2 shrink-0 rounded-[2px] bg-black"
                               aria-hidden="true"
                             />
-                            <span className="truncate text-[9.5px] font-semibold uppercase leading-none tracking-[0.04em] text-muted">
+                            <span className="truncate text-[10px] font-bold uppercase leading-none tracking-[0.04em] text-black">
                               {t('search.destinationShort')}
                             </span>
                           </span>
                           <span
-                            className={`mt-1 truncate text-[12.5px] leading-tight ${
-                              destination ? 'font-semibold text-ink' : 'font-medium text-muted/90'
+                            className={`mt-1 truncate text-[13px] leading-tight text-black ${
+                              destination ? 'font-bold' : 'font-semibold'
                             }`}
                           >
                             {destination ? destination.label : t('search.destinationShort')}
@@ -1272,7 +1289,7 @@ export default function App() {
                           className={`mr-0.5 inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[12px] transition-colors ${
                             pinDropTarget === 'destination'
                               ? 'bg-accent text-accent-ink'
-                              : 'text-accent hover:bg-surface/70'
+                              : 'text-black/80 hover:bg-black/[0.05] hover:text-black'
                           }`}
                         >
                           <MapPinned className="h-4 w-4 shrink-0" aria-hidden="true" />
