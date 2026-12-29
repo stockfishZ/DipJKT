@@ -82,6 +82,9 @@ export default defineConfig({
           if (/(?:^|[\\/])data[\\/]transit_network\.json(?:\?.*)?$/.test(id)) {
             return 'transit-data';
           }
+          if (/(?:^|[\\/])data[\\/]dipml_traffic\.json(?:\?.*)?$/.test(id)) {
+            return 'dipml-data';
+          }
           return undefined;
         },
       },

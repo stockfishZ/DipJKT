@@ -1,0 +1,493 @@
+import type { FloodSeverity, FloodZone, LiveContext, LiveFloods, LiveWeather } from '../types';
+import { haversineMeters } from '../engine/geo';
+
+export const LIVE_CONTEXT_CACHE_KEY = 'dipjkt_live_ctx_v1';
+export const LIVE_CONTEXT_TTL_MS = 15 * 60 * 1000;
+const OFFLINE_CACHE_TTL_MS = 2 * 60 * 1000;
+const DEFAULT_TIMEOUT_MS = 6000;
+const DEFAULT_ADM4 = '31.71.03.1001'; // Kemayoran / Jakarta Pusat
+
+const BMKG_BASE_URL = 'https://api.bmkg.go.id/publik/prakiraan-cuaca';
+const PETABENCANA_FLOODS_URL = 'https://data.petabencana.id/floods?admin=ID-JK&minimum_state=1';
+
+let memoryCache: LiveContext | null = null;
+
+function isBrowserStorageAvailable(): boolean {
+  try {
+    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+  } catch {
+    return false;
+  }
+}
+
+function readStoredCache(): LiveContext | null {
+  if (memoryCache) return memoryCache;
+  if (!isBrowserStorageAvailable()) return null;
+  try {
+    const raw = window.localStorage.getItem(LIVE_CONTEXT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LiveContext;
+    if (parsed && typeof parsed === 'object' && typeof parsed.source === 'string') {
+      memoryCache = parsed;
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function writeCache(ctx: LiveContext): void {
+  memoryCache = ctx;
+  if (!isBrowserStorageAvailable()) return;
+  try {
+    window.localStorage.setItem(LIVE_CONTEXT_CACHE_KEY, JSON.stringify(ctx));
+  } catch {
+    // Ignore quota or private-mode errors silently.
+  }
+}
+
+function isCacheFresh(ctx: LiveContext): boolean {
+  if (!ctx.fetchedAt) return false;
+  const ts = Date.parse(ctx.fetchedAt);
+  if (!Number.isFinite(ts)) return false;
+  const age = Date.now() - ts;
+  if (age < 0) return false;
+  const ttl = ctx.source === 'offline' ? OFFLINE_CACHE_TTL_MS : LIVE_CONTEXT_TTL_MS;
+  return age < ttl;
+}
+
+/** Return the cached LiveContext immediately if available (even if stale), else null. */
+export function loadCachedLiveContext(): LiveContext | null {
+  return readStoredCache();
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): Promise<unknown> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new Error('Request aborted');
+    }
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.toLowerCase().includes('json')) {
+      throw new Error('Non-JSON response');
+    }
+    return await res.json();
+  } catch (err) {
+    if (timedOut) throw new Error('Request timed out');
+    throw err instanceof Error ? err : new Error('Network error');
+  } finally {
+    globalThis.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+interface BmkgSlot {
+  datetime?: string;
+  local_datetime?: string;
+  t?: number;
+  hu?: number;
+  weather?: number;
+  weather_desc?: string;
+  weather_desc_en?: string;
+}
+
+interface BmkgPayload {
+  lokasi?: {
+    kotkab?: string;
+    kecamatan?: string;
+    desa?: string;
+  };
+  data?: Array<{
+    cuaca?: BmkgSlot[][];
+  }>;
+}
+
+function cleanAreaName(raw?: string): string {
+  if (!raw) return 'Jakarta Pusat';
+  return raw.replace(/^Kota Adm\.\s*/i, '').trim() || 'Jakarta';
+}
+
+function parseBmkgWeather(raw: unknown): LiveWeather {
+  const payload = raw as BmkgPayload;
+  const areaName = cleanAreaName(
+    payload?.lokasi?.kotkab || payload?.lokasi?.kecamatan || payload?.lokasi?.desa,
+  );
+  const buckets = payload?.data?.[0]?.cuaca ?? [];
+  const slots: BmkgSlot[] = [];
+  for (const dayBucket of buckets) {
+    if (Array.isArray(dayBucket)) {
+      for (const s of dayBucket) {
+        if (s && typeof s === 'object') slots.push(s);
+      }
+    }
+  }
+
+  if (slots.length === 0) {
+    throw new Error('BMKG payload missing forecast slots');
+  }
+
+  const nowMs = Date.now();
+  let chosen = slots[0];
+  let bestDiff = Infinity;
+  for (const slot of slots) {
+    const dt = slot.datetime ? Date.parse(slot.datetime) : NaN;
+    if (!Number.isFinite(dt)) continue;
+    const diff = Math.abs(dt - nowMs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      chosen = slot;
+    }
+  }
+
+  const weatherCode =
+    typeof chosen.weather === 'number' && Number.isFinite(chosen.weather)
+      ? chosen.weather
+      : null;
+  const descEn = typeof chosen.weather_desc_en === 'string' ? chosen.weather_desc_en.trim() : '';
+  const descId = typeof chosen.weather_desc === 'string' ? chosen.weather_desc.trim() : '';
+  const condition = descEn || descId || 'Unknown';
+  const combinedDesc = `${descEn} ${descId}`.toLowerCase();
+
+  const isHeavyRain =
+    weatherCode === 63 ||
+    weatherCode === 95 ||
+    weatherCode === 97 ||
+    /heavy rain|thunder|lebat|petir/.test(combinedDesc);
+  const isRaining =
+    isHeavyRain ||
+    weatherCode === 60 ||
+    weatherCode === 61 ||
+    weatherCode === 80 ||
+    /rain|shower|drizzle|hujan|gerimis/.test(combinedDesc);
+
+  return {
+    available: true,
+    provider: 'BMKG',
+    areaName,
+    condition,
+    weatherCode,
+    tempC: typeof chosen.t === 'number' && Number.isFinite(chosen.t) ? chosen.t : null,
+    humidityPct: typeof chosen.hu === 'number' && Number.isFinite(chosen.hu) ? chosen.hu : null,
+    isRaining,
+    isHeavyRain,
+    observedAt: chosen.local_datetime || chosen.datetime || null,
+    attribution: 'BMKG',
+  };
+}
+
+interface TopoGeometry {
+  type?: string;
+  arcs?: unknown;
+  properties?: {
+    area_id?: string | number;
+    geom_id?: string | number;
+    area_name?: string;
+    parent_name?: string;
+    state?: number;
+  };
+}
+
+interface TopoPayload {
+  statusCode?: number;
+  result?: {
+    transform?: {
+      scale: [number, number];
+      translate: [number, number];
+    };
+    arcs?: number[][][];
+    objects?: {
+      output?: {
+        geometries?: TopoGeometry[];
+      };
+    };
+  };
+}
+
+function severityFromState(state?: number): FloodSeverity {
+  if (state === 4) return 'severe';
+  if (state === 3) return 'moderate';
+  if (state === 2) return 'minor';
+  return 'unknown';
+}
+
+function severityRank(sev: FloodSeverity): number {
+  if (sev === 'severe') return 3;
+  if (sev === 'moderate') return 2;
+  if (sev === 'minor') return 1;
+  return 0;
+}
+
+function decodeArc(
+  arcIndex: number,
+  rawArcs: number[][][],
+  transform?: { scale: [number, number]; translate: [number, number] },
+): [number, number][] {
+  const reversed = arcIndex < 0;
+  const idx = reversed ? ~arcIndex : arcIndex;
+  const arc = rawArcs[idx];
+  if (!Array.isArray(arc)) return [];
+
+  let x = 0;
+  let y = 0;
+  const coords: [number, number][] = arc.map((pt) => {
+    if (transform) {
+      x += pt[0];
+      y += pt[1];
+      return [
+        x * transform.scale[0] + transform.translate[0],
+        y * transform.scale[1] + transform.translate[1],
+      ];
+    }
+    return [pt[0], pt[1]];
+  });
+
+  if (reversed) coords.reverse();
+  return coords;
+}
+
+function decodeRing(
+  arcIndices: number[],
+  rawArcs: number[][][],
+  transform?: { scale: [number, number]; translate: [number, number] },
+): [number, number][] {
+  const ring: [number, number][] = [];
+  for (const arcIdx of arcIndices) {
+    const seg = decodeArc(arcIdx, rawArcs, transform);
+    for (let i = 0; i < seg.length; i++) {
+      if (i === 0 && ring.length > 0) continue;
+      ring.push(seg[i]);
+    }
+  }
+  return ring;
+}
+
+function computeRingCentroidAndRadius(ring: [number, number][]): {
+  lng: number;
+  lat: number;
+  radiusKm: number;
+} {
+  if (ring.length === 0) return { lng: 106.8456, lat: -6.2088, radiusKm: 0.25 };
+  const uniqueCount =
+    ring.length > 1 &&
+    ring[0][0] === ring[ring.length - 1][0] &&
+    ring[0][1] === ring[ring.length - 1][1]
+      ? ring.length - 1
+      : ring.length;
+
+  let sumLng = 0;
+  let sumLat = 0;
+  for (let i = 0; i < uniqueCount; i++) {
+    sumLng += ring[i][0];
+    sumLat += ring[i][1];
+  }
+  const lng = sumLng / uniqueCount;
+  const lat = sumLat / uniqueCount;
+
+  let maxMeters = 0;
+  for (let i = 0; i < uniqueCount; i++) {
+    const d = haversineMeters([lng, lat], ring[i]);
+    if (d > maxMeters) maxMeters = d;
+  }
+
+  return {
+    lng: Math.round(lng * 1e6) / 1e6,
+    lat: Math.round(lat * 1e6) / 1e6,
+    radiusKm: Math.max(0.25, Math.round((maxMeters / 1000) * 100) / 100),
+  };
+}
+
+function parsePetaBencanaFloods(raw: unknown): LiveFloods {
+  const payload = raw as TopoPayload;
+  if (typeof payload?.statusCode === 'number' && payload.statusCode >= 400) {
+    throw new Error(`PetaBencana status ${payload.statusCode}`);
+  }
+  const result = payload?.result;
+  const geometries = result?.objects?.output?.geometries;
+  const arcs = result?.arcs ?? [];
+  const transform = result?.transform;
+
+  if (!Array.isArray(geometries)) {
+    throw new Error('PetaBencana payload missing geometries');
+  }
+
+  const zones: FloodZone[] = [];
+  let maxSeverity: FloodSeverity = 'unknown';
+
+  geometries.forEach((geom, idx) => {
+    const props = geom?.properties ?? {};
+    const severity = severityFromState(props.state);
+    if (severityRank(severity) > severityRank(maxSeverity)) {
+      maxSeverity = severity;
+    }
+
+    const rawName = [props.area_name, props.parent_name].filter(Boolean).join(', ').trim();
+    const name = rawName || 'Active flood area';
+    const baseId = String(props.area_id ?? props.geom_id ?? `pb-${idx}`);
+
+    const polygonList: number[][][][] = [];
+    if (geom.type === 'Polygon' && Array.isArray(geom.arcs)) {
+      polygonList.push(geom.arcs as number[][][]);
+    } else if (geom.type === 'MultiPolygon' && Array.isArray(geom.arcs)) {
+      for (const poly of geom.arcs as number[][][][]) {
+        if (Array.isArray(poly)) polygonList.push(poly);
+      }
+    }
+
+    polygonList.forEach((polyArcs, pIdx) => {
+      const rings: [number, number][][] = [];
+      for (const ringArcs of polyArcs) {
+        if (!Array.isArray(ringArcs)) continue;
+        const decoded = decodeRing(ringArcs as unknown as number[], arcs, transform);
+        if (decoded.length >= 3) rings.push(decoded);
+      }
+      if (rings.length === 0) return;
+      const stats = computeRingCentroidAndRadius(rings[0]);
+      zones.push({
+        id: polygonList.length > 1 ? `${baseId}-${pIdx}` : baseId,
+        name,
+        severity,
+        lat: stats.lat,
+        lng: stats.lng,
+        radiusKm: stats.radiusKm,
+        polygon: rings,
+      });
+    });
+  });
+
+  return {
+    available: true,
+    provider: 'PetaBencana.id',
+    activeCount: zones.length,
+    maxSeverity,
+    zones,
+    attribution: 'PetaBencana.id',
+  };
+}
+
+function isValidLiveContext(value: unknown): value is LiveContext {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Partial<LiveContext>;
+  return (
+    (obj.source === 'backend' || obj.source === 'direct' || obj.source === 'offline') &&
+    (obj.weather === null || typeof obj.weather === 'object') &&
+    (obj.floods === null || typeof obj.floods === 'object')
+  );
+}
+
+/**
+ * Fetch live Jakarta weather (BMKG) and active flood zones (PetaBencana.id).
+ * Strategy: backend `GET /api/context` first, then direct CORS fetches (for static GitHub Pages deploy),
+ * finally honest `source: 'offline'` fallback. Never throws.
+ */
+export async function fetchLiveContext(opts?: {
+  apiBase?: string;
+  signal?: AbortSignal;
+  force?: boolean;
+  adm4?: string;
+}): Promise<LiveContext> {
+  if (!opts?.force) {
+    const cached = readStoredCache();
+    if (cached && isCacheFresh(cached)) {
+      return cached;
+    }
+  }
+
+  const apiBase = (opts?.apiBase ?? '/api').replace(/\/+$/, '');
+  const errors: string[] = [];
+
+  // 1. Try backend endpoint first
+  try {
+    const backendData = await fetchJsonWithTimeout(
+      `${apiBase}/context`,
+      DEFAULT_TIMEOUT_MS,
+      opts?.signal,
+    );
+    if (isValidLiveContext(backendData)) {
+      const normalized: LiveContext = {
+        ...backendData,
+        source: backendData.source === 'offline' ? 'offline' : 'backend',
+        fetchedAt: backendData.fetchedAt ?? new Date().toISOString(),
+      };
+      if (normalized.weather?.available || normalized.floods?.available) {
+        writeCache(normalized);
+        return normalized;
+      }
+      if (Array.isArray(normalized.errors)) {
+        errors.push(...normalized.errors);
+      }
+    }
+  } catch (err) {
+    if (opts?.signal?.aborted) {
+      return {
+        source: 'offline',
+        fetchedAt: new Date().toISOString(),
+        weather: null,
+        floods: null,
+        errors: ['Request aborted'],
+      };
+    }
+    errors.push(`backend: ${err instanceof Error ? err.message : 'unreachable'}`);
+  }
+
+  // 2. Direct browser fallback (verified ACAO: '*' on both BMKG and PetaBencana)
+  const adm4 = encodeURIComponent(opts?.adm4 ?? DEFAULT_ADM4);
+  const [bmkgRes, pbRes] = await Promise.allSettled([
+    fetchJsonWithTimeout(`${BMKG_BASE_URL}?adm4=${adm4}`, DEFAULT_TIMEOUT_MS, opts?.signal).then(
+      parseBmkgWeather,
+    ),
+    fetchJsonWithTimeout(PETABENCANA_FLOODS_URL, DEFAULT_TIMEOUT_MS, opts?.signal).then(
+      parsePetaBencanaFloods,
+    ),
+  ]);
+
+  let weather: LiveWeather | null = null;
+  if (bmkgRes.status === 'fulfilled') {
+    weather = bmkgRes.value;
+  } else {
+    errors.push(`BMKG: ${bmkgRes.reason instanceof Error ? bmkgRes.reason.message : 'failed'}`);
+  }
+
+  let floods: LiveFloods | null = null;
+  if (pbRes.status === 'fulfilled') {
+    floods = pbRes.value;
+  } else {
+    errors.push(
+      `PetaBencana: ${pbRes.reason instanceof Error ? pbRes.reason.message : 'failed'}`,
+    );
+  }
+
+  const anyAvailable = Boolean(weather?.available || floods?.available);
+  const result: LiveContext = {
+    source: anyAvailable ? 'direct' : 'offline',
+    fetchedAt: new Date().toISOString(),
+    weather,
+    floods,
+    errors: errors.length > 0 ? errors : undefined,
+  };
+
+  writeCache(result);
+  return result;
+}

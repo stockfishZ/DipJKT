@@ -175,6 +175,134 @@ pub struct RouteEndpoint {
     pub is_pin_drop: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrafficLevel {
+    Clear,
+    Moderate,
+    Heavy,
+    Severe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficConfidence {
+    RoadData,
+    PartialRoad,
+    AreaEstimate,
+    RailImmune,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DipmlSourceLabel {
+    RoadData,
+    Mixed,
+    AreaEstimate,
+    RailImmune,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FloodSeverity {
+    Unknown,
+    Minor,
+    Moderate,
+    Severe,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FloodZone {
+    pub id: String,
+    pub name: String,
+    pub severity: FloodSeverity,
+    pub lat: f64,
+    pub lng: f64,
+    pub radius_km: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon: Option<Vec<Vec<Coord>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveContextSource {
+    Backend,
+    Direct,
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveWeather {
+    pub available: bool,
+    pub provider: String,
+    pub area_name: String,
+    pub condition: String,
+    pub weather_code: Option<i32>,
+    pub temp_c: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub is_raining: bool,
+    pub is_heavy_rain: bool,
+    pub observed_at: Option<String>,
+    pub attribution: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveFloods {
+    pub available: bool,
+    pub provider: String,
+    pub active_count: usize,
+    pub max_severity: FloodSeverity,
+    pub zones: Vec<FloodZone>,
+    pub attribution: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveContext {
+    pub source: LiveContextSource,
+    pub fetched_at: Option<String>,
+    pub weather: Option<LiveWeather>,
+    pub floods: Option<LiveFloods>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DipmlLegInfo {
+    pub multiplier: f64,
+    pub added_minutes: u32,
+    pub jam_factor: f64,
+    pub level: TrafficLevel,
+    pub confidence: TrafficConfidence,
+    pub coverage_pct: f64,
+    pub is_ganjil_genap_active: bool,
+    pub is_cfd_active: bool,
+    pub flood_severity: Option<FloodSeverity>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DipmlRouteSummary {
+    pub day_of_week: u8,
+    pub departure_hour: f64,
+    pub overall_level: TrafficLevel,
+    pub confidence: TrafficConfidence,
+    pub added_minutes: u32,
+    pub rail_immune: bool,
+    pub ganjil_genap_affected: bool,
+    pub cfd_affected: bool,
+    pub flood_severity: Option<FloodSeverity>,
+    pub rain_adjusted: bool,
+    pub live_weather_used: bool,
+    pub source_label: DipmlSourceLabel,
+    pub highlights: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteRequest {
@@ -183,8 +311,18 @@ pub struct RouteRequest {
     pub preferences: Preferences,
     #[serde(default)]
     pub conditions: Vec<ConditionId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_of_week: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_hour: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_live_context: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_rain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_heavy_rain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flood_zones: Option<Vec<FloodZone>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +365,8 @@ pub struct RouteLeg {
     pub closed_warning: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deep_link: Option<DeepLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dipml: Option<DipmlLegInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -290,6 +430,8 @@ pub struct RouteOption {
     pub score: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_note: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dipml: Option<DipmlRouteSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

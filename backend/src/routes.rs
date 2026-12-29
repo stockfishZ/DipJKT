@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::models::{
-    HealthResponse, PlaceSearchResponse, ReportCountResponse, ReportCreateRequest,
+    HealthResponse, LiveContext, PlaceSearchResponse, ReportCountResponse, ReportCreateRequest,
     ReportCreateResponse, ReportsListResponse, RouteRequest, ENGINE_ID,
 };
 use crate::router;
@@ -34,6 +34,12 @@ pub struct PlaceSearchQuery {
 pub struct ReportsListQuery {
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContextQuery {
+    #[serde(default)]
+    pub refresh: Option<bool>,
 }
 
 pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, AppError> {
@@ -101,6 +107,17 @@ pub async fn search_places(
     }))
 }
 
+pub async fn get_context(
+    State(state): State<AppState>,
+    query: Result<Query<ContextQuery>, QueryRejection>,
+) -> Result<Json<LiveContext>, AppError> {
+    let force = query
+        .ok()
+        .and_then(|Query(params)| params.refresh)
+        .unwrap_or(false);
+    Ok(Json(state.live_context.get_or_fetch(force).await))
+}
+
 pub async fn post_route(
     State(state): State<AppState>,
     body: Result<Bytes, BytesRejection>,
@@ -113,7 +130,36 @@ pub async fn post_route(
         )
     })?;
 
-    let response = router::route_trip_with_graph(&state.network, &state.routing_graph, &req)?;
+    // Non-blocking enrichment from already-cached live context only (never waits on external APIs).
+    let mut effective_req = req.clone();
+    if effective_req.use_live_context.unwrap_or(true)
+        && (effective_req.live_rain.is_none()
+            || effective_req.live_heavy_rain.is_none()
+            || effective_req.flood_zones.is_none())
+    {
+        if let Some(cached) = state.live_context.get_cached_only().await {
+            if effective_req.live_rain.is_none() && effective_req.live_heavy_rain.is_none() {
+                if let Some(weather) = cached.weather.as_ref().filter(|w| w.available) {
+                    effective_req.live_rain = Some(weather.is_raining);
+                    effective_req.live_heavy_rain = Some(weather.is_heavy_rain);
+                }
+            }
+            if effective_req.flood_zones.is_none() {
+                if let Some(floods) = cached.floods.as_ref().filter(|f| f.available) {
+                    effective_req.flood_zones = Some(floods.zones.clone());
+                }
+            }
+        }
+    }
+
+    let mut response = router::route_trip_with_dipml(
+        &state.network,
+        &state.routing_graph,
+        &state.dipml,
+        &effective_req,
+    )?;
+    // Echo the caller's original request so unrequested flood polygons don't bloat the payload.
+    response.request = req;
     Ok((StatusCode::OK, Json(response)))
 }
 

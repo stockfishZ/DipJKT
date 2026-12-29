@@ -4,6 +4,9 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::data::TransitNetwork;
+use crate::dipml::{
+    build_dipml_context, DipmlContext, DipmlTraffic, RainTier, CFD_ADDED_MINUTES_TJ,
+};
 use crate::geo::{
     build_ojol_deep_links, estimate_ojol_car, estimate_ojol_moto, estimate_walk_minutes,
     format_idr_short, haversine_meters, is_coord_in_jakarta_bounds, is_finite_coord, mode_color,
@@ -11,9 +14,9 @@ use crate::geo::{
     SliceOptions, WalkOptions,
 };
 use crate::models::{
-    ConditionId, Coord, LocalizedText, Preferences, RouteLeg, RouteOption, RouteRequest,
-    RouteResponse, RouteTag, RouteTier, RuleKey, RuleSeverity, RuleViolation, TransitLine,
-    TransitMode, ENGINE_ID,
+    ConditionId, Coord, DipmlLegInfo, LocalizedText, Preferences, RouteLeg, RouteOption,
+    RouteRequest, RouteResponse, RouteTag, RouteTier, RuleKey, RuleSeverity, RuleViolation,
+    TransitLine, TransitMode, ENGINE_ID,
 };
 
 const INTERCHANGE_TRANSFER_RADIUS_M: f64 = 520.0;
@@ -413,6 +416,113 @@ struct AccessOption {
     distance_meters: u32,
     duration_min: [u32; 2],
     fare_idr: [u64; 2],
+    dipml: Option<DipmlLegInfo>,
+}
+
+struct OjolDipmlEstimate {
+    distance_meters: u32,
+    duration_min: [u32; 2],
+    fare_idr: [u64; 2],
+    dipml: DipmlLegInfo,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_ojol_estimate_with_dipml(
+    dipml: &DipmlTraffic,
+    dipml_ctx: &DipmlContext,
+    kind: AccessKind,
+    straight_meters: f64,
+    from_coord: Coord,
+    to_coord: Coord,
+    conditions: &HashSet<ConditionId>,
+    after_hours: bool,
+) -> OjolDipmlEstimate {
+    let raining = conditions.contains(&ConditionId::Raining);
+    let in_hurry = conditions.contains(&ConditionId::InHurry);
+
+    let (mode, distance_meters, fare_idr, pickup_low, pickup_high, ride_low, ride_high) = match kind
+    {
+        AccessKind::OjolMoto => {
+            let est = estimate_ojol_moto(
+                straight_meters,
+                OjolMotoOptions {
+                    in_hurry,
+                    after_hours,
+                },
+            );
+            let p_low: u32 = if in_hurry { 2 } else { 3 };
+            let p_high: u32 = if after_hours { 8 } else { 6 };
+            let r_low = est.duration_min[0].saturating_sub(p_low).max(1);
+            let r_high = est.duration_min[1].saturating_sub(p_high).max(r_low + 1);
+            (
+                TransitMode::OjolMoto,
+                est.distance_meters,
+                est.fare_idr,
+                p_low,
+                p_high,
+                r_low,
+                r_high,
+            )
+        }
+        AccessKind::OjolCar => {
+            // Use dry ride speed as DipML base to avoid double-counting rain slowdown while keeping rain fare surge + pickup wait.
+            let est_fare = estimate_ojol_car(
+                straight_meters,
+                OjolCarOptions {
+                    raining,
+                    after_hours,
+                },
+            );
+            let est_dry = if raining {
+                estimate_ojol_car(
+                    straight_meters,
+                    OjolCarOptions {
+                        raining: false,
+                        after_hours,
+                    },
+                )
+            } else {
+                est_fare
+            };
+            let dry_p_low: u32 = 4;
+            let dry_p_high: u32 = if after_hours { 9 } else { 8 };
+            let p_low: u32 = if raining { 6 } else { dry_p_low };
+            let p_high: u32 = if raining { 12 } else { dry_p_high };
+            let r_low = est_dry.duration_min[0].saturating_sub(dry_p_low).max(1);
+            let r_high = est_dry.duration_min[1]
+                .saturating_sub(dry_p_high)
+                .max(r_low + 1);
+            (
+                TransitMode::OjolCar,
+                est_fare.distance_meters,
+                est_fare.fare_idr,
+                p_low,
+                p_high,
+                r_low,
+                r_high,
+            )
+        }
+        AccessKind::Walk => unreachable!(),
+    };
+
+    let adjusted = dipml.evaluate_leg_dipml(
+        mode,
+        None,
+        &[from_coord, to_coord],
+        None,
+        dipml_ctx,
+        ride_low,
+        ride_high,
+        pickup_low,
+        pickup_high,
+    );
+
+    OjolDipmlEstimate {
+        distance_meters,
+        duration_min: adjusted.duration_min,
+        fare_idr,
+        dipml: adjusted.dipml,
+    }
 }
 
 fn dedupe_by_line_coverage(
@@ -439,18 +549,21 @@ fn dedupe_by_line_coverage(
     picked
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_access_options(
     network: &TransitNetwork,
     graph: &RoutingGraph,
+    dipml: &DipmlTraffic,
+    dipml_ctx: &DipmlContext,
     coord: Coord,
     kind: AccessKind,
     conditions: &HashSet<ConditionId>,
     after_hours: bool,
+    is_destination: bool,
 ) -> Vec<AccessOption> {
     let stops = network.stops();
     let raining = conditions.contains(&ConditionId::Raining);
     let heavy_bags = conditions.contains(&ConditionId::HeavyBags);
-    let in_hurry = conditions.contains(&ConditionId::InHurry);
 
     if kind == AccessKind::Walk {
         let local_indices = graph.query_grid_radius(coord, 4); // ~2.2km window
@@ -498,6 +611,7 @@ fn build_access_options(
                         },
                     ),
                     fare_idr: [0, 0],
+                    dipml: None,
                 }
             })
             .collect();
@@ -537,29 +651,33 @@ fn build_access_options(
     picked
         .into_iter()
         .map(|(stop_idx, dist)| {
-            let est = match kind {
-                AccessKind::OjolMoto => estimate_ojol_moto(
-                    dist,
-                    OjolMotoOptions {
-                        in_hurry,
-                        after_hours,
-                    },
-                ),
-                AccessKind::OjolCar => estimate_ojol_car(
-                    dist,
-                    OjolCarOptions {
-                        raining,
-                        after_hours,
-                    },
-                ),
-                AccessKind::Walk => unreachable!(),
+            let from_coord = if is_destination {
+                stops[stop_idx].coord
+            } else {
+                coord
             };
+            let to_coord = if is_destination {
+                coord
+            } else {
+                stops[stop_idx].coord
+            };
+            let est = build_ojol_estimate_with_dipml(
+                dipml,
+                dipml_ctx,
+                kind,
+                dist,
+                from_coord,
+                to_coord,
+                conditions,
+                after_hours,
+            );
             AccessOption {
                 stop_idx,
                 kind,
                 distance_meters: est.distance_meters,
                 duration_min: est.duration_min,
                 fare_idr: est.fare_idr,
+                dipml: Some(est.dipml),
             }
         })
         .collect()
@@ -719,9 +837,13 @@ struct GraphSolution {
     edges: Vec<GraphEdge>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_graph(
     network: &TransitNetwork,
     graph: &RoutingGraph,
+    dipml: &DipmlTraffic,
+    dipml_ctx: &DipmlContext,
+    line_flood_penalty: &HashMap<usize, f64>,
     origins: &[AccessOption],
     destinations: &[AccessOption],
     profile: &SearchProfile,
@@ -880,7 +1002,8 @@ fn search_graph(
 
                     let is_open = is_line_open_at_hour(line, hour);
                     let ride_range = estimate_ride_minutes(line.mode, distance_meters, !is_open);
-                    let avg_ride = ((ride_range[0] + ride_range[1]) as f64) / 2.0;
+                    let line_mult = dipml.get_line_traffic_multiplier(line, dipml_ctx);
+                    let avg_ride = (((ride_range[0] + ride_range[1]) as f64) / 2.0) * line_mult;
 
                     let mut add_cost = avg_ride * profile.time_penalty_per_min;
                     if is_boarding {
@@ -900,6 +1023,15 @@ fn search_graph(
                         }
                         if after_hours && line.operating_hours.is_24h == Some(true) {
                             add_cost += profile.night_bonus;
+                        }
+                        if dipml.is_line_cfd_active(line, dipml_ctx) {
+                            add_cost +=
+                                (CFD_ADDED_MINUTES_TJ as f64) * profile.time_penalty_per_min;
+                        }
+                        if let Some(&flood_pen) = line_flood_penalty.get(&line_idx) {
+                            if flood_pen > 0.0 {
+                                add_cost += flood_pen * 0.5;
+                            }
                         }
                     } else {
                         let fpk = line.fare_per_km_idr.unwrap_or(0.0);
@@ -957,33 +1089,53 @@ struct AccessLegEndpoints<'a> {
     is_origin: bool,
 }
 
-fn make_access_leg(id: String, acc: &AccessOption, endpoints: AccessLegEndpoints<'_>) -> RouteLeg {
+fn make_access_leg(
+    id: String,
+    acc: &AccessOption,
+    endpoints: AccessLegEndpoints<'_>,
+    dipml: &DipmlTraffic,
+    dipml_ctx: &DipmlContext,
+) -> RouteLeg {
     let (from_name, from_coord) = endpoints.from;
     let (to_name, to_coord) = endpoints.to;
     let target_label_for_deep_link = endpoints.deep_link_label;
     let is_origin = endpoints.is_origin;
     match acc.kind {
-        AccessKind::Walk => RouteLeg {
-            id,
-            mode: TransitMode::Walk,
-            line_id: None,
-            line_code: None,
-            line_name: None,
-            color: mode_color(TransitMode::Walk).to_string(),
-            from_name: from_name.to_string(),
-            to_name: to_name.to_string(),
-            stop_count: None,
-            distance_meters: acc.distance_meters,
-            duration_min: acc.duration_min,
-            wait_min: None,
-            fare_idr: [0, 0],
-            geometry: vec![from_coord, to_coord],
-            is_hail_anywhere: None,
-            direction_hint: None,
-            low_confidence_wait: None,
-            closed_warning: None,
-            deep_link: None,
-        },
+        AccessKind::Walk => {
+            let walk_dipml = dipml.evaluate_leg_dipml(
+                TransitMode::Walk,
+                None,
+                &[from_coord, to_coord],
+                None,
+                dipml_ctx,
+                acc.duration_min[0],
+                acc.duration_min[1],
+                0,
+                0,
+            );
+            RouteLeg {
+                id,
+                mode: TransitMode::Walk,
+                line_id: None,
+                line_code: None,
+                line_name: None,
+                color: mode_color(TransitMode::Walk).to_string(),
+                from_name: from_name.to_string(),
+                to_name: to_name.to_string(),
+                stop_count: None,
+                distance_meters: acc.distance_meters,
+                duration_min: acc.duration_min,
+                wait_min: None,
+                fare_idr: [0, 0],
+                geometry: vec![from_coord, to_coord],
+                is_hail_anywhere: None,
+                direction_hint: None,
+                low_confidence_wait: None,
+                closed_warning: None,
+                deep_link: None,
+                dipml: Some(walk_dipml.dipml),
+            }
+        }
         AccessKind::OjolMoto => RouteLeg {
             id,
             mode: TransitMode::OjolMoto,
@@ -1015,6 +1167,7 @@ fn make_access_leg(id: String, acc: &AccessOption, endpoints: AccessLegEndpoints
                 target_label_for_deep_link,
                 false,
             )),
+            dipml: acc.dipml.clone(),
         },
         AccessKind::OjolCar => RouteLeg {
             id,
@@ -1047,12 +1200,16 @@ fn make_access_leg(id: String, acc: &AccessOption, endpoints: AccessLegEndpoints
                 target_label_for_deep_link,
                 true,
             )),
+            dipml: acc.dipml.clone(),
         },
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn materialize_legs(
     network: &TransitNetwork,
+    dipml: &DipmlTraffic,
+    dipml_ctx: &DipmlContext,
     solution: &GraphSolution,
     request: &RouteRequest,
     conditions: &HashSet<ConditionId>,
@@ -1079,6 +1236,8 @@ fn materialize_legs(
                 deep_link_label: &stop.name,
                 is_origin: true,
             },
+            dipml,
+            dipml_ctx,
         ));
         leg_counter += 1;
     }
@@ -1107,10 +1266,22 @@ fn materialize_legs(
         );
         let dist = run_dist.max(sliced.distance_meters);
         let closed_warning = !is_line_open_at_hour(line, hour);
-        let duration_min = estimate_ride_minutes(line.mode, dist, closed_warning);
+        let base_duration_min = estimate_ride_minutes(line.mode, dist, closed_warning);
         let wait_min = get_line_wait_range(line, after_hours);
         let fare_idr = estimate_transit_leg_fare(line, dist);
         let is_mikro = line.mode == TransitMode::Mikrotrans;
+
+        let dipml_res = dipml.evaluate_leg_dipml(
+            line.mode,
+            Some(&line.id),
+            &sliced.geometry,
+            Some(line),
+            dipml_ctx,
+            base_duration_min[0],
+            base_duration_min[1],
+            0,
+            0,
+        );
 
         legs.push(RouteLeg {
             id: format!("{route_key}-l{}", *leg_counter),
@@ -1123,7 +1294,7 @@ fn materialize_legs(
             to_name: to_stop.name.clone(),
             stop_count: Some(stop_count.max(1)),
             distance_meters: dist,
-            duration_min,
+            duration_min: dipml_res.duration_min,
             wait_min: Some(wait_min),
             fare_idr,
             geometry: sliced.geometry,
@@ -1132,6 +1303,7 @@ fn materialize_legs(
             low_confidence_wait: is_mikro.then_some(true),
             closed_warning: closed_warning.then_some(true),
             deep_link: None,
+            dipml: Some(dipml_res.dipml),
         });
         *leg_counter += 1;
     };
@@ -1147,6 +1319,24 @@ fn materialize_legs(
                 if distance_meters >= 25 {
                     let from_stop = &stops[from_idx];
                     let to_stop = &stops[to_idx];
+                    let walk_dur = estimate_walk_minutes(
+                        distance_meters as f64,
+                        WalkOptions {
+                            heavy_bags,
+                            raining,
+                        },
+                    );
+                    let walk_dipml = dipml.evaluate_leg_dipml(
+                        TransitMode::Walk,
+                        None,
+                        &[from_stop.coord, to_stop.coord],
+                        None,
+                        dipml_ctx,
+                        walk_dur[0],
+                        walk_dur[1],
+                        0,
+                        0,
+                    );
                     legs.push(RouteLeg {
                         id: format!("{route_key}-l{leg_counter}"),
                         mode: TransitMode::Walk,
@@ -1158,13 +1348,7 @@ fn materialize_legs(
                         to_name: to_stop.name.clone(),
                         stop_count: None,
                         distance_meters,
-                        duration_min: estimate_walk_minutes(
-                            distance_meters as f64,
-                            WalkOptions {
-                                heavy_bags,
-                                raining,
-                            },
-                        ),
+                        duration_min: walk_dur,
                         wait_min: None,
                         fare_idr: [0, 0],
                         geometry: vec![from_stop.coord, to_stop.coord],
@@ -1173,6 +1357,7 @@ fn materialize_legs(
                         low_confidence_wait: None,
                         closed_warning: None,
                         deep_link: None,
+                        dipml: Some(walk_dipml.dipml),
                     });
                     leg_counter += 1;
                 }
@@ -1211,6 +1396,8 @@ fn materialize_legs(
                 deep_link_label: &request.destination.label,
                 is_origin: false,
             },
+            dipml,
+            dipml_ctx,
         ));
     }
 
@@ -1277,8 +1464,11 @@ fn signature_of_legs(legs: &[RouteLeg]) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_candidate(
     network: &TransitNetwork,
+    dipml: &DipmlTraffic,
+    dipml_ctx: &DipmlContext,
     id: String,
     legs: Vec<RouteLeg>,
     request: &RouteRequest,
@@ -1503,6 +1693,12 @@ fn evaluate_candidate(
             + if uses_moto { 80.0 } else { 0.0 }
             + if uses_mikro { 18.0 } else { 0.0 }
             + if uses_car { -12.0 } else { 0.0 };
+    } else if dipml_ctx.rain_tier == RainTier::Heavy {
+        // Gentle ranking bias for live BMKG heavy rain without adding false hard violations to user rules.
+        score += (stats.total_walk_meters as f64) / 120.0
+            + if uses_moto { 35.0 } else { 0.0 }
+            + if uses_mikro { 10.0 } else { 0.0 }
+            + if uses_car { -6.0 } else { 0.0 };
     }
     if conditions.contains(&ConditionId::HeavyBags) {
         score += (stats.total_walk_meters as f64) / 60.0
@@ -1564,6 +1760,9 @@ fn evaluate_candidate(
         None
     };
 
+    let dipml_res = dipml.summarize_route_dipml(&legs, dipml_ctx);
+    score += dipml_res.score_penalty;
+
     RouteOption {
         id,
         tier,
@@ -1576,6 +1775,7 @@ fn evaluate_candidate(
         tags: Vec::new(),
         score: (score * 10.0).round() / 10.0,
         summary_note,
+        dipml: Some(dipml_res.summary),
     }
 }
 
@@ -1682,10 +1882,11 @@ fn sort_routes(routes: &mut [RouteOption]) {
     });
 }
 
-/// Main personalized multimodal routing entrypoint backed by a prebuilt graph.
-pub fn route_trip_with_graph(
+/// Main personalized multimodal routing entrypoint backed by a prebuilt graph + DipML traffic dataset.
+pub fn route_trip_with_dipml(
     network: &TransitNetwork,
     graph: &RoutingGraph,
+    dipml: &DipmlTraffic,
     request: &RouteRequest,
 ) -> Result<RouteResponse, RouteValidationError> {
     if !is_finite_coord(request.origin.coord) {
@@ -1701,9 +1902,11 @@ pub fn route_trip_with_graph(
         return Err(RouteValidationError::OutOfJakarta("destination"));
     }
 
-    let hour = effective_hour(request.departure_hour)?;
-    let after_hours = is_after_hours_jakarta(hour);
+    let _ = effective_hour(request.departure_hour)?;
     let conditions: HashSet<ConditionId> = request.conditions.iter().copied().collect();
+    let dipml_ctx = build_dipml_context(request, &conditions);
+    let hour = dipml_ctx.hour;
+    let after_hours = is_after_hours_jakarta(hour);
     let conflict_notes = build_conflict_notes(&request.preferences, &conditions);
 
     let straight_dist = round_meters_u32(haversine_meters(
@@ -1713,6 +1916,17 @@ pub fn route_trip_with_graph(
 
     // Trivial same-spot trip fallback
     if straight_dist < 120 {
+        let walk_dipml = dipml.evaluate_leg_dipml(
+            TransitMode::Walk,
+            None,
+            &[request.origin.coord, request.destination.coord],
+            None,
+            &dipml_ctx,
+            0,
+            1,
+            0,
+            0,
+        );
         let walk_leg = RouteLeg {
             id: "direct-short-l0".to_string(),
             mode: TransitMode::Walk,
@@ -1733,9 +1947,12 @@ pub fn route_trip_with_graph(
             low_confidence_wait: None,
             closed_warning: None,
             deep_link: None,
+            dipml: Some(walk_dipml.dipml),
         };
         let mut option = evaluate_candidate(
             network,
+            dipml,
+            &dipml_ctx,
             "route-same-spot".to_string(),
             vec![walk_leg],
             request,
@@ -1757,10 +1974,27 @@ pub fn route_trip_with_graph(
     let mut candidate_legs: Vec<(String, Vec<RouteLeg>)> = Vec::new();
     let raining = conditions.contains(&ConditionId::Raining);
     let heavy_bags = conditions.contains(&ConditionId::HeavyBags);
-    let in_hurry = conditions.contains(&ConditionId::InHurry);
 
     // Family A: Direct walk (if under 2.8km)
     if straight_dist <= 2800 {
+        let walk_dur = estimate_walk_minutes(
+            straight_dist as f64,
+            WalkOptions {
+                heavy_bags,
+                raining,
+            },
+        );
+        let walk_dipml = dipml.evaluate_leg_dipml(
+            TransitMode::Walk,
+            None,
+            &[request.origin.coord, request.destination.coord],
+            None,
+            &dipml_ctx,
+            walk_dur[0],
+            walk_dur[1],
+            0,
+            0,
+        );
         candidate_legs.push((
             "walk-direct".to_string(),
             vec![RouteLeg {
@@ -1774,13 +2008,7 @@ pub fn route_trip_with_graph(
                 to_name: request.destination.label.clone(),
                 stop_count: None,
                 distance_meters: round_meters_u32((straight_dist as f64) * 1.18),
-                duration_min: estimate_walk_minutes(
-                    straight_dist as f64,
-                    WalkOptions {
-                        heavy_bags,
-                        raining,
-                    },
-                ),
+                duration_min: walk_dur,
                 wait_min: None,
                 fare_idr: [0, 0],
                 geometry: vec![request.origin.coord, request.destination.coord],
@@ -1789,17 +2017,21 @@ pub fn route_trip_with_graph(
                 low_confidence_wait: None,
                 closed_warning: None,
                 deep_link: None,
+                dipml: Some(walk_dipml.dipml),
             }],
         ));
     }
 
     // Family B: Direct Gojek/Grab options
-    let moto_direct = estimate_ojol_moto(
+    let moto_direct = build_ojol_estimate_with_dipml(
+        dipml,
+        &dipml_ctx,
+        AccessKind::OjolMoto,
         straight_dist as f64,
-        OjolMotoOptions {
-            in_hurry,
-            after_hours,
-        },
+        request.origin.coord,
+        request.destination.coord,
+        &conditions,
+        after_hours,
     );
     candidate_legs.push((
         "ojol-moto-direct".to_string(),
@@ -1827,15 +2059,19 @@ pub fn route_trip_with_graph(
                 &request.destination.label,
                 false,
             )),
+            dipml: Some(moto_direct.dipml),
         }],
     ));
 
-    let car_direct = estimate_ojol_car(
+    let car_direct = build_ojol_estimate_with_dipml(
+        dipml,
+        &dipml_ctx,
+        AccessKind::OjolCar,
         straight_dist as f64,
-        OjolCarOptions {
-            raining,
-            after_hours,
-        },
+        request.origin.coord,
+        request.destination.coord,
+        &conditions,
+        after_hours,
     );
     candidate_legs.push((
         "ojol-car-direct".to_string(),
@@ -1863,57 +2099,87 @@ pub fn route_trip_with_graph(
                 &request.destination.label,
                 true,
             )),
+            dipml: Some(car_direct.dipml),
         }],
     ));
+
+    // Precompute line-level flood penalty map once when active flood zones are present.
+    let mut line_flood_penalty: HashMap<usize, f64> = HashMap::new();
+    if !dipml_ctx.flood_zones.is_empty() {
+        for (line_idx, line) in network.lines().iter().enumerate() {
+            let pen = dipml.line_max_flood_penalty(line, &dipml_ctx);
+            if pen > 0.0 {
+                line_flood_penalty.insert(line_idx, pen);
+            }
+        }
+    }
 
     // Family C: Multimodal transit graph search across access combinations
     let walk_origin = build_access_options(
         network,
         graph,
+        dipml,
+        &dipml_ctx,
         request.origin.coord,
         AccessKind::Walk,
         &conditions,
         after_hours,
+        false,
     );
     let walk_dest = build_access_options(
         network,
         graph,
+        dipml,
+        &dipml_ctx,
         request.destination.coord,
         AccessKind::Walk,
         &conditions,
         after_hours,
+        true,
     );
     let moto_origin = build_access_options(
         network,
         graph,
+        dipml,
+        &dipml_ctx,
         request.origin.coord,
         AccessKind::OjolMoto,
         &conditions,
         after_hours,
+        false,
     );
     let moto_dest = build_access_options(
         network,
         graph,
+        dipml,
+        &dipml_ctx,
         request.destination.coord,
         AccessKind::OjolMoto,
         &conditions,
         after_hours,
+        true,
     );
     let car_origin = build_access_options(
         network,
         graph,
+        dipml,
+        &dipml_ctx,
         request.origin.coord,
         AccessKind::OjolCar,
         &conditions,
         after_hours,
+        false,
     );
     let car_dest = build_access_options(
         network,
         graph,
+        dipml,
+        &dipml_ctx,
         request.destination.coord,
         AccessKind::OjolCar,
         &conditions,
         after_hours,
+        true,
     );
 
     let mut access_combos: Vec<(&str, &[AccessOption], &[AccessOption])> = vec![
@@ -1948,14 +2214,25 @@ pub fn route_trip_with_graph(
             {
                 continue;
             }
-            let Some(found) =
-                search_graph(network, graph, origins, dests, profile, hour, after_hours)
-            else {
+            let Some(found) = search_graph(
+                network,
+                graph,
+                dipml,
+                &dipml_ctx,
+                &line_flood_penalty,
+                origins,
+                dests,
+                profile,
+                hour,
+                after_hours,
+            ) else {
                 continue;
             };
             let key = format!("{label}-{}", profile.id);
             let legs = materialize_legs(
                 network,
+                dipml,
+                &dipml_ctx,
                 &found,
                 request,
                 &conditions,
@@ -1976,6 +2253,8 @@ pub fn route_trip_with_graph(
         let sig = signature_of_legs(&legs);
         let evaluated = evaluate_candidate(
             network,
+            dipml,
+            &dipml_ctx,
             format!("route-{key}"),
             legs,
             request,
@@ -2055,6 +2334,15 @@ pub fn route_trip_with_graph(
         generated_at: now_iso_utc(),
         engine: ENGINE_ID.to_string(),
     })
+}
+
+/// Backwards-compatible wrapper using a neutral DipML dataset (for synthetic unit tests).
+pub fn route_trip_with_graph(
+    network: &TransitNetwork,
+    graph: &RoutingGraph,
+    request: &RouteRequest,
+) -> Result<RouteResponse, RouteValidationError> {
+    route_trip_with_dipml(network, graph, &DipmlTraffic::neutral(), request)
 }
 
 /// Convenience entrypoint building the static graph on the fly (useful for tests/CLI).
@@ -2229,7 +2517,12 @@ mod tests {
             },
             preferences: prefs,
             conditions,
+            day_of_week: None,
             departure_hour: Some(hour),
+            use_live_context: None,
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: None,
         }
     }
 
@@ -2311,7 +2604,12 @@ mod tests {
                 max_transfers: Some(2),
             },
             conditions: vec![],
+            day_of_week: None,
             departure_hour: Some(23.5),
+            use_live_context: None,
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: None,
         };
         let resp = route_trip(&net, &req).expect("ciganjur route ok");
         assert!(resp.is_after_hours);
@@ -2438,7 +2736,12 @@ mod tests {
                 destination: qt.destination.clone(),
                 preferences: DEFAULT_PREFERENCES,
                 conditions: vec![],
+                day_of_week: None,
                 departure_hour: Some(10.0),
+                use_live_context: None,
+                live_rain: None,
+                live_heavy_rain: None,
+                flood_zones: None,
             };
             let t0 = Instant::now();
             let resp = route_trip_with_graph(&net, &graph, &req).expect("quick trip route ok");
@@ -2484,7 +2787,12 @@ mod tests {
                 },
                 preferences: DEFAULT_PREFERENCES,
                 conditions: vec![],
+                day_of_week: None,
                 departure_hour: Some(10.0),
+                use_live_context: None,
+                live_rain: None,
+                live_heavy_rain: None,
+                flood_zones: None,
             };
             let t0 = Instant::now();
             let resp = route_trip_with_graph(&net, &graph, &req).expect("new corridor route ok");
@@ -2504,5 +2812,210 @@ mod tests {
         let krl_bogor = net.line("krl-bogor").expect("krl-bogor exists");
         assert!(is_line_open_at_hour(krl_bogor, 23.25));
         assert!(!is_line_open_at_hour(krl_bogor, 23.75));
+    }
+
+    #[test]
+    fn dipml_shifts_duration_and_ranking_across_wed_sun_cfd_rain_and_flood() {
+        use crate::models::{FloodSeverity, FloodZone, TrafficConfidence};
+
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
+        let graph = RoutingGraph::build(&net);
+        let dipml = DipmlTraffic::load_from_dir(&data_dir).expect("load dipml traffic");
+
+        let make_req = |origin: Coord,
+                        dest: Coord,
+                        dow: i32,
+                        hour: f64,
+                        conditions: Vec<ConditionId>,
+                        flood_zones: Option<Vec<FloodZone>>| RouteRequest {
+            origin: RouteEndpoint {
+                label: "Origin".to_string(),
+                coord: origin,
+                place_id: None,
+                is_pin_drop: None,
+            },
+            destination: RouteEndpoint {
+                label: "Dest".to_string(),
+                coord: dest,
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: DEFAULT_PREFERENCES,
+            conditions,
+            day_of_week: Some(dow),
+            departure_hour: Some(hour),
+            use_live_context: Some(true),
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones,
+        };
+
+        let gi = [106.8208, -6.1950];
+        let kota_tua = [106.8133, -6.1352];
+
+        // 1. Wed 18:00 vs Sun 18:00 on Thamrin/Sudirman (GI -> Kota Tua)
+        let wed = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(gi, kota_tua, 2, 18.0, vec![], None),
+        )
+        .expect("wed route ok");
+        let sun = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(gi, kota_tua, 6, 18.0, vec![], None),
+        )
+        .expect("sun route ok");
+
+        fn find_tj1(r: &RouteResponse) -> Option<&RouteOption> {
+            r.routes.iter().find(|opt| {
+                opt.legs.len() == 3
+                    && opt
+                        .legs
+                        .iter()
+                        .any(|l| l.line_id.as_deref() == Some("tj-1"))
+            })
+        }
+        fn find_car(r: &RouteResponse) -> Option<&RouteOption> {
+            r.routes
+                .iter()
+                .find(|opt| opt.id == "route-ojol-car-direct")
+        }
+
+        let wed_tj1 = find_tj1(&wed).expect("wed tj-1");
+        let sun_tj1 = find_tj1(&sun).expect("sun tj-1");
+        assert!(
+            wed_tj1.dipml.as_ref().unwrap().added_minutes
+                > sun_tj1.dipml.as_ref().unwrap().added_minutes,
+            "expected Wed 18:00 TJ 1 added minutes > Sun 18:00"
+        );
+        assert!(
+            wed_tj1.total_duration_min[1] > sun_tj1.total_duration_min[1],
+            "expected Wed 18:00 TJ 1 duration > Sun 18:00"
+        );
+
+        // 2. Wed 08:00 & 18:00 Ganjil-Genap flagged on ojol_car
+        let wed_am = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(gi, kota_tua, 2, 8.0, vec![], None),
+        )
+        .expect("wed 08:00 ok");
+        assert!(
+            find_car(&wed_am).expect("wed am car").legs[0]
+                .dipml
+                .as_ref()
+                .unwrap()
+                .is_ganjil_genap_active
+        );
+        assert!(
+            find_car(&wed).expect("wed pm car").legs[0]
+                .dipml
+                .as_ref()
+                .unwrap()
+                .is_ganjil_genap_active
+        );
+        assert!(
+            !find_car(&sun).expect("sun car").legs[0]
+                .dipml
+                .as_ref()
+                .unwrap()
+                .is_ganjil_genap_active
+        );
+
+        // 3. Sun 08:00 CFD flagging on Sudirman-Thamrin corridor
+        let cfd = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(gi, kota_tua, 6, 8.0, vec![], None),
+        )
+        .expect("sun 08:00 cfd ok");
+        let cfd_car = find_car(&cfd).expect("cfd car");
+        assert!(cfd_car.legs[0].dipml.as_ref().unwrap().is_cfd_active);
+        assert!(cfd_car.dipml.as_ref().unwrap().cfd_affected);
+
+        // 4. Rain slows GoCar clearly compared to dry Mon 08:00
+        let mon_dry = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(gi, kota_tua, 0, 8.0, vec![], None),
+        )
+        .expect("mon dry ok");
+        let mon_rain = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(gi, kota_tua, 0, 8.0, vec![ConditionId::Raining], None),
+        )
+        .expect("mon rain ok");
+        assert!(
+            find_car(&mon_rain).unwrap().total_duration_min[1]
+                > find_car(&mon_dry).unwrap().total_duration_min[1]
+        );
+
+        // 5. Mock moderate flood near Thamrin adds penalty to road legs, never to rail
+        let flood = FloodZone {
+            id: "mock-thamrin".to_string(),
+            name: "Thamrin Flood".to_string(),
+            severity: FloodSeverity::Moderate,
+            lat: -6.1950,
+            lng: 106.8208,
+            radius_km: 1.0,
+            polygon: None,
+        };
+        let flooded = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(gi, kota_tua, 2, 18.0, vec![], Some(vec![flood])),
+        )
+        .expect("flooded route ok");
+        let flooded_car = find_car(&flooded).expect("flooded car");
+        assert_eq!(
+            flooded_car.legs[0].dipml.as_ref().unwrap().flood_severity,
+            Some(FloodSeverity::Moderate)
+        );
+        assert!(flooded_car.total_duration_min[0] > find_car(&wed).unwrap().total_duration_min[0]);
+
+        // 6. Rail immunity + JAK 37 area_estimate
+        for opt in &flooded.routes {
+            for leg in &opt.legs {
+                if matches!(
+                    leg.mode,
+                    TransitMode::Mrt | TransitMode::Lrt | TransitMode::Krl
+                ) {
+                    let d = leg.dipml.as_ref().unwrap();
+                    assert_eq!(d.multiplier, 1.0);
+                    assert_eq!(d.added_minutes, 0);
+                    assert_eq!(d.confidence, TrafficConfidence::RailImmune);
+                    assert_eq!(d.flood_severity, None);
+                }
+            }
+        }
+        let jak37_line = net.line("jak-37").expect("jak-37 exists");
+        let ctx_wed = build_dipml_context(
+            &make_req(gi, kota_tua, 2, 18.0, vec![], None),
+            &HashSet::new(),
+        );
+        let jak37_eval = dipml.evaluate_leg_dipml(
+            jak37_line.mode,
+            Some(&jak37_line.id),
+            &jak37_line.paths[0],
+            Some(jak37_line),
+            &ctx_wed,
+            10,
+            14,
+            0,
+            0,
+        );
+        assert_eq!(jak37_eval.dipml.confidence, TrafficConfidence::AreaEstimate);
     }
 }

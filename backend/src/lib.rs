@@ -1,8 +1,10 @@
 pub mod config;
 pub mod data;
 pub mod db;
+pub mod dipml;
 pub mod error;
 pub mod geo;
+pub mod live_context;
 pub mod models;
 pub mod places;
 pub mod router;
@@ -26,7 +28,9 @@ use tower_http::trace::TraceLayer;
 use crate::config::AppConfig;
 use crate::data::{DataError, PlacesData, TransitNetwork};
 use crate::db::{DbError, ReportStore};
+use crate::dipml::DipmlTraffic;
 use crate::error::AppError;
+use crate::live_context::LiveContextService;
 use crate::places::{CuratedPlaceGeocoder, PlaceGeocoder};
 use crate::router::RoutingGraph;
 
@@ -74,6 +78,8 @@ pub struct AppState {
     pub version: String,
     pub network: Arc<TransitNetwork>,
     pub routing_graph: Arc<RoutingGraph>,
+    pub dipml: Arc<DipmlTraffic>,
+    pub live_context: LiveContextService,
     pub places: Arc<PlacesData>,
     pub geocoder: Arc<dyn PlaceGeocoder>,
     pub reports: ReportStore,
@@ -91,6 +97,26 @@ impl AppState {
         static_dir: Option<PathBuf>,
         allowed_origins: Vec<String>,
     ) -> Result<Self, StartupError> {
+        Self::new_with_dipml(
+            network,
+            DipmlTraffic::neutral(),
+            LiveContextService::new(),
+            places,
+            reports,
+            static_dir,
+            allowed_origins,
+        )
+    }
+
+    pub fn new_with_dipml(
+        network: TransitNetwork,
+        dipml: DipmlTraffic,
+        live_context: LiveContextService,
+        places: PlacesData,
+        reports: ReportStore,
+        static_dir: Option<PathBuf>,
+        allowed_origins: Vec<String>,
+    ) -> Result<Self, StartupError> {
         let routing_graph = RoutingGraph::build(&network);
         let geocoder: Arc<dyn PlaceGeocoder> = Arc::new(
             CuratedPlaceGeocoder::from_places_and_network(&places, &network),
@@ -102,6 +128,8 @@ impl AppState {
             version: env!("CARGO_PKG_VERSION").to_string(),
             network: Arc::new(network),
             routing_graph: Arc::new(routing_graph),
+            dipml: Arc::new(dipml),
+            live_context,
             places: Arc::new(places),
             geocoder,
             reports,
@@ -115,12 +143,15 @@ impl AppState {
     pub fn from_config(config: &AppConfig) -> Result<Self, StartupError> {
         let network = TransitNetwork::load_from_dir(&config.data_dir)?;
         network.validate()?;
+        let dipml = DipmlTraffic::load_from_dir(&config.data_dir)?;
         let places = PlacesData::load_from_dir(&config.data_dir)?;
         places.validate()?;
         let reports = ReportStore::open(&config.db_path)?;
 
-        Self::new(
+        Self::new_with_dipml(
             network,
+            dipml,
+            LiveContextService::new(),
             places,
             reports,
             config.static_dir.clone(),
@@ -137,6 +168,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/network", get(routes::get_network))
         .route("/api/places", get(routes::get_places))
         .route("/api/places/search", get(routes::search_places))
+        .route("/api/context", get(routes::get_context))
         .route("/api/route", post(routes::post_route))
         .route(
             "/api/reports",

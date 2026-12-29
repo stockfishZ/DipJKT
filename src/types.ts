@@ -98,7 +98,96 @@ export interface RouteRequest {
   destination: RouteEndpoint;
   preferences: Preferences;
   conditions: ConditionId[];
+  /** Day of week in WIB (0 = Mon .. 6 = Sun). Omit for live "Now". */
+  dayOfWeek?: number;
+  /** Departure hour in WIB (0..23.99). Omit for live "Now". */
   departureHour?: number;
+  /** Whether to incorporate live BMKG/PetaBencana signals when supplied (default true). */
+  useLiveContext?: boolean;
+  liveRain?: boolean;
+  liveHeavyRain?: boolean;
+  floodZones?: FloodZone[];
+}
+
+export type TrafficLevel = 'clear' | 'moderate' | 'heavy' | 'severe';
+
+export type TrafficConfidence =
+  | 'road_data'
+  | 'partial_road'
+  | 'area_estimate'
+  | 'rail_immune';
+
+export type FloodSeverity = 'unknown' | 'minor' | 'moderate' | 'severe';
+
+export interface FloodZone {
+  id: string;
+  name: string;
+  severity: FloodSeverity;
+  lat: number;
+  lng: number;
+  radiusKm: number;
+  /** Optional GeoJSON-style rings in [lng, lat] order. */
+  polygon?: [number, number][][];
+}
+
+export interface LiveWeather {
+  available: boolean;
+  provider: 'BMKG';
+  areaName: string;
+  condition: string;
+  weatherCode: number | null;
+  tempC: number | null;
+  humidityPct: number | null;
+  isRaining: boolean;
+  isHeavyRain: boolean;
+  observedAt: string | null;
+  attribution: string;
+}
+
+export interface LiveFloods {
+  available: boolean;
+  provider: 'PetaBencana.id';
+  activeCount: number;
+  maxSeverity: FloodSeverity;
+  zones: FloodZone[];
+  attribution: string;
+}
+
+export interface LiveContext {
+  source: 'backend' | 'direct' | 'offline';
+  fetchedAt: string | null;
+  weather: LiveWeather | null;
+  floods: LiveFloods | null;
+  errors?: string[];
+}
+
+export interface DipmlLegInfo {
+  multiplier: number;
+  addedMinutes: number;
+  jamFactor: number;
+  level: TrafficLevel;
+  confidence: TrafficConfidence;
+  coveragePct: number;
+  isGanjilGenapActive: boolean;
+  isCfdActive: boolean;
+  floodSeverity: FloodSeverity | null;
+  notes: string[];
+}
+
+export interface DipmlRouteSummary {
+  dayOfWeek: number;
+  departureHour: number;
+  overallLevel: TrafficLevel;
+  confidence: TrafficConfidence;
+  addedMinutes: number;
+  railImmune: boolean;
+  ganjilGenapAffected: boolean;
+  cfdAffected: boolean;
+  floodSeverity: FloodSeverity | null;
+  rainAdjusted: boolean;
+  liveWeatherUsed: boolean;
+  sourceLabel: 'road_data' | 'mixed' | 'area_estimate' | 'rail_immune';
+  highlights: string[];
 }
 
 export interface DeepLink {
@@ -127,6 +216,7 @@ export interface RouteLeg {
   lowConfidenceWait?: boolean;
   closedWarning?: boolean;
   deepLink?: DeepLink;
+  dipml?: DipmlLegInfo;
 }
 
 export type RuleKey =
@@ -161,6 +251,7 @@ export interface RouteOption {
   tags: RouteTag[];
   score: number;
   summaryNote?: LocalizedText;
+  dipml?: DipmlRouteSummary;
 }
 
 export interface RouteResponse {

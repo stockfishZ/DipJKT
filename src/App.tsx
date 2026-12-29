@@ -22,6 +22,8 @@ import { PreferencesDrawer } from './components/modals/PreferencesDrawer';
 import { ReportModal } from './components/modals/ReportModal';
 import { TutorialDrawer } from './components/modals/TutorialDrawer';
 import { ConditionChips } from './components/planner/ConditionChips';
+import { DipmlTimePicker } from './components/planner/DipmlTimePicker';
+import { LiveContextPill } from './components/planner/LiveContextPill';
 import { RouteDetail } from './components/planner/RouteDetail';
 import { RouteList } from './components/planner/RouteList';
 import { SearchBar } from './components/planner/SearchBar';
@@ -38,6 +40,11 @@ import {
   routeTripApi,
 } from './lib/api';
 import {
+  LIVE_CONTEXT_TTL_MS,
+  fetchLiveContext,
+  loadCachedLiveContext,
+} from './lib/liveContext';
+import {
   clearRecentTrips,
   loadLang,
   loadMistakeReports,
@@ -52,13 +59,27 @@ import type {
   ConditionId,
   Coord,
   Lang,
+  LiveContext,
   Preferences,
   RouteEndpoint,
   RouteOption,
+  RouteRequest,
   RouteResponse,
   Stop,
   TransitLine,
 } from './types';
+
+const AUTO_LIVE_RAIN_STORAGE_KEY = 'dipjkt_auto_live_rain_v1';
+
+function loadAutoLiveRain(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return true;
+    const raw = window.localStorage.getItem(AUTO_LIVE_RAIN_STORAGE_KEY);
+    return raw === null ? true : raw !== 'false';
+  } catch {
+    return true;
+  }
+}
 
 type BackendStatus = 'checking' | 'connected' | 'offline';
 
@@ -158,6 +179,11 @@ export default function App() {
   const [origin, setOrigin] = useState<RouteEndpoint | null>(null);
   const [destination, setDestination] = useState<RouteEndpoint | null>(null);
   const [conditions, setConditions] = useState<ConditionId[]>([]);
+  const [selectedDayOfWeek, setSelectedDayOfWeek] = useState<number | null>(null);
+  const [selectedHour, setSelectedHour] = useState<number | null>(null);
+  const [autoLiveRain, setAutoLiveRain] = useState<boolean>(() => loadAutoLiveRain());
+  const [liveContext, setLiveContext] = useState<LiveContext | null>(() => loadCachedLiveContext());
+  const [liveContextLoading, setLiveContextLoading] = useState(false);
   const [enabledModes, setEnabledModes] = useState<Set<FilterableTransitMode>>(
     () => new Set<FilterableTransitMode>(TRANSIT_FILTER_MODES),
   );
@@ -287,6 +313,63 @@ export default function App() {
 
   const isBackendOffline = backendStatus === 'offline';
 
+  // Fetch free live BMKG weather + PetaBencana flood context on mount & every 15 min
+  const handleRefreshLiveContext = useCallback(() => {
+    setLiveContextLoading(true);
+    void fetchLiveContext({ force: true })
+      .then((ctx) => {
+        setLiveContext(ctx);
+      })
+      .finally(() => {
+        setLiveContextLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (isOffline) return;
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const loadCtx = (force: boolean) => {
+      setLiveContextLoading(true);
+      void fetchLiveContext({ signal: controller.signal, force })
+        .then((ctx) => {
+          if (!cancelled) setLiveContext(ctx);
+        })
+        .finally(() => {
+          if (!cancelled) setLiveContextLoading(false);
+        });
+    };
+
+    loadCtx(false);
+    const interval = window.setInterval(() => loadCtx(true), LIVE_CONTEXT_TTL_MS);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(interval);
+    };
+  }, [isOffline]);
+
+  const handleToggleAutoLiveRain = useCallback((next: boolean) => {
+    setAutoLiveRain(next);
+    setSelectedRouteId(null);
+    try {
+      window.localStorage.setItem(AUTO_LIVE_RAIN_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore private-mode storage errors
+    }
+  }, []);
+
+  const handleChangeDepartureSlot = useCallback(
+    (next: { dayOfWeek: number | null; hour: number | null }) => {
+      setSelectedDayOfWeek(next.dayOfWeek);
+      setSelectedHour(next.hour);
+      setSelectedRouteId(null);
+    },
+    [],
+  );
+
   // Cancel pin drop or mobile search overlay on Escape
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -311,6 +394,17 @@ export default function App() {
   const sameEndpoint = Boolean(
     origin && destination && haversineMeters(origin.coord, destination.coord) < 40,
   );
+  const liveRainAvailable = Boolean(autoLiveRain && liveContext?.weather?.available);
+  const liveRainFlag = liveRainAvailable ? Boolean(liveContext?.weather?.isRaining) : undefined;
+  const liveHeavyRainFlag = liveRainAvailable ? Boolean(liveContext?.weather?.isHeavyRain) : undefined;
+  const activeFloodZones = useMemo(
+    () => (liveContext?.floods?.available ? liveContext.floods.zones : []),
+    [liveContext],
+  );
+  const floodZonesKey = useMemo(
+    () => activeFloodZones.map((z) => `${z.id}:${z.severity}`).join('|'),
+    [activeFloodZones],
+  );
 
   useEffect(() => {
     if (!origin || !destination || sameEndpoint) {
@@ -321,11 +415,19 @@ export default function App() {
       return;
     }
 
-    const request = {
+    const request: RouteRequest = {
       origin,
       destination,
       preferences,
       conditions,
+      ...(selectedDayOfWeek !== null && selectedHour !== null
+        ? { dayOfWeek: selectedDayOfWeek, departureHour: selectedHour }
+        : {}),
+      useLiveContext: autoLiveRain,
+      ...(liveRainAvailable
+        ? { liveRain: liveRainFlag, liveHeavyRain: liveHeavyRainFlag }
+        : {}),
+      ...(activeFloodZones.length > 0 ? { floodZones: activeFloodZones } : {}),
     };
 
     const runLocalFallback = () => {
@@ -395,7 +497,23 @@ export default function App() {
     return () => {
       controller.abort();
     };
-  }, [origin, destination, sameEndpoint, preferences, conditions, isOffline, isBackendOffline]);
+  }, [
+    origin,
+    destination,
+    sameEndpoint,
+    preferences,
+    conditions,
+    selectedDayOfWeek,
+    selectedHour,
+    autoLiveRain,
+    liveRainAvailable,
+    liveRainFlag,
+    liveHeavyRainFlag,
+    floodZonesKey,
+    activeFloodZones,
+    isOffline,
+    isBackendOffline,
+  ]);
 
   const routeFailed = routeErrorKind === 'generic';
   const routeOutOfJakarta = routeErrorKind === 'outOfJakarta';
@@ -667,10 +785,10 @@ export default function App() {
     [isDesktop, sheetSnap],
   );
 
-  // Sheet dimensions for mobile (<1024px): clean stop right below ConditionChips when collapsed (zero sliced cards!)
+  // Sheet dimensions for mobile (<1024px): clean stop right below DipML + ConditionChips when collapsed (zero sliced cards!)
   const sheetHeights = useMemo(() => {
-    const collapsed = 128;
-    const half = Math.max(290, Math.min(Math.round(viewportH * 0.48), viewportH - 180));
+    const collapsed = 176;
+    const half = Math.max(320, Math.min(Math.round(viewportH * 0.5), viewportH - 180));
     const expanded = Math.max(360, viewportH - 86);
     return { collapsed, half, expanded };
   }, [viewportH]);
@@ -888,6 +1006,7 @@ export default function App() {
           gpsStatus={gpsStatus}
           leftInsetPx={isDesktop && panelOpen ? 452 : 0}
           bottomInsetPx={isDesktop || !hasBothEndpoints ? 0 : currentSheetHeight}
+          floodZones={activeFloodZones}
         />
       </div>
 
@@ -895,7 +1014,7 @@ export default function App() {
       {isOffline && (
         <div
           role="status"
-          className="fixed left-1/2 top-[160px] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-warn/30 bg-warn-bg px-3.5 py-1.5 text-[12px] font-semibold text-warn lg:top-4"
+          className="fixed left-1/2 top-[174px] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-warn/30 bg-warn-bg px-3.5 py-1.5 text-[12px] font-semibold text-warn lg:top-4"
           style={{ boxShadow: 'var(--shadow-float)' }}
         >
           <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -988,6 +1107,21 @@ export default function App() {
                         if (origin && destination && !sameEndpoint) setDetailRouteId(null);
                       }}
                     />
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <DipmlTimePicker
+                        dayOfWeek={selectedDayOfWeek}
+                        hour={selectedHour}
+                        onChange={handleChangeDepartureSlot}
+                      />
+                      <LiveContextPill
+                        context={liveContext}
+                        loading={liveContextLoading}
+                        autoLiveRain={autoLiveRain}
+                        onToggleAutoLiveRain={handleToggleAutoLiveRain}
+                        onRefresh={handleRefreshLiveContext}
+                      />
+                    </div>
 
                     <ConditionChips
                       active={conditions}
@@ -1263,6 +1397,28 @@ export default function App() {
                         : t('search.nextStepOrigin')}
                     </div>
                   )}
+
+                  {/* Compact live context & departure time strip while idle on mobile */}
+                  {!hasBothEndpoints && (
+                    <div className="flex w-full min-w-0 items-center gap-1.5">
+                      <DipmlTimePicker
+                        dayOfWeek={selectedDayOfWeek}
+                        hour={selectedHour}
+                        onChange={handleChangeDepartureSlot}
+                        compact
+                      />
+                      <div className="min-w-0 flex-1 flex justify-end">
+                        <LiveContextPill
+                          context={liveContext}
+                          loading={liveContextLoading}
+                          autoLiveRain={autoLiveRain}
+                          onToggleAutoLiveRain={handleToggleAutoLiveRain}
+                          onRefresh={handleRefreshLiveContext}
+                          compact
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -1408,8 +1564,24 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Condition chips always 1-tap reachable at top of sheet */}
-                <div className="shrink-0 border-b border-line px-3 pb-2.5">
+                {/* Departure time, live weather/floods & condition chips always reachable at top of sheet */}
+                <div className="flex shrink-0 flex-col gap-2 border-b border-line px-3 pb-2.5">
+                  <div className="no-scrollbar -mx-1.5 -my-1.5 flex items-center gap-1.5 overflow-x-auto px-1.5 py-1.5">
+                    <DipmlTimePicker
+                      dayOfWeek={selectedDayOfWeek}
+                      hour={selectedHour}
+                      onChange={handleChangeDepartureSlot}
+                      compact
+                    />
+                    <LiveContextPill
+                      context={liveContext}
+                      loading={liveContextLoading}
+                      autoLiveRain={autoLiveRain}
+                      onToggleAutoLiveRain={handleToggleAutoLiveRain}
+                      onRefresh={handleRefreshLiveContext}
+                      compact
+                    />
+                  </div>
                   <ConditionChips
                     active={conditions}
                     onToggle={handleToggleCondition}
@@ -1469,7 +1641,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-            className="fixed left-1/2 top-[160px] z-[60] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-full bg-ink px-4 py-2 text-[12.5px] font-semibold text-card lg:left-auto lg:right-3.5 lg:top-[76px] lg:translate-x-0"
+            className="fixed left-1/2 top-[174px] z-[60] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-full bg-ink px-4 py-2 text-[12.5px] font-semibold text-card lg:left-auto lg:right-3.5 lg:top-[76px] lg:translate-x-0"
             style={{ boxShadow: 'var(--shadow-panel)' }}
           >
             {toast}

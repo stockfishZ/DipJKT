@@ -1,6 +1,7 @@
 import type {
   ApiErrorBody,
   HealthResponse,
+  LiveContext,
   PlaceSearchResponse,
   PlacesPayload,
   ReportCountResponse,
@@ -180,13 +181,45 @@ export function searchPlacesApi(
   });
 }
 
+export function fetchContextApi(signal?: AbortSignal): Promise<LiveContext> {
+  return fetchJson<LiveContext>('/context', { signal, timeoutMs: 6000 });
+}
+
+function buildRouteRequestBody(request: RouteRequest): RouteRequest {
+  const body: RouteRequest = {
+    origin: request.origin,
+    destination: request.destination,
+    preferences: request.preferences,
+    conditions: request.conditions,
+  };
+  if (request.dayOfWeek !== undefined && Number.isFinite(request.dayOfWeek)) {
+    body.dayOfWeek = ((Math.floor(request.dayOfWeek) % 7) + 7) % 7;
+  }
+  if (request.departureHour !== undefined && Number.isFinite(request.departureHour)) {
+    body.departureHour = ((request.departureHour % 24) + 24) % 24;
+  }
+  if (request.useLiveContext !== undefined) {
+    body.useLiveContext = request.useLiveContext;
+  }
+  if (request.liveRain !== undefined) {
+    body.liveRain = request.liveRain;
+  }
+  if (request.liveHeavyRain !== undefined) {
+    body.liveHeavyRain = request.liveHeavyRain;
+  }
+  if (Array.isArray(request.floodZones) && request.floodZones.length > 0) {
+    body.floodZones = request.floodZones;
+  }
+  return body;
+}
+
 export function routeTripApi(
   request: RouteRequest,
   signal?: AbortSignal,
 ): Promise<RouteResponse> {
   return fetchJson<RouteResponse>('/route', {
     method: 'POST',
-    body: request,
+    body: buildRouteRequestBody(request),
     signal,
     timeoutMs: 6000,
   });

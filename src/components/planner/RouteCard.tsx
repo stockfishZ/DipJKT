@@ -4,9 +4,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronRight,
+  CloudRain,
   Footprints,
   Moon,
   Repeat2,
+  TrainFront,
+  Waves,
 } from 'lucide-react';
 import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
 import type { Lang, RouteOption } from '../../types';
@@ -52,6 +55,37 @@ export function RouteCard({
   const hasHardViolation = route.violations.some((v) => v.severity === 'hard');
   const firstViolation = route.violations[0];
   const extraViolations = Math.max(0, route.violations.length - 1);
+  const dipml = route.dipml;
+  const showRailSkipsJam = Boolean(
+    dipml &&
+      dipml.railImmune &&
+      (dipml.overallLevel === 'heavy' || dipml.overallLevel === 'severe'),
+  );
+  const trafficLevelLabel = dipml
+    ? showRailSkipsJam
+      ? t('dipml.levels.railSkips')
+      : dipml.addedMinutes > 0 && dipml.overallLevel !== 'clear'
+        ? t('dipml.levels.withAdded', {
+            level: t(`dipml.levels.${dipml.overallLevel}`),
+            min: dipml.addedMinutes,
+          })
+        : t(`dipml.levels.${dipml.overallLevel}`)
+    : null;
+  const trafficTone = !dipml
+    ? ''
+    : showRailSkipsJam
+      ? 'bg-[#e6eef3] text-[#1d4058]'
+      : dipml.overallLevel === 'severe'
+        ? 'bg-danger-bg text-danger'
+        : dipml.overallLevel === 'heavy'
+          ? 'bg-[#faeedc] text-[#92400e]'
+          : dipml.overallLevel === 'moderate'
+            ? 'bg-warn-bg text-warn'
+            : 'bg-ok-bg text-ok';
+  const showConfidenceShort = Boolean(
+    dipml && !showRailSkipsJam && dipml.sourceLabel !== 'rail_immune',
+  );
+  const hasFlood = Boolean(dipml?.floodSeverity && dipml.floodSeverity !== 'unknown');
 
   return (
     <motion.button
@@ -113,6 +147,56 @@ export function RouteCard({
           </span>
         )}
       </div>
+
+      {/* Row 3b: Compact DipML traffic & live context row */}
+      {dipml && trafficLevelLabel && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 leading-tight tabular-nums ${trafficTone}`}
+          >
+            {showRailSkipsJam && (
+              <TrainFront className="h-3 w-3 shrink-0" aria-hidden="true" />
+            )}
+            <span>{trafficLevelLabel}</span>
+          </span>
+
+          {dipml.ganjilGenapAffected && (
+            <span className="inline-flex items-center rounded-full bg-[#faeedc] px-2 py-0.5 leading-tight text-[#8a4a04]">
+              {t('dipml.badges.ggHours')}
+            </span>
+          )}
+
+          {dipml.cfdAffected && (
+            <span className="inline-flex items-center rounded-full bg-[#faeedc] px-2 py-0.5 leading-tight text-[#8a4a04]">
+              {t('dipml.badges.cfd')}
+            </span>
+          )}
+
+          {hasFlood && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-2 py-0.5 leading-tight text-danger">
+              <Waves className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{t('dipml.badges.floodNearby')}</span>
+            </span>
+          )}
+
+          {dipml.rainAdjusted && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#e6eef3] px-2 py-0.5 leading-tight text-[#1d4058]">
+              <CloudRain className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>
+                {dipml.liveWeatherUsed
+                  ? t('dipml.badges.liveRain')
+                  : t('dipml.badges.rainAdj')}
+              </span>
+            </span>
+          )}
+
+          {showConfidenceShort && (
+            <span className="ml-auto text-[10.5px] font-medium text-muted">
+              {t(`dipml.confidence.${dipml.sourceLabel}_short`)}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Row 4: Tags + Match / Broken-rule badge */}
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5">

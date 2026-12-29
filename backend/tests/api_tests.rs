@@ -4,6 +4,8 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use dipjkt_backend::data::{PlacesData, TransitNetwork};
 use dipjkt_backend::db::ReportStore;
+use dipjkt_backend::dipml::DipmlTraffic;
+use dipjkt_backend::live_context::LiveContextService;
 use dipjkt_backend::{build_app, AppState};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -17,12 +19,19 @@ fn test_state(db_path: &Path, static_dir: Option<PathBuf>) -> (AppState, PlacesD
     let data_dir = canonical_data_dir();
     let network = TransitNetwork::load_from_dir(&data_dir).expect("load transit network");
     network.validate().expect("validate transit network");
+    let dipml = DipmlTraffic::load_from_dir(&data_dir).expect("load dipml traffic");
+    let live_context = LiveContextService::with_urls(
+        "http://127.0.0.1:1/bmkg".to_string(),
+        "http://127.0.0.1:1/pb".to_string(),
+    );
     let places = PlacesData::load_from_dir(&data_dir).expect("load places");
     places.validate().expect("validate places");
     let places_copy = places.clone();
     let store = ReportStore::open(db_path).expect("open sqlite store");
-    let state = AppState::new(
+    let state = AppState::new_with_dipml(
         network,
+        dipml,
+        live_context,
         places,
         store,
         static_dir,
@@ -601,4 +610,156 @@ async fn unknown_api_returns_json_404_and_spa_fallback_serves_static_files() {
         ct.contains("javascript"),
         "expected JS MIME type for .mjs worker, got '{ct}'"
     );
+}
+
+#[tokio::test]
+async fn context_fallback_and_dipml_route_fields() {
+    use dipjkt_backend::models::{
+        FloodSeverity, FloodZone, LiveContext, LiveContextSource, LiveFloods, LiveWeather,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, places) = test_state(&dir.path().join("dipjkt.db"), None);
+    let app = build_app(state.clone());
+
+    // 1. Offline /api/context returns honest unavailable fallback (no network required)
+    let (status, _, ctx) = send_json(app.clone(), Method::GET, "/api/context", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ctx["source"], "offline");
+    assert!(ctx["weather"].is_null());
+    assert!(ctx["floods"].is_null());
+    assert_eq!(ctx["errors"].as_array().expect("errors").len(), 2);
+
+    // 2. Wed 18:00 vs Sun 18:00 vs Sun 08:00 CFD on GI -> Kota Tua
+    let gi = place_endpoint(&places, "place-gi");
+    let kota_tua = place_endpoint(&places, "place-kota-tua");
+
+    let wed_req = json!({
+        "origin": gi,
+        "destination": kota_tua,
+        "preferences": default_prefs(),
+        "conditions": [],
+        "dayOfWeek": 2,
+        "departureHour": 18
+    });
+    let (status, _, wed) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(wed_req.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let wed_car = wed["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("wed car");
+    assert_eq!(wed_car["dipml"]["ganjilGenapAffected"], true);
+    assert_eq!(wed_car["legs"][0]["dipml"]["isGanjilGenapActive"], true);
+
+    let sun_req = json!({
+        "origin": gi,
+        "destination": kota_tua,
+        "preferences": default_prefs(),
+        "conditions": [],
+        "dayOfWeek": 6,
+        "departureHour": 18
+    });
+    let (status, _, sun) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(sun_req.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let sun_car = sun["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("sun car");
+    assert_eq!(sun_car["dipml"]["ganjilGenapAffected"], false);
+    assert!(
+        wed_car["totalDurationMin"][1].as_u64().unwrap()
+            > sun_car["totalDurationMin"][1].as_u64().unwrap()
+    );
+
+    let cfd_req = json!({
+        "origin": gi,
+        "destination": kota_tua,
+        "preferences": default_prefs(),
+        "conditions": [],
+        "dayOfWeek": 6,
+        "departureHour": 8
+    });
+    let (status, _, cfd) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(cfd_req.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cfd_car = cfd["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("cfd car");
+    assert_eq!(cfd_car["dipml"]["cfdAffected"], true);
+
+    // 3. Cached live context enriches POST /api/route non-blockingly when caller omits fields
+    state
+        .live_context
+        .set_cached(LiveContext {
+            source: LiveContextSource::Backend,
+            fetched_at: Some("2026-12-29T12:00:00Z".to_string()),
+            weather: Some(LiveWeather {
+                available: true,
+                provider: "BMKG".to_string(),
+                area_name: "Jakarta Pusat".to_string(),
+                condition: "Heavy Rain".to_string(),
+                weather_code: Some(63),
+                temp_c: Some(26.0),
+                humidity_pct: Some(90.0),
+                is_raining: true,
+                is_heavy_rain: true,
+                observed_at: None,
+                attribution: "BMKG".to_string(),
+            }),
+            floods: Some(LiveFloods {
+                available: true,
+                provider: "PetaBencana.id".to_string(),
+                active_count: 1,
+                max_severity: FloodSeverity::Moderate,
+                zones: vec![FloodZone {
+                    id: "z-1".to_string(),
+                    name: "Thamrin Flood".to_string(),
+                    severity: FloodSeverity::Moderate,
+                    lat: -6.1950,
+                    lng: 106.8208,
+                    radius_km: 0.8,
+                    polygon: None,
+                }],
+                attribution: "PetaBencana.id".to_string(),
+            }),
+            errors: None,
+        })
+        .await;
+
+    let (status, _, enriched) =
+        send_json(app, Method::POST, "/api/route", Some(sun_req.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    let enriched_car = enriched["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("enriched car");
+    assert_eq!(enriched_car["dipml"]["liveWeatherUsed"], true);
+    assert_eq!(enriched_car["dipml"]["rainAdjusted"], true);
+    assert_eq!(enriched_car["dipml"]["floodSeverity"], "moderate");
 }

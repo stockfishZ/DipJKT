@@ -11,11 +11,12 @@ import {
   Map as MapLibreMap,
   Marker,
   setWorkerUrl,
+  type GeoJSONSource,
   type MapLayerMouseEvent,
 } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { MapPin, Navigation, X } from 'lucide-react';
-import type { Coord, RouteEndpoint, RouteOption, Stop, TransitLine } from '../../types';
+import type { Coord, FloodZone, RouteEndpoint, RouteOption, Stop, TransitLine } from '../../types';
 import { MapControls } from './MapControls';
 import {
   isRoadRoutableMode,
@@ -30,6 +31,7 @@ import {
   JAKARTA_MAX_BOUNDS,
   JAKARTA_MAX_ZOOM,
   JAKARTA_MIN_ZOOM,
+  LAYER_IDS,
   MAP_STYLE_URLS,
   MODE_COLORS,
   MODE_SHORT_LABELS,
@@ -68,6 +70,164 @@ export interface TransitMapProps {
   gpsStatus?: 'idle' | 'loading' | 'error';
   leftInsetPx?: number;
   bottomInsetPx?: number;
+  floodZones?: FloodZone[];
+}
+
+const FLOOD_SOURCE_ID = 'dipml-floods-src';
+const FLOOD_FILL_LAYER_ID = 'dipml-floods-fill';
+const FLOOD_OUTLINE_LAYER_ID = 'dipml-floods-outline';
+
+interface FloodFeatureCollection {
+  type: 'FeatureCollection';
+  features: Array<{
+    type: 'Feature';
+    geometry: {
+      type: 'Polygon';
+      coordinates: [number, number][][];
+    };
+    properties: {
+      id: string;
+      name: string;
+      severity: string;
+    };
+  }>;
+}
+
+function buildCircleRing(lng: number, lat: number, radiusKm: number, segments = 24): [number, number][] {
+  const safeRadius = Math.max(0.25, radiusKm);
+  const latDeg = safeRadius / 111.32;
+  const lngDeg = safeRadius / (111.32 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+  const ring: [number, number][] = [];
+  for (let i = 0; i <= segments; i++) {
+    const theta = (i / segments) * Math.PI * 2;
+    ring.push([
+      Number((lng + Math.cos(theta) * lngDeg).toFixed(5)),
+      Number((lat + Math.sin(theta) * latDeg).toFixed(5)),
+    ]);
+  }
+  return ring;
+}
+
+function buildFloodZonesGeoJson(zones: FloodZone[] | undefined): FloodFeatureCollection {
+  if (!zones || zones.length === 0) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+  const features: FloodFeatureCollection['features'] = [];
+  for (const zone of zones) {
+    if (!Number.isFinite(zone.lat) || !Number.isFinite(zone.lng)) continue;
+    let rings: [number, number][][] | null = null;
+    if (Array.isArray(zone.polygon) && zone.polygon.length > 0) {
+      const validRings = zone.polygon
+        .filter((ring) => Array.isArray(ring) && ring.length >= 3)
+        .map((ring) => {
+          const pts = ring.filter(
+            (pt): pt is [number, number] =>
+              Array.isArray(pt) &&
+              pt.length >= 2 &&
+              Number.isFinite(pt[0]) &&
+              Number.isFinite(pt[1]),
+          );
+          if (pts.length < 3) return null;
+          const first = pts[0];
+          const last = pts[pts.length - 1];
+          if (first[0] !== last[0] || first[1] !== last[1]) {
+            return [...pts, [first[0], first[1]] as [number, number]];
+          }
+          return pts;
+        })
+        .filter((r): r is [number, number][] => r !== null && r.length >= 4);
+      if (validRings.length > 0) rings = validRings;
+    }
+    if (!rings) {
+      rings = [buildCircleRing(zone.lng, zone.lat, zone.radiusKm)];
+    }
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Polygon', coordinates: rings },
+      properties: {
+        id: zone.id,
+        name: zone.name,
+        severity: zone.severity,
+      },
+    });
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+function syncFloodZonesLayer(map: MapLibreMap, data: FloodFeatureCollection): void {
+  const existing = map.getSource(FLOOD_SOURCE_ID) as GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(data as never);
+    return;
+  }
+  if (data.features.length === 0) return;
+
+  map.addSource(FLOOD_SOURCE_ID, {
+    type: 'geojson',
+    data: data as never,
+  });
+
+  const beforeId = map.getLayer(LAYER_IDS.linesCasingRail)
+    ? LAYER_IDS.linesCasingRail
+    : map.getLayer(LAYER_IDS.activeConnectors)
+      ? LAYER_IDS.activeConnectors
+      : undefined;
+
+  if (!map.getLayer(FLOOD_FILL_LAYER_ID)) {
+    map.addLayer(
+      {
+        id: FLOOD_FILL_LAYER_ID,
+        type: 'fill',
+        source: FLOOD_SOURCE_ID,
+        paint: {
+          'fill-color': [
+            'match',
+            ['get', 'severity'],
+            'severe',
+            '#b93a32',
+            'moderate',
+            '#b93a32',
+            '#b45309',
+          ],
+          'fill-opacity': [
+            'match',
+            ['get', 'severity'],
+            'severe',
+            0.24,
+            'moderate',
+            0.16,
+            0.13,
+          ],
+        },
+      },
+      beforeId,
+    );
+  }
+
+  if (!map.getLayer(FLOOD_OUTLINE_LAYER_ID)) {
+    map.addLayer(
+      {
+        id: FLOOD_OUTLINE_LAYER_ID,
+        type: 'line',
+        source: FLOOD_SOURCE_ID,
+        paint: {
+          'line-color': [
+            'match',
+            ['get', 'severity'],
+            'severe',
+            '#9f2222',
+            'moderate',
+            '#b93a32',
+            '#a16207',
+          ],
+          'line-width': 1.8,
+          'line-opacity': 0.65,
+          'line-dasharray': [2, 2],
+        },
+      },
+      beforeId,
+    );
+  }
 }
 
 const STYLE_LOAD_TIMEOUT_MS = 6500;
@@ -152,6 +312,7 @@ export function TransitMap({
   gpsStatus = 'idle',
   leftInsetPx = 0,
   bottomInsetPx = 0,
+  floodZones,
 }: TransitMapProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -240,12 +401,14 @@ export function TransitMap({
     () => buildActiveRouteGeoJson(selectedRoute, activeSnappedLegs),
     [selectedRoute, activeSnappedLegs],
   );
+  const floodGeoJson = useMemo(() => buildFloodZonesGeoJson(floodZones), [floodZones]);
 
   const latestDataRef = useRef({
     linesGeoJson,
     mikroLoopsGeoJson,
     stopsGeoJson,
     activeRouteGeo,
+    floodGeoJson,
     enabledModes,
     hasActiveRoute: Boolean(selectedRoute),
   });
@@ -254,6 +417,7 @@ export function TransitMap({
     mikroLoopsGeoJson,
     stopsGeoJson,
     activeRouteGeo,
+    floodGeoJson,
     enabledModes,
     hasActiveRoute: Boolean(selectedRoute),
   };
@@ -337,6 +501,7 @@ export function TransitMap({
         enabledModes: d.enabledModes,
         hasActiveRoute: d.hasActiveRoute,
       });
+      syncFloodZonesLayer(map, d.floodGeoJson);
     } catch (err) {
       if (import.meta.env.DEV) {
         console.warn('[DipJKT map] Failed to upsert transit layers', err);
@@ -603,6 +768,17 @@ export function TransitMap({
       console.warn('[DipJKT map] Active route sync error:', err instanceof Error ? err.message : err);
     }
   }, [activeRouteGeo, useSchematic]);
+
+  // Update optional PetaBencana flood zone polygons when live data arrives
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || useSchematic || !styleReadyRef.current) return;
+    try {
+      syncFloodZonesLayer(map, floodGeoJson);
+    } catch (err) {
+      console.warn('[DipJKT map] Flood overlay sync error:', err instanceof Error ? err.message : err);
+    }
+  }, [floodGeoJson, useSchematic, mapRetryCount]);
 
   // Update GPU-side filters, solo-mode overrides, & opacity on mode toggle / route selection
   useEffect(() => {
@@ -990,6 +1166,31 @@ export function TransitMap({
               );
             })}
           </g>
+
+          {/* Optional live PetaBencana flood polygons in schematic fallback */}
+          {floodGeoJson.features.length > 0 && (
+            <g aria-hidden="true">
+              {floodGeoJson.features.map((feat) => {
+                const outer = feat.geometry.coordinates[0];
+                if (!outer || outer.length < 3) return null;
+                const pts = outer.map((c) => schematicProj.project(c).join(',')).join(' ');
+                const isSevereOrMod =
+                  feat.properties.severity === 'severe' || feat.properties.severity === 'moderate';
+                return (
+                  <polygon
+                    key={`flood-${feat.properties.id}`}
+                    points={pts}
+                    fill={isSevereOrMod ? '#b93a32' : '#b45309'}
+                    fillOpacity={feat.properties.severity === 'severe' ? 0.24 : 0.15}
+                    stroke={isSevereOrMod ? '#9f2222' : '#a16207'}
+                    strokeWidth="1.5"
+                    strokeDasharray="4 3"
+                    strokeOpacity="0.65"
+                  />
+                );
+              })}
+            </g>
+          )}
 
           {/* Background transit lines (schematic prioritizes rail + BRT to prevent spaghetti) */}
           <g opacity={hasActiveRoute ? 0.2 : 1}>

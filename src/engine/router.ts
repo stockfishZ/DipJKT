@@ -2,6 +2,7 @@ import { CROWDED_HUB_IDS, LINE_BY_ID, STOP_BY_ID, STOPS, TRANSIT_LINES } from '.
 import type {
   ConditionId,
   Coord,
+  DipmlLegInfo,
   LocalizedText,
   Preferences,
   RouteLeg,
@@ -15,6 +16,16 @@ import type {
   TransitLine,
   TransitMode,
 } from '../types';
+import {
+  CFD_ADDED_MINUTES_TJ,
+  buildDipmlContext,
+  evaluateLegDipml,
+  getLineTrafficMultiplier,
+  isLineCfdActive,
+  lineMaxFloodPenalty,
+  summarizeRouteDipml,
+  type DipmlContext,
+} from './dipml';
 import {
   MODE_COLORS,
   buildOjolDeepLinks,
@@ -204,16 +215,6 @@ export function isLineOpenAtHour(line: TransitLine, hour: number): boolean {
   return hour >= open && hour < close;
 }
 
-function getEffectiveHour(departureHour?: number): number {
-  const now = new Date();
-  const fallback = now.getHours() + now.getMinutes() / 60;
-  const raw =
-    departureHour !== undefined && Number.isFinite(departureHour)
-      ? departureHour
-      : fallback;
-  return ((raw % 24) + 24) % 24;
-}
-
 function isAfterHoursJakarta(hour: number): boolean {
   return hour >= 23 || hour < 5;
 }
@@ -272,6 +273,83 @@ interface AccessOption {
   distanceMeters: number;
   durationMin: [number, number];
   fareIdr: [number, number];
+  dipml?: DipmlLegInfo;
+}
+
+function buildOjolEstimateWithDipml(
+  kind: 'ojol_moto' | 'ojol_car',
+  straightMeters: number,
+  fromCoord: Coord,
+  toCoord: Coord,
+  conditions: Set<ConditionId>,
+  afterHours: boolean,
+  dipmlCtx: DipmlContext,
+): {
+  distanceMeters: number;
+  durationMin: [number, number];
+  fareIdr: [number, number];
+  dipml: DipmlLegInfo;
+} {
+  const raining = conditions.has('raining');
+  const inHurry = conditions.has('inHurry');
+
+  let distanceMeters: number;
+  let fareIdr: [number, number];
+  let pickupLow: number;
+  let pickupHigh: number;
+  let rideLow: number;
+  let rideHigh: number;
+
+  if (kind === 'ojol_moto') {
+    const est = estimateOjolMoto(straightMeters, { inHurry, afterHours });
+    distanceMeters = est.distanceMeters;
+    fareIdr = est.fareIdr;
+    pickupLow = inHurry ? 2 : 3;
+    pickupHigh = afterHours ? 8 : 6;
+    rideLow = Math.max(1, est.durationMin[0] - pickupLow);
+    rideHigh = Math.max(rideLow + 1, est.durationMin[1] - pickupHigh);
+  } else {
+    // Use dry ride speed as DipML base to avoid double-counting rain slowdown while keeping rain fare surge + pickup wait.
+    const estFare = estimateOjolCar(straightMeters, { raining, afterHours });
+    const estDry = raining ? estimateOjolCar(straightMeters, { raining: false, afterHours }) : estFare;
+    distanceMeters = estFare.distanceMeters;
+    fareIdr = estFare.fareIdr;
+    const dryPickupLow = 4;
+    const dryPickupHigh = afterHours ? 9 : 8;
+    pickupLow = raining ? 6 : dryPickupLow;
+    pickupHigh = raining ? 12 : dryPickupHigh;
+    rideLow = Math.max(1, estDry.durationMin[0] - dryPickupLow);
+    rideHigh = Math.max(rideLow + 1, estDry.durationMin[1] - dryPickupHigh);
+  }
+
+  const stubLeg: RouteLeg = {
+    id: 'dipml-stub',
+    mode: kind,
+    color: MODE_COLORS[kind],
+    fromName: '',
+    toName: '',
+    distanceMeters,
+    durationMin: [rideLow + pickupLow, rideHigh + pickupHigh],
+    fareIdr,
+    geometry: [fromCoord, toCoord],
+  };
+
+  const adjusted = evaluateLegDipml(
+    stubLeg,
+    undefined,
+    dipmlCtx,
+    rideLow,
+    rideHigh,
+    pickupLow,
+    pickupHigh,
+  );
+
+  return {
+    distanceMeters,
+    durationMin: adjusted.durationMin,
+    fareIdr,
+    dipml: adjusted.dipml,
+  };
 }
 
 function dedupeByLineCoverage<T extends { stop: Stop; dist: number }>(
@@ -295,11 +373,11 @@ function buildAccessOptions(
   kind: AccessKind,
   conditions: Set<ConditionId>,
   afterHours: boolean,
-  _isDestination: boolean,
+  dipmlCtx: DipmlContext,
+  isDestination: boolean,
 ): AccessOption[] {
   const raining = conditions.has('raining');
   const heavyBags = conditions.has('heavyBags');
-  const inHurry = conditions.has('inHurry');
 
   if (kind === 'walk') {
     const localStops = queryGridRadius(coord, 4); // ~2.2km window
@@ -336,16 +414,24 @@ function buildAccessOptions(
 
   const picked = dedupeByLineCoverage(eligible, 6);
   return picked.map(({ stop, dist }) => {
-    const est =
-      kind === 'ojol_moto'
-        ? estimateOjolMoto(dist, { inHurry, afterHours })
-        : estimateOjolCar(dist, { raining, afterHours });
+    const fromCoord = isDestination ? stop.coord : coord;
+    const toCoord = isDestination ? coord : stop.coord;
+    const est = buildOjolEstimateWithDipml(
+      kind,
+      dist,
+      fromCoord,
+      toCoord,
+      conditions,
+      afterHours,
+      dipmlCtx,
+    );
     return {
       stop,
       kind,
       distanceMeters: est.distanceMeters,
       durationMin: est.durationMin,
       fareIdr: est.fareIdr,
+      dipml: est.dipml,
     };
   });
 }
@@ -467,6 +553,8 @@ function searchGraph(
   profile: SearchProfile,
   hour: number,
   afterHours: boolean,
+  dipmlCtx: DipmlContext,
+  lineFloodPenalty: ReadonlyMap<string, number>,
 ): { state: SearchState; egress: AccessOption } | null {
   if (origins.length === 0 || destinations.length === 0) return null;
 
@@ -603,7 +691,8 @@ function searchGraph(
 
       const isOpen = isLineOpenAtHour(line, hour);
       const rideMin = estimateRideMinutes(line.mode, edge.distanceMeters, !isOpen);
-      const avgRide = (rideMin[0] + rideMin[1]) / 2;
+      const lineMult = getLineTrafficMultiplier(line, dipmlCtx);
+      const avgRide = ((rideMin[0] + rideMin[1]) / 2) * lineMult;
 
       let addCost = avgRide * profile.timePenaltyPerMin;
       if (isBoarding) {
@@ -616,6 +705,13 @@ function searchGraph(
         if (line.mode === 'mikrotrans') addCost += profile.mikrotransPenalty;
         if (!isOpen) addCost += profile.closedLinePenalty;
         if (afterHours && line.operatingHours.is24h) addCost += profile.nightBonus;
+        if (isLineCfdActive(line, dipmlCtx)) {
+          addCost += CFD_ADDED_MINUTES_TJ * profile.timePenaltyPerMin;
+        }
+        const floodPen = lineFloodPenalty.get(line.id) ?? 0;
+        if (floodPen > 0) {
+          addCost += floodPen * 0.5;
+        }
       } else {
         // Small incremental distance fare weight
         addCost += ((line.farePerKmIdr ?? 0) * (edge.distanceMeters / 1000) / 1000) * profile.farePenaltyPer1k;
@@ -650,9 +746,10 @@ function makeAccessLeg(
   toCoord: Coord,
   targetLabelForDeepLink: string,
   kind: 'origin' | 'destination',
+  dipmlCtx: DipmlContext,
 ): RouteLeg {
   if (acc.kind === 'walk') {
-    return {
+    const leg: RouteLeg = {
       id,
       mode: 'walk',
       color: MODE_COLORS.walk,
@@ -663,6 +760,9 @@ function makeAccessLeg(
       fareIdr: [0, 0],
       geometry: [fromCoord, toCoord],
     };
+    const res = evaluateLegDipml(leg, undefined, dipmlCtx, acc.durationMin[0], acc.durationMin[1]);
+    leg.dipml = res.dipml;
+    return leg;
   }
 
   const deepKind = acc.kind === 'ojol_moto' ? 'moto' : 'car';
@@ -686,6 +786,7 @@ function makeAccessLeg(
     fareIdr: acc.fareIdr,
     geometry: [fromCoord, toCoord],
     deepLink: buildOjolDeepLinks(toCoord, targetLabelForDeepLink, deepKind),
+    dipml: acc.dipml,
   };
 }
 
@@ -695,6 +796,7 @@ function materializeLegs(
   conditions: Set<ConditionId>,
   hour: number,
   afterHours: boolean,
+  dipmlCtx: DipmlContext,
   routeKey: string,
 ): RouteLeg[] {
   const heavyBags = conditions.has('heavyBags');
@@ -725,6 +827,7 @@ function materializeLegs(
         originAccess.stop.coord,
         originAccess.stop.name,
         'origin',
+        dipmlCtx,
       ),
     );
   }
@@ -751,11 +854,11 @@ function materializeLegs(
     );
     const dist = Math.max(runDist, sliced.distanceMeters);
     const closedWarning = !isLineOpenAtHour(line, hour);
-    const durationMin = estimateRideMinutes(line.mode, dist, closedWarning);
+    const baseDurationMin = estimateRideMinutes(line.mode, dist, closedWarning);
     const waitMin = getLineWaitRange(line, afterHours);
     const fareIdr = estimateTransitLegFare(line, dist);
 
-    legs.push({
+    const leg: RouteLeg = {
       id: `${routeKey}-l${legCounter++}`,
       mode: line.mode,
       lineId: line.id,
@@ -766,7 +869,7 @@ function materializeLegs(
       toName: toStop.name,
       stopCount: Math.max(1, runStops),
       distanceMeters: Math.round(dist),
-      durationMin,
+      durationMin: baseDurationMin,
       waitMin,
       fareIdr,
       geometry: sliced.geometry,
@@ -774,7 +877,20 @@ function materializeLegs(
       directionHint: line.directionNote,
       lowConfidenceWait: line.mode === 'mikrotrans' ? true : undefined,
       closedWarning: closedWarning ? true : undefined,
-    });
+    };
+
+    const dipmlRes = evaluateLegDipml(
+      leg,
+      line,
+      dipmlCtx,
+      baseDurationMin[0],
+      baseDurationMin[1],
+      0,
+      0,
+    );
+    leg.durationMin = dipmlRes.durationMin;
+    leg.dipml = dipmlRes.dipml;
+    legs.push(leg);
 
     runLineId = null;
     runStartStopId = null;
@@ -792,17 +908,20 @@ function materializeLegs(
       const fromStop = STOP_BY_ID.get(edge.fromId);
       const toStop = STOP_BY_ID.get(edge.toId);
       if (fromStop && toStop && edge.distanceMeters >= 25) {
-        legs.push({
+        const walkDur = estimateWalkMinutes(edge.distanceMeters, { heavyBags, raining });
+        const walkLeg: RouteLeg = {
           id: `${routeKey}-l${legCounter++}`,
           mode: 'walk',
           color: MODE_COLORS.walk,
           fromName: fromStop.name,
           toName: toStop.name,
           distanceMeters: edge.distanceMeters,
-          durationMin: estimateWalkMinutes(edge.distanceMeters, { heavyBags, raining }),
+          durationMin: walkDur,
           fareIdr: [0, 0],
           geometry: [fromStop.coord, toStop.coord],
-        });
+        };
+        walkLeg.dipml = evaluateLegDipml(walkLeg, undefined, dipmlCtx, walkDur[0], walkDur[1]).dipml;
+        legs.push(walkLeg);
       }
       continue;
     }
@@ -835,6 +954,7 @@ function materializeLegs(
         request.destination.coord,
         request.destination.label,
         'destination',
+        dipmlCtx,
       ),
     );
   }
@@ -897,6 +1017,7 @@ function evaluateCandidate(
   conditions: Set<ConditionId>,
   hour: number,
   afterHours: boolean,
+  dipmlCtx: DipmlContext,
 ): RouteOption {
   const { preferences } = request;
   const stats = summarizeLegs(legs);
@@ -1056,6 +1177,9 @@ function evaluateCandidate(
   }
   if (conditions.has('raining')) {
     score += stats.totalWalkMeters / 70 + (usesMoto ? 80 : 0) + (usesMikro ? 18 : 0) + (usesCar ? -12 : 0);
+  } else if (dipmlCtx.rainTier === 'heavy') {
+    // Gentle ranking bias for live BMKG heavy rain without adding false hard violations to user rules.
+    score += stats.totalWalkMeters / 120 + (usesMoto ? 35 : 0) + (usesMikro ? 10 : 0) + (usesCar ? -6 : 0);
   }
   if (conditions.has('heavyBags')) {
     score += stats.totalWalkMeters / 60 + stats.transfers * 18 + (usesMoto ? 75 : 0) + (usesCar ? -14 : 0);
@@ -1102,6 +1226,9 @@ function evaluateCandidate(
     };
   }
 
+  const { summary: dipmlSummary, scorePenalty: dipmlScorePenalty } = summarizeRouteDipml(legs, dipmlCtx);
+  score += dipmlScorePenalty;
+
   return {
     id,
     tier,
@@ -1114,6 +1241,7 @@ function evaluateCandidate(
     tags: [],
     score: Math.round(score * 10) / 10,
     summaryNote,
+    dipml: dipmlSummary,
   };
 }
 
@@ -1195,9 +1323,10 @@ const TIER_ORDER: Record<RouteTier, number> = {
  * Drop-in mock mirror for the future Rust/Axum `POST /api/route` endpoint.
  */
 export function routeTrip(request: RouteRequest): RouteResponse {
-  const hour = getEffectiveHour(request.departureHour);
-  const afterHours = isAfterHoursJakarta(hour);
   const conditions = new Set<ConditionId>(request.conditions);
+  const dipmlCtx = buildDipmlContext(request, conditions);
+  const hour = dipmlCtx.hour;
+  const afterHours = isAfterHoursJakarta(hour);
   const conflictNotes = buildConflictNotes(request.preferences, conditions);
 
   const straightDist = Math.round(haversineMeters(request.origin.coord, request.destination.coord));
@@ -1215,7 +1344,16 @@ export function routeTrip(request: RouteRequest): RouteResponse {
       fareIdr: [0, 0],
       geometry: [request.origin.coord, request.destination.coord],
     };
-    const option = evaluateCandidate('route-same-spot', [walkLeg], request, conditions, hour, afterHours);
+    walkLeg.dipml = evaluateLegDipml(walkLeg, undefined, dipmlCtx, 0, 1).dipml;
+    const option = evaluateCandidate(
+      'route-same-spot',
+      [walkLeg],
+      request,
+      conditions,
+      hour,
+      afterHours,
+      dipmlCtx,
+    );
     assignTags([option]);
     return {
       request,
@@ -1231,32 +1369,38 @@ export function routeTrip(request: RouteRequest): RouteResponse {
 
   // Family A: Direct walk (if under 2.8km)
   if (straightDist <= 2800) {
+    const walkDur = estimateWalkMinutes(straightDist, {
+      heavyBags: conditions.has('heavyBags'),
+      raining: conditions.has('raining'),
+    });
+    const walkLeg: RouteLeg = {
+      id: 'walk-direct-l0',
+      mode: 'walk',
+      color: MODE_COLORS.walk,
+      fromName: request.origin.label,
+      toName: request.destination.label,
+      distanceMeters: Math.round(straightDist * 1.18),
+      durationMin: walkDur,
+      fareIdr: [0, 0],
+      geometry: [request.origin.coord, request.destination.coord],
+    };
+    walkLeg.dipml = evaluateLegDipml(walkLeg, undefined, dipmlCtx, walkDur[0], walkDur[1]).dipml;
     candidateLegs.push({
       key: 'walk-direct',
-      legs: [
-        {
-          id: 'walk-direct-l0',
-          mode: 'walk',
-          color: MODE_COLORS.walk,
-          fromName: request.origin.label,
-          toName: request.destination.label,
-          distanceMeters: Math.round(straightDist * 1.18),
-          durationMin: estimateWalkMinutes(straightDist, {
-            heavyBags: conditions.has('heavyBags'),
-            raining: conditions.has('raining'),
-          }),
-          fareIdr: [0, 0],
-          geometry: [request.origin.coord, request.destination.coord],
-        },
-      ],
+      legs: [walkLeg],
     });
   }
 
   // Family B: Direct Gojek/Grab options
-  const motoDirect = estimateOjolMoto(straightDist, {
-    inHurry: conditions.has('inHurry'),
+  const motoDirect = buildOjolEstimateWithDipml(
+    'ojol_moto',
+    straightDist,
+    request.origin.coord,
+    request.destination.coord,
+    conditions,
     afterHours,
-  });
+    dipmlCtx,
+  );
   candidateLegs.push({
     key: 'ojol-moto-direct',
     legs: [
@@ -1273,14 +1417,20 @@ export function routeTrip(request: RouteRequest): RouteResponse {
         fareIdr: motoDirect.fareIdr,
         geometry: [request.origin.coord, request.destination.coord],
         deepLink: buildOjolDeepLinks(request.destination.coord, request.destination.label, 'moto'),
+        dipml: motoDirect.dipml,
       },
     ],
   });
 
-  const carDirect = estimateOjolCar(straightDist, {
-    raining: conditions.has('raining'),
+  const carDirect = buildOjolEstimateWithDipml(
+    'ojol_car',
+    straightDist,
+    request.origin.coord,
+    request.destination.coord,
+    conditions,
     afterHours,
-  });
+    dipmlCtx,
+  );
   candidateLegs.push({
     key: 'ojol-car-direct',
     legs: [
@@ -1297,17 +1447,27 @@ export function routeTrip(request: RouteRequest): RouteResponse {
         fareIdr: carDirect.fareIdr,
         geometry: [request.origin.coord, request.destination.coord],
         deepLink: buildOjolDeepLinks(request.destination.coord, request.destination.label, 'car'),
+        dipml: carDirect.dipml,
       },
     ],
   });
 
+  // Precompute line-level flood penalty map once when active flood zones are present.
+  const lineFloodPenalty = new Map<string, number>();
+  if (dipmlCtx.floodZones.length > 0) {
+    for (const line of TRANSIT_LINES) {
+      const pen = lineMaxFloodPenalty(line, dipmlCtx);
+      if (pen > 0) lineFloodPenalty.set(line.id, pen);
+    }
+  }
+
   // Family C: Multimodal Transit Graph Search across access combos
-  const walkOrigin = buildAccessOptions(request.origin.coord, 'walk', conditions, afterHours, false);
-  const walkDest = buildAccessOptions(request.destination.coord, 'walk', conditions, afterHours, true);
-  const motoOrigin = buildAccessOptions(request.origin.coord, 'ojol_moto', conditions, afterHours, false);
-  const motoDest = buildAccessOptions(request.destination.coord, 'ojol_moto', conditions, afterHours, true);
-  const carOrigin = buildAccessOptions(request.origin.coord, 'ojol_car', conditions, afterHours, false);
-  const carDest = buildAccessOptions(request.destination.coord, 'ojol_car', conditions, afterHours, true);
+  const walkOrigin = buildAccessOptions(request.origin.coord, 'walk', conditions, afterHours, dipmlCtx, false);
+  const walkDest = buildAccessOptions(request.destination.coord, 'walk', conditions, afterHours, dipmlCtx, true);
+  const motoOrigin = buildAccessOptions(request.origin.coord, 'ojol_moto', conditions, afterHours, dipmlCtx, false);
+  const motoDest = buildAccessOptions(request.destination.coord, 'ojol_moto', conditions, afterHours, dipmlCtx, true);
+  const carOrigin = buildAccessOptions(request.origin.coord, 'ojol_car', conditions, afterHours, dipmlCtx, false);
+  const carDest = buildAccessOptions(request.destination.coord, 'ojol_car', conditions, afterHours, dipmlCtx, true);
 
   const accessCombos: { label: string; origins: AccessOption[]; dests: AccessOption[] }[] = [
     { label: 'w-w', origins: walkOrigin, dests: walkDest },
@@ -1335,10 +1495,18 @@ export function routeTrip(request: RouteRequest): RouteResponse {
           );
 
     for (const profile of profiles) {
-      const found = searchGraph(combo.origins, combo.dests, profile, hour, afterHours);
+      const found = searchGraph(
+        combo.origins,
+        combo.dests,
+        profile,
+        hour,
+        afterHours,
+        dipmlCtx,
+        lineFloodPenalty,
+      );
       if (!found) continue;
       const key = `${combo.label}-${profile.id}`;
-      const legs = materializeLegs(found, request, conditions, hour, afterHours, key);
+      const legs = materializeLegs(found, request, conditions, hour, afterHours, dipmlCtx, key);
       if (legs.some((l) => l.mode !== 'walk' && l.mode !== 'ojol_moto' && l.mode !== 'ojol_car')) {
         candidateLegs.push({ key, legs });
       }
@@ -1356,6 +1524,7 @@ export function routeTrip(request: RouteRequest): RouteResponse {
       conditions,
       hour,
       afterHours,
+      dipmlCtx,
     );
     const sig = signatureOfLegs(legs) || 'walk-only';
     const existing = dedup.get(sig);

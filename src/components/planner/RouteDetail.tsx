@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  CloudRain,
   Compass,
   Copy,
   ExternalLink,
@@ -16,6 +17,8 @@ import {
   Hand,
   Moon,
   Repeat2,
+  TrainFront,
+  Waves,
 } from 'lucide-react';
 import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
 import type { Lang, LocalizedText, RouteLeg, RouteOption } from '../../types';
@@ -107,6 +110,23 @@ export function RouteDetail({
 
   const isBestMatch = route.tier === 'best_match' && route.violations.length === 0;
   const hasClosedLeg = route.legs.some((leg) => leg.closedWarning);
+  const dipml = route.dipml;
+  const transitDipmlLegs = route.legs.filter((leg) => leg.mode !== 'walk' && leg.dipml);
+  const departureSlotLabel = dipml
+    ? t('dipml.time.slotLabelWib', {
+        day: t(`dipml.days.${dipml.dayOfWeek}`),
+        hour: String(Math.floor(dipml.departureHour)).padStart(2, '0'),
+      })
+    : null;
+  const dipmlLevelTone = !dipml
+    ? ''
+    : dipml.overallLevel === 'severe'
+      ? 'bg-danger-bg text-danger'
+      : dipml.overallLevel === 'heavy'
+        ? 'bg-[#faeedc] text-[#92400e]'
+        : dipml.overallLevel === 'moderate'
+          ? 'bg-warn-bg text-warn'
+          : 'bg-ok-bg text-ok';
 
   const handleCopyStop = async (leg: RouteLeg, text: string) => {
     const ok = await copyTextSafe(text);
@@ -213,6 +233,146 @@ export function RouteDetail({
           )}
         </div>
       </section>
+
+      {/* DipML traffic, conditions & confidence breakdown */}
+      {dipml && departureSlotLabel && (
+        <section
+          aria-labelledby="dipml-detail-heading"
+          className="flex flex-col gap-2.5 rounded-[14px] border border-line bg-paper p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3
+              id="dipml-detail-heading"
+              className="text-[12px] font-semibold uppercase tracking-[0.06em] text-muted"
+            >
+              {t('dipml.detail.title')}
+            </h3>
+            <span className="tabular-nums font-mono-code text-[11.5px] font-semibold text-ink">
+              {departureSlotLabel}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 leading-tight ${dipmlLevelTone}`}
+            >
+              <span>{t(`dipml.levels.${dipml.overallLevel}`)}</span>
+            </span>
+
+            <span className="tabular-nums text-[12px] font-semibold text-ink">
+              {dipml.addedMinutes > 0
+                ? t('dipml.detail.addedMinutes', { min: dipml.addedMinutes })
+                : t('dipml.detail.noAddedMinutes')}
+            </span>
+
+            <span className="ml-auto rounded-full border border-line bg-card px-2 py-0.5 text-[11px] font-semibold text-muted">
+              {t(`dipml.confidence.${dipml.sourceLabel}`)}
+            </span>
+          </div>
+
+          {(dipml.railImmune ||
+            dipml.ganjilGenapAffected ||
+            dipml.cfdAffected ||
+            dipml.rainAdjusted ||
+            (dipml.floodSeverity && dipml.floodSeverity !== 'unknown')) && (
+            <ul className="flex list-none flex-col gap-1.5 p-0 text-[12px] leading-snug">
+              {dipml.railImmune && (
+                <li className="flex items-start gap-2 rounded-[9px] bg-[#e6eef3] px-2.5 py-1.5 font-medium text-[#1d4058]">
+                  <TrainFront className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('dipml.detail.railImmuneShort')}</span>
+                </li>
+              )}
+              {dipml.ganjilGenapAffected && (
+                <li className="flex items-start gap-2 rounded-[9px] bg-[#faeedc] px-2.5 py-1.5 font-medium text-[#8a4a04]">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('dipml.detail.ggNote')}</span>
+                </li>
+              )}
+              {dipml.cfdAffected && (
+                <li className="flex items-start gap-2 rounded-[9px] bg-[#faeedc] px-2.5 py-1.5 font-medium text-[#8a4a04]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('dipml.detail.cfdNote')}</span>
+                </li>
+              )}
+              {dipml.rainAdjusted && (
+                <li className="flex items-start gap-2 rounded-[9px] bg-[#e6eef3] px-2.5 py-1.5 font-medium text-[#1d4058]">
+                  <CloudRain className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {dipml.liveWeatherUsed
+                      ? t('dipml.detail.rainNoteLive')
+                      : t('dipml.detail.rainNoteManual')}
+                  </span>
+                </li>
+              )}
+              {dipml.floodSeverity && dipml.floodSeverity !== 'unknown' && (
+                <li className="flex items-start gap-2 rounded-[9px] bg-danger-bg px-2.5 py-1.5 font-medium text-danger">
+                  <Waves className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {t('dipml.detail.floodNote', {
+                      severity: t(`dipml.severity.${dipml.floodSeverity}`),
+                    })}
+                  </span>
+                </li>
+              )}
+            </ul>
+          )}
+
+          {transitDipmlLegs.length > 0 && (
+            <div className="flex flex-col gap-1.5 border-t border-line pt-2">
+              <span className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted">
+                {t('dipml.detail.perLegTitle')}
+              </span>
+              <ul className="flex list-none flex-col gap-1 p-0 text-[11.5px]">
+                {transitDipmlLegs.map((leg) => {
+                  const info = leg.dipml!;
+                  const isRail = info.confidence === 'rail_immune';
+                  const legLabel =
+                    leg.lineCode ||
+                    (leg.mode === 'ojol_moto'
+                      ? t('modes.ojolMotoShort')
+                      : leg.mode === 'ojol_car'
+                        ? t('modes.ojolCarShort')
+                        : t(`modes.${leg.mode}`));
+                  return (
+                    <li
+                      key={`dipml-${leg.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-card px-2.5 py-1.5 border border-line"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: leg.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate font-semibold text-ink">{legLabel}</span>
+                        <span className="text-muted">
+                          · {t(`dipml.confidence.${info.confidence}`)}
+                        </span>
+                        {!isRail && info.coveragePct > 0 && (
+                          <span className="tabular-nums text-[10.5px] text-muted">
+                            ({t('dipml.detail.legCoverage', { pct: Math.round(info.coveragePct) })})
+                          </span>
+                        )}
+                      </div>
+                      <span className="tabular-nums font-mono-code font-semibold text-ink">
+                        {isRail
+                          ? t('dipml.levels.clear')
+                          : info.addedMinutes > 0
+                            ? `+${info.addedMinutes} ${t('common.minutesShort')}`
+                            : t('dipml.levels.clear')}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          <p className="border-t border-line pt-2 text-[11px] leading-snug text-muted">
+            {t('dipml.detail.footer')}
+          </p>
+        </section>
+      )}
 
       {/* Operating-hour banner */}
       {(isAfterHours || hasClosedLeg) && (
