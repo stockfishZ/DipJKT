@@ -23,16 +23,17 @@ interface StoredCachePayload {
   entries: Record<string, CachedRoadEntry>;
 }
 
-export const ROAD_CACHE_STORAGE_KEY = 'dipjkt_road_cache_v1';
+export const ROAD_CACHE_STORAGE_KEY = 'dipjkt_road_cache_v2';
+const LEGACY_CACHE_STORAGE_KEY = 'dipjkt_road_cache_v1';
 
 const MEMORY_CACHE_MAX = 160;
-const STORAGE_CACHE_MAX = 64;
+const STORAGE_CACHE_MAX = 48;
 const DEFAULT_TIMEOUT_MS = 4500;
 const MIN_SNAP_DISTANCE_METERS = 25;
 const CONNECTOR_MIN_METERS = 20;
 const CONNECTOR_MAX_METERS = 2500;
-const SIMPLIFY_TRIGGER_POINTS = 260;
-const SIMPLIFY_TOLERANCE_METERS = 5.5;
+const SIMPLIFY_TRIGGER_POINTS = 1200;
+const SIMPLIFY_TOLERANCE_METERS = 0.8;
 const EARTH_RADIUS_M = 6_371_000;
 
 type ValhallaCosting = 'pedestrian' | 'motor_scooter' | 'auto';
@@ -108,8 +109,9 @@ function haversineMeters(a: Coord, b: Coord): number {
   return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-function roundCoord5(c: Coord): Coord {
-  return [Number(c[0].toFixed(5)), Number(c[1].toFixed(5))];
+function roundCoord6(c: Coord): Coord {
+  // Preserve full Valhalla polyline6 precision (~0.11m) for razor-sharp bends & roundabouts
+  return [Number(c[0].toFixed(6)), Number(c[1].toFixed(6))];
 }
 
 function makeCacheKey(profile: RoadProfile, from: Coord, to: Coord): string {
@@ -129,10 +131,10 @@ function perpendicularDistanceMeters(p: Coord, a: Coord, b: Coord): number {
   return Math.hypot(px - t * bx, py - t * by);
 }
 
-/** Iterative Ramer-Douglas-Peucker simplification to keep localStorage lean on long trips */
+/** Iterative Ramer-Douglas-Peucker simplification (0.8m ultra-fine) for extreme polylines */
 function simplifyCoords(coords: Coord[], toleranceMeters: number): Coord[] {
   if (coords.length <= SIMPLIFY_TRIGGER_POINTS) {
-    return coords.map(roundCoord5);
+    return coords.map(roundCoord6);
   }
   const keep = new Uint8Array(coords.length);
   keep[0] = 1;
@@ -166,7 +168,7 @@ function simplifyCoords(coords: Coord[], toleranceMeters: number): Coord[] {
 
   const out: Coord[] = [];
   for (let i = 0; i < coords.length; i++) {
-    if (keep[i]) out.push(roundCoord5(coords[i]));
+    if (keep[i]) out.push(roundCoord6(coords[i]));
   }
   return out;
 }
@@ -176,6 +178,8 @@ function hydrateCacheFromStorage(): void {
   storageHydrated = true;
   if (typeof window === 'undefined') return;
   try {
+    // Drop stale coarse v1 cache so old 5.5m-simplified curves are never reused
+    window.localStorage.removeItem(LEGACY_CACHE_STORAGE_KEY);
     const raw = window.localStorage.getItem(ROAD_CACHE_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<StoredCachePayload>;
@@ -234,9 +238,21 @@ function persistEntryToStorage(key: string, entry: CachedRoadEntry): void {
     }
 
     const payload: StoredCachePayload = { version: 1, entries };
-    window.localStorage.setItem(ROAD_CACHE_STORAGE_KEY, JSON.stringify(payload));
+    try {
+      window.localStorage.setItem(ROAD_CACHE_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // On quota pressure with high-precision curves, retain newest 16 entries
+      const trimmed: Record<string, CachedRoadEntry> = {};
+      for (const k of keysByAge.slice(-16)) {
+        trimmed[k] = entries[k];
+      }
+      window.localStorage.setItem(
+        ROAD_CACHE_STORAGE_KEY,
+        JSON.stringify({ version: 1, entries: trimmed } satisfies StoredCachePayload),
+      );
+    }
   } catch {
-    // Quota exceeded or disabled storage — keep in-memory cache working silently
+    // Disabled storage or still over quota — keep in-memory cache working silently
   }
 }
 
@@ -251,10 +267,10 @@ function attachConnectors(
 
   const result: { startConnector?: [Coord, Coord]; endConnector?: [Coord, Coord] } = {};
   if (startGap > CONNECTOR_MIN_METERS && startGap <= CONNECTOR_MAX_METERS) {
-    result.startConnector = [roundCoord5(from), snappedCoords[0]];
+    result.startConnector = [roundCoord6(from), snappedCoords[0]];
   }
   if (endGap > CONNECTOR_MIN_METERS && endGap <= CONNECTOR_MAX_METERS) {
-    result.endConnector = [snappedCoords[snappedCoords.length - 1], roundCoord5(to)];
+    result.endConnector = [snappedCoords[snappedCoords.length - 1], roundCoord6(to)];
   }
   return result;
 }

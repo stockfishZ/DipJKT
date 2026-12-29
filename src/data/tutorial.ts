@@ -210,7 +210,7 @@ export const TUTORIAL_PAYMENT_METHODS: TutorialPaymentMethod[] = [
     },
     note: {
       en: 'Required tap for JakLingko integrated fares and Rp0 Mikrotrans trips.',
-      id: 'Tap untuk tarif integrasi JakLingko dan Mikrotrans Rp0 sesuai aturan aktif.',
+      id: 'Tap untuk tarif integrasi JakLingko dan Mikrotrans Rp0 sesuai ketentuan aktif.',
     },
   },
   {
@@ -315,7 +315,7 @@ export const TUTORIAL_CARDS: TutorialCard[] = [
           id: 'Tetap tap walau Mikrotrans Rp0',
         },
         body: {
-          en: 'JakLingko-integrated Mikrotrans rides charge Rp0 under current city rules, yet you must tap in and out on the van reader.',
+          en: 'JakLingko-integrated Mikrotrans rides charge Rp0 under current city policy, yet you must tap in and out on the van reader.',
           id: 'Mikrotrans terintegrasi JakLingko bertarif Rp0 sesuai ketentuan aktif, tapi kamu tetap wajib tap masuk dan keluar di mesin mobil.',
         },
       },

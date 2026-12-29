@@ -853,7 +853,7 @@ export function TransitMap({
     const isDesktop = containerSize.width >= 1024;
     const minX = (isDesktop ? leftInsetPx + 14 : 12) + popupW / 2;
     const maxX = Math.max(minX, containerSize.width - 12 - popupW / 2);
-    const minY = (isDesktop ? 64 : 152) + estPopupH;
+    const minY = (isDesktop ? 64 : 208) + estPopupH;
     const maxY = Math.max(minY, containerSize.height - (isDesktop ? 24 : bottomInsetPx + 18));
 
     const rawX = popupPoint?.x ?? containerSize.width / 2;
@@ -1034,7 +1034,7 @@ export function TransitMap({
                       fill="none"
                       stroke={color}
                       strokeWidth={strokeWidth}
-                      strokeLinecap={isMikro ? 'butt' : 'round'}
+                      strokeLinecap="round"
                       strokeLinejoin="round"
                       strokeDasharray={isMikro ? '7 5' : undefined}
                       markerMid={
@@ -1165,13 +1165,7 @@ export function TransitMap({
                       fill="none"
                       stroke={color}
                       strokeWidth={width}
-                      strokeLinecap={
-                        isWalk
-                          ? 'round'
-                          : isMikrotrans || (isOjol && !isSnapped)
-                            ? 'butt'
-                            : 'round'
-                      }
+                      strokeLinecap="round"
                       strokeLinejoin="round"
                       strokeDasharray={dash}
                       markerMid={isMikrotrans ? 'url(#dipjkt-svg-arrow-active)' : undefined}

@@ -43,7 +43,7 @@ export function TopControls({
           className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
           <SlidersHorizontal className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
-          <span className="hidden min-[380px]:inline">{t('nav.preferences')}</span>
+          <span className="hidden min-[380px]:inline">{t('nav.preferencesShort')}</span>
           {hasCustomPreferences && (
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent max-[379px]:absolute max-[379px]:right-2 max-[379px]:top-2"

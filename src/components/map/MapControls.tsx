@@ -161,7 +161,7 @@ export function MapControls({
           ref={legendRef}
           role="dialog"
           aria-label={t('map.legendTitle')}
-          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] backdrop-blur-sm max-lg:inset-x-3 max-lg:top-[128px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-196px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-10 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto"
+          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] backdrop-blur-sm max-lg:inset-x-3 max-lg:top-[204px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-272px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-10 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto"
         >
           <div className="mb-2.5 flex items-center justify-between border-b border-[#1d2530]/10 pb-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#3F4752]">

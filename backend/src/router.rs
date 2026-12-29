@@ -1330,8 +1330,8 @@ fn evaluate_candidate(
             severity: RuleSeverity::Hard,
             delta_value: None,
             summary: LocalizedText::new(
-                "Uses motorcycle ojol (turned off in rules)",
-                "Pakai ojol motor (dimatikan di aturan)",
+                "Uses motorcycle ojol (turned off in preferences)",
+                "Pakai ojol motor (dimatikan di preferensi)",
             ),
         });
     }
@@ -1343,8 +1343,8 @@ fn evaluate_candidate(
             severity: RuleSeverity::Hard,
             delta_value: None,
             summary: LocalizedText::new(
-                "Uses GoCar / GrabCar (turned off in rules)",
-                "Pakai GoCar / GrabCar (dimatikan di aturan)",
+                "Uses GoCar / GrabCar (turned off in preferences)",
+                "Pakai GoCar / GrabCar (dimatikan di preferensi)",
             ),
         });
     }
@@ -1600,7 +1600,7 @@ fn build_conflict_notes(
         && prefs.max_walk_meters <= 500
     {
         notes.push(LocalizedText::new(
-            "Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its rule label.",
+            "Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its preference label.",
             "Barang berat + batas jalan pendek tanpa opsi mobil membatasi rute; DipJKT menampilkan transit minim pindah serta alternatif mobil berlabel jelas.",
         ));
     }

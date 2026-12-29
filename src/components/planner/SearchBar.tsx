@@ -271,24 +271,46 @@ export function SearchBar({
     );
   }
 
+  const shimmerTarget: 'origin' | 'destination' | null =
+    pinDropTarget !== null
+      ? null
+      : origin && !destination
+        ? 'destination'
+        : !origin && destination
+          ? 'origin'
+          : null;
+
   return (
     <div ref={wrapperRef} className="relative flex flex-col gap-2">
-      {/* Stacked A -> B input container */}
-      <div className="relative rounded-[14px] border border-line bg-paper p-2">
-        <div className="flex items-center gap-2">
-          {/* Vertical A -> B spine */}
-          <div className="flex w-5 shrink-0 flex-col items-center py-2.5" aria-hidden="true">
-            <span className="h-2.5 w-2.5 rounded-full bg-ink ring-2 ring-card" />
-            <span className="my-1 h-6 w-px border-l border-dashed border-ink/30" />
-            <span className="h-2.5 w-2.5 rounded-[3px] bg-accent ring-2 ring-card" />
-          </div>
+      {/* Separated Current location & Target location boxes with Swap control */}
+      <div className="flex items-stretch gap-2">
+        {/* Vertical A -> B spine */}
+        <div className="flex w-4 shrink-0 flex-col items-center justify-center py-4" aria-hidden="true">
+          <span className="h-2.5 w-2.5 rounded-full bg-ink ring-2 ring-card" />
+          <span className="my-1.5 flex-1 border-l border-dashed border-ink/30" />
+          <span className="h-2.5 w-2.5 rounded-[3px] bg-accent ring-2 ring-card" />
+        </div>
 
-          <div className="min-w-0 flex-1 divide-y divide-line">
-            {/* Origin input row */}
-            <div className="flex min-h-[44px] items-center gap-1.5 pb-1">
-              <label htmlFor={originInputId} className="sr-only">
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          {/* Current location box */}
+          <div
+            className={`relative rounded-[12px] border px-2.5 pt-1.5 pb-1 transition-colors duration-150 ${
+              pinDropTarget === 'origin'
+                ? 'border-accent bg-[#f0f4f7] ring-2 ring-accent/25'
+                : shimmerTarget === 'origin'
+                  ? 'dip-next-step-shimmer border-accent/60 bg-card'
+                  : 'border-line bg-paper'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 px-1">
+              <label
+                htmlFor={originInputId}
+                className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted"
+              >
                 {t('search.originLabel')}
               </label>
+            </div>
+            <div className="flex min-h-[38px] items-center gap-1">
               <input
                 ref={originInputRef}
                 id={originInputId}
@@ -303,7 +325,7 @@ export function SearchBar({
                   setActiveField('origin');
                   if (!e.target.value.trim()) onSelectOrigin(null);
                 }}
-                className="min-h-[38px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[8px] bg-transparent pl-1.5 pr-1.5 text-[14px] font-medium text-ink placeholder:text-muted/85 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-1 text-[13.5px] font-medium text-ink placeholder:text-muted/85 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
               />
               {originQuery && (
                 <button
@@ -314,18 +336,33 @@ export function SearchBar({
                     originInputRef.current?.focus();
                   }}
                   aria-label={t('search.clearStop')}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-ink lg:h-8 lg:w-8"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-ink lg:h-7 lg:w-7"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
+          </div>
 
-            {/* Destination input row */}
-            <div className="flex min-h-[44px] items-center gap-1.5 pt-1">
-              <label htmlFor={destInputId} className="sr-only">
+          {/* Target location box */}
+          <div
+            className={`relative rounded-[12px] border px-2.5 pt-1.5 pb-1 transition-colors duration-150 ${
+              pinDropTarget === 'destination'
+                ? 'border-accent bg-[#f0f4f7] ring-2 ring-accent/25'
+                : shimmerTarget === 'destination'
+                  ? 'dip-next-step-shimmer border-accent/60 bg-card'
+                  : 'border-line bg-paper'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 px-1">
+              <label
+                htmlFor={destInputId}
+                className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted"
+              >
                 {t('search.destinationLabel')}
               </label>
+            </div>
+            <div className="flex min-h-[38px] items-center gap-1">
               <input
                 ref={destInputRef}
                 id={destInputId}
@@ -340,7 +377,7 @@ export function SearchBar({
                   setActiveField('destination');
                   if (!e.target.value.trim()) onSelectDestination(null);
                 }}
-                className="min-h-[38px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[8px] bg-transparent pl-1.5 pr-1.5 text-[14px] font-medium text-ink placeholder:text-muted/85 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-1 text-[13.5px] font-medium text-ink placeholder:text-muted/85 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
               />
               {destQuery && (
                 <button
@@ -351,26 +388,37 @@ export function SearchBar({
                     destInputRef.current?.focus();
                   }}
                   aria-label={t('search.clearStop')}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-ink lg:h-8 lg:w-8"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-ink lg:h-7 lg:w-7"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
           </div>
+        </div>
 
-          {/* Swap button */}
+        {/* Swap button centered vertically */}
+        <div className="flex shrink-0 items-center">
           <button
             type="button"
             onClick={onSwap}
             aria-label={t('search.swapStops')}
             title={t('search.swapStops')}
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-line bg-card text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.96] min-h-[44px] min-w-[44px] lg:min-h-[38px] lg:min-w-[38px]"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] border border-line bg-card text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.96] lg:min-h-[38px] lg:min-w-[38px]"
           >
             <ArrowUpDown className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
+
+      {/* Calm guided next-step cue while one endpoint is set */}
+      {shimmerTarget && !activeField && (
+        <p role="status" className="px-1 text-[12px] font-semibold text-accent">
+          {shimmerTarget === 'destination'
+            ? t('search.nextStepTarget')
+            : t('search.nextStepOrigin')}
+        </p>
+      )}
 
       {/* Inline quick utility actions: GPS + Drop pin */}
       <div className="flex flex-wrap items-center gap-1.5">

@@ -6,7 +6,8 @@
     "coverage": "Core DKI Jakarta"
   },
   "nav": {
-    "preferences": "Rules",
+    "preferences": "Preferences",
+    "preferencesShort": "Prefs",
     "preferencesAria": "Open trip preferences",
     "tutorial": "Tutorial",
     "tutorialFull": "Commute tutorial",
@@ -41,19 +42,22 @@
   },
   "search": {
     "sectionTitle": "Plan a trip",
-    "originLabel": "From",
-    "destinationLabel": "To",
-    "originPlaceholder": "Search start landmark or station",
-    "destinationPlaceholder": "Search destination landmark or station",
+    "originLabel": "Current location",
+    "destinationLabel": "Target location",
+    "originPlaceholder": "Choose current location",
+    "destinationPlaceholder": "Choose target location",
     "swapStops": "Swap stops",
     "clearStop": "Clear stop",
     "findRoutes": "Find routes",
     "useMyLocation": "Use my location",
     "locating": "Finding location",
     "dropPin": "Drop pin",
-    "dropPinOrigin": "Drop start pin",
-    "dropPinDestination": "Drop destination pin",
+    "pinOriginShort": "Pin",
+    "dropPinOrigin": "Drop pin for current location",
+    "dropPinDestination": "Drop pin for target location",
     "cancelPin": "Cancel pin drop",
+    "nextStepTarget": "Now choose your target location",
+    "nextStepOrigin": "Now choose your current location",
     "recentTrips": "Recent trips",
     "clearRecent": "Clear recent",
     "quickTripsTitle": "Quick routes",
@@ -92,15 +96,15 @@
     "conflictTitle": "Condition conflict"
   },
   "preferences": {
-    "title": "Trip rules",
+    "title": "Trip preferences",
     "subtitle": "Saved on this device. Changes update routes right away.",
-    "save": "Save rules",
+    "save": "Save preferences",
     "reset": "Reset defaults",
-    "savedToast": "Rules saved on this device",
-    "localNote": "No account needed. Rules stay in your browser.",
+    "savedToast": "Preferences saved on this device",
+    "localNote": "No account needed. Preferences stay in your browser.",
     "maxWalk": {
       "label": "Max walking distance",
-      "helper": "Per trip total before DipJKT flags a rule bend or offers a ride-hailing bridge.",
+      "helper": "Per trip total before DipJKT flags a preference mismatch or offers a ride-hailing bridge.",
       "opt250": "250 m",
       "opt500": "500 m",
       "opt1000": "1 km",
@@ -112,7 +116,7 @@
     },
     "ojolCar": {
       "label": "Car ride-hailing",
-      "desc": "Allow GoCar or GrabCar bridge legs when walking or rain rules tighten."
+      "desc": "Allow GoCar or GrabCar bridge legs when walking or rain preferences tighten."
     },
     "maxBudget": {
       "label": "Max fare per trip",
@@ -134,17 +138,17 @@
   "tiers": {
     "best_match": {
       "label": "Best matches",
-      "desc": "Follow every saved rule and active condition."
+      "desc": "Follow every saved preference and active condition."
     },
     "close_alternative": {
       "label": "Close alternatives",
-      "desc": "Bend one rule for a shorter, cheaper, or simpler trip."
+      "desc": "Exceed one preference for a shorter, cheaper, or simpler trip."
     },
     "fallback": {
       "label": "Efficient fallbacks",
-      "desc": "Shown when strict rules leave no direct option. Broken rules are marked."
+      "desc": "Shown when strict preferences leave no direct option. Unmet preferences are marked."
     },
-    "noPerfectMatch": "No route fits all active rules. Closest alternatives are ranked below.",
+    "noPerfectMatch": "No route matches all active preferences. Closest alternatives are ranked below.",
     "routesFound_one": "{{count}} route option",
     "routesFound_other": "{{count}} route options"
   },
@@ -162,9 +166,9 @@
     "maxTransfers": "Transfers",
     "conditionConflict": "Condition conflict",
     "nightService": "After hours",
-    "fitsAll": "Fits all rules",
-    "breaksCount_one": "Bends {{count}} rule",
-    "breaksCount_other": "Bends {{count}} rules"
+    "fitsAll": "Matches preferences",
+    "breaksCount_one": "Outside {{count}} preference",
+    "breaksCount_other": "Outside {{count}} preferences"
   },
   "routeCard": {
     "walkDistance": "{{meters}} m walk",
@@ -218,7 +222,7 @@
     "distanceMeter": "{{m}} m",
     "distanceKm": "{{km}} km",
     "fareFree": "Rp0 (card tap)",
-    "freeTransferNote": "Standard JakLingko card rules apply."
+    "freeTransferNote": "Standard JakLingko card terms apply."
   },
   "map": {
     "ariaLabel": "Interactive Jakarta transit map",
@@ -232,8 +236,8 @@
     "resetView": "Reset Jakarta view",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
-    "pinDropHintOrigin": "Tap anywhere on the map to place the start pin.",
-    "pinDropHintDestination": "Tap anywhere on the map to place the destination pin.",
+    "pinDropHintOrigin": "Tap the map to set current location.",
+    "pinDropHintDestination": "Tap the map to set target location.",
     "pinDropCancel": "Cancel pin",
     "dragPinHint": "Drag pin to adjust exact spot.",
     "stopStartHere": "Start here",

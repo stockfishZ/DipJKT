@@ -6,8 +6,9 @@
     "coverage": "DKI Jakarta inti"
   },
   "nav": {
-    "preferences": "Aturan",
-    "preferencesAria": "Buka aturan perjalanan",
+    "preferences": "Preferensi",
+    "preferencesShort": "Pref",
+    "preferencesAria": "Buka preferensi perjalanan",
     "tutorial": "Panduan",
     "tutorialFull": "Panduan naik",
     "tutorialAria": "Buka panduan naik transum",
@@ -41,19 +42,22 @@
   },
   "search": {
     "sectionTitle": "Rencanakan rute",
-    "originLabel": "Dari",
-    "destinationLabel": "Ke",
-    "originPlaceholder": "Cari lokasi awal atau stasiun",
-    "destinationPlaceholder": "Cari tujuan atau stasiun",
+    "originLabel": "Lokasi saat ini",
+    "destinationLabel": "Lokasi tujuan",
+    "originPlaceholder": "Pilih lokasi saat ini",
+    "destinationPlaceholder": "Pilih lokasi tujuan",
     "swapStops": "Tukar titik",
     "clearStop": "Hapus titik",
     "findRoutes": "Cari rute",
     "useMyLocation": "Pakai lokasi saya",
     "locating": "Mencari lokasi",
     "dropPin": "Jatuhkan pin",
-    "dropPinOrigin": "Jatuhkan pin awal",
-    "dropPinDestination": "Jatuhkan pin tujuan",
+    "pinOriginShort": "Pin",
+    "dropPinOrigin": "Jatuhkan pin untuk lokasi saat ini",
+    "dropPinDestination": "Jatuhkan pin untuk lokasi tujuan",
     "cancelPin": "Batal pasang pin",
+    "nextStepTarget": "Sekarang pilih lokasi tujuan",
+    "nextStepOrigin": "Sekarang pilih lokasi saat ini",
     "recentTrips": "Pencarian terakhir",
     "clearRecent": "Hapus riwayat",
     "quickTripsTitle": "Rute cepat",
@@ -92,15 +96,15 @@
     "conflictTitle": "Konflik kondisi"
   },
   "preferences": {
-    "title": "Aturan perjalanan",
+    "title": "Preferensi perjalanan",
     "subtitle": "Tersimpan di perangkat ini. Perubahan langsung mengurutkan ulang rute.",
-    "save": "Simpan aturan",
+    "save": "Simpan preferensi",
     "reset": "Reset bawaan",
-    "savedToast": "Aturan tersimpan di perangkat ini",
-    "localNote": "Tanpa akun. Aturan tersimpan di browser kamu.",
+    "savedToast": "Preferensi tersimpan di perangkat",
+    "localNote": "Tanpa akun. Preferensi tersimpan di browser kamu.",
     "maxWalk": {
       "label": "Batas jalan kaki",
-      "helper": "Total jarak jalan sebelum DipJKT menandai pelanggaran aturan atau menyarankan ojol.",
+      "helper": "Total jarak jalan sebelum DipJKT menandai batas terlewati atau menyarankan ojol.",
       "opt250": "250 m",
       "opt500": "500 m",
       "opt1000": "1 km",
@@ -134,17 +138,17 @@
   "tiers": {
     "best_match": {
       "label": "Paling cocok",
-      "desc": "Memenuhi semua aturan tersimpan dan kondisi aktif."
+      "desc": "Memenuhi semua preferensi tersimpan dan kondisi aktif."
     },
     "close_alternative": {
       "label": "Alternatif dekat",
-      "desc": "Melanggar satu aturan untuk waktu lebih singkat, ongkos lebih murah, atau transit lebih sedikit."
+      "desc": "Lewati satu preferensi untuk waktu lebih singkat, ongkos lebih murah, atau transit lebih sedikit."
     },
     "fallback": {
       "label": "Opsi cadangan",
-      "desc": "Ditampilkan saat aturan ketat menyisakan sedikit opsi. Aturan yang dilewati diberi tanda."
+      "desc": "Ditampilkan saat preferensi ketat menyisakan sedikit opsi. Preferensi yang dilewati diberi tanda."
     },
-    "noPerfectMatch": "Tidak ada rute yang pas dengan semua aturan. Opsi terdekat diurutkan di bawah.",
+    "noPerfectMatch": "Tidak ada rute yang pas dengan semua preferensi. Opsi terdekat diurutkan di bawah.",
     "routesFound_one": "{{count}} opsi rute",
     "routesFound_other": "{{count}} opsi rute"
   },
@@ -162,9 +166,9 @@
     "maxTransfers": "Transit",
     "conditionConflict": "Konflik kondisi",
     "nightService": "Luar jam operasi",
-    "fitsAll": "Sesuai semua aturan",
-    "breaksCount_one": "Lewati {{count}} aturan",
-    "breaksCount_other": "Lewati {{count}} aturan"
+    "fitsAll": "Sesuai preferensi",
+    "breaksCount_one": "Lewati {{count}} preferensi",
+    "breaksCount_other": "Lewati {{count}} preferensi"
   },
   "routeCard": {
     "walkDistance": "Jalan {{meters}} m",
@@ -218,7 +222,7 @@
     "distanceMeter": "{{m}} m",
     "distanceKm": "{{km}} km",
     "fareFree": "Rp0 (tap kartu)",
-    "freeTransferNote": "Mengikuti aturan kartu JakLingko."
+    "freeTransferNote": "Mengikuti ketentuan kartu JakLingko."
   },
   "map": {
     "ariaLabel": "Peta transum Jakarta interaktif",
@@ -232,8 +236,8 @@
     "resetView": "Reset peta Jakarta",
     "zoomIn": "Perbesar",
     "zoomOut": "Perkecil",
-    "pinDropHintOrigin": "Ketuk area mana saja di peta untuk pasang pin awal.",
-    "pinDropHintDestination": "Ketuk area mana saja di peta untuk pasang pin tujuan.",
+    "pinDropHintOrigin": "Ketuk peta untuk atur lokasi saat ini.",
+    "pinDropHintDestination": "Ketuk peta untuk atur lokasi tujuan.",
     "pinDropCancel": "Batal pin",
     "dragPinHint": "Geser pin untuk sesuaikan titik tepat.",
     "stopStartHere": "Mulai di sini",

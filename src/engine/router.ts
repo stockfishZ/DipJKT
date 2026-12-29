@@ -928,8 +928,8 @@ function evaluateCandidate(
       rule: 'ojolMoto',
       severity: 'hard',
       summary: {
-        en: 'Uses motorcycle ojol (turned off in rules)',
-        id: 'Pakai ojol motor (dimatikan di aturan)',
+        en: 'Uses motorcycle ojol (turned off in preferences)',
+        id: 'Pakai ojol motor (dimatikan di preferensi)',
       },
     });
   }
@@ -940,8 +940,8 @@ function evaluateCandidate(
       rule: 'ojolCar',
       severity: 'hard',
       summary: {
-        en: 'Uses GoCar / GrabCar (turned off in rules)',
-        id: 'Pakai GoCar / GrabCar (dimatikan di aturan)',
+        en: 'Uses GoCar / GrabCar (turned off in preferences)',
+        id: 'Pakai GoCar / GrabCar (dimatikan di preferensi)',
       },
     });
   }
@@ -1136,7 +1136,7 @@ function buildConflictNotes(
     preferences.maxWalkMeters <= 500
   ) {
     notes.push({
-      en: 'Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its rule label.',
+      en: 'Heavy bags + short walk without car access limits options; DipJKT shows low-transfer transit plus any car fallback with its preference label.',
       id: 'Barang berat + batas jalan pendek tanpa opsi mobil membatasi rute; DipJKT menampilkan transit minim pindah serta alternatif mobil berlabel jelas.',
     });
   }

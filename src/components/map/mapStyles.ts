@@ -722,7 +722,17 @@ function buildStopModeFilter(enabledModes: Set<FilterableTransitMode>): Expressi
   return ['any', ...clauses] as ExpressionSpecification;
 }
 
-function upsertSourceData(map: MapLibreMap, id: string, data: unknown): void {
+const HIGH_PRECISION_LINE_SOURCE_OPTS = {
+  tolerance: 0.05,
+  buffer: 128,
+} as const;
+
+function upsertSourceData(
+  map: MapLibreMap,
+  id: string,
+  data: unknown,
+  opts?: { tolerance?: number; buffer?: number },
+): void {
   const existing = map.getSource(id) as GeoJSONSource | undefined;
   if (existing) {
     existing.setData(data as Parameters<GeoJSONSource['setData']>[0]);
@@ -730,6 +740,8 @@ function upsertSourceData(map: MapLibreMap, id: string, data: unknown): void {
     map.addSource(id, {
       type: 'geojson',
       data: data as Parameters<GeoJSONSource['setData']>[0],
+      ...(opts?.tolerance !== undefined ? { tolerance: opts.tolerance } : {}),
+      ...(opts?.buffer !== undefined ? { buffer: opts.buffer } : {}),
     });
   }
 }
@@ -739,9 +751,14 @@ export function syncActiveRouteSources(
   map: MapLibreMap,
   activeRouteGeo: ReturnType<typeof buildActiveRouteGeoJson>,
 ): void {
-  upsertSourceData(map, SOURCE_IDS.activeLegs, activeRouteGeo.legs);
-  upsertSourceData(map, SOURCE_IDS.activeMikro, activeRouteGeo.mikroLegs);
-  upsertSourceData(map, SOURCE_IDS.activeOjol, activeRouteGeo.ojolLegs);
+  upsertSourceData(map, SOURCE_IDS.activeLegs, activeRouteGeo.legs, HIGH_PRECISION_LINE_SOURCE_OPTS);
+  upsertSourceData(
+    map,
+    SOURCE_IDS.activeMikro,
+    activeRouteGeo.mikroLegs,
+    HIGH_PRECISION_LINE_SOURCE_OPTS,
+  );
+  upsertSourceData(map, SOURCE_IDS.activeOjol, activeRouteGeo.ojolLegs, HIGH_PRECISION_LINE_SOURCE_OPTS);
   upsertSourceData(map, SOURCE_IDS.activeConnectors, activeRouteGeo.connectors);
   upsertSourceData(map, SOURCE_IDS.activeTransfers, activeRouteGeo.transfers);
 }
@@ -755,8 +772,13 @@ export function syncNetworkSources(
     stopsData: GeoFeatureCollection<GeoPoint, StopFeatureProps>;
   },
 ): void {
-  upsertSourceData(map, SOURCE_IDS.lines, options.linesData);
-  upsertSourceData(map, SOURCE_IDS.mikroLoops, options.mikroLoopsData);
+  upsertSourceData(map, SOURCE_IDS.lines, options.linesData, HIGH_PRECISION_LINE_SOURCE_OPTS);
+  upsertSourceData(
+    map,
+    SOURCE_IDS.mikroLoops,
+    options.mikroLoopsData,
+    HIGH_PRECISION_LINE_SOURCE_OPTS,
+  );
   upsertSourceData(map, SOURCE_IDS.stops, options.stopsData);
 }
 
@@ -782,9 +804,24 @@ export function ensureTransitLayers(
 ): void {
   ensureArrowImages(map);
   syncNetworkSources(map, options);
-  upsertSourceData(map, SOURCE_IDS.activeLegs, options.activeLegsData);
-  upsertSourceData(map, SOURCE_IDS.activeMikro, options.activeMikroData);
-  upsertSourceData(map, SOURCE_IDS.activeOjol, options.activeOjolData);
+  upsertSourceData(
+    map,
+    SOURCE_IDS.activeLegs,
+    options.activeLegsData,
+    HIGH_PRECISION_LINE_SOURCE_OPTS,
+  );
+  upsertSourceData(
+    map,
+    SOURCE_IDS.activeMikro,
+    options.activeMikroData,
+    HIGH_PRECISION_LINE_SOURCE_OPTS,
+  );
+  upsertSourceData(
+    map,
+    SOURCE_IDS.activeOjol,
+    options.activeOjolData,
+    HIGH_PRECISION_LINE_SOURCE_OPTS,
+  );
   upsertSourceData(map, SOURCE_IDS.activeConnectors, options.activeConnectorsData);
   upsertSourceData(map, SOURCE_IDS.activeTransfers, options.activeTransfersData);
 
@@ -873,11 +910,11 @@ export function ensureTransitLayers(
       type: 'line',
       source: SOURCE_IDS.lines,
       filter: ['==', ['get', 'tier'], 'mikrotrans'],
-      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
         'line-opacity': ['interpolate', ['linear'], ['zoom'], 12.5, 0, 12.9, 0.55, 13.6, 0.86],
-        'line-dasharray': [2.2, 1.6],
+        'line-dasharray': [1.8, 2.2],
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 12.8, 2.1, 15.5, 3.5],
       },
     },
@@ -1120,10 +1157,10 @@ export function ensureTransitLayers(
       type: 'line',
       source: SOURCE_IDS.activeLegs,
       filter: ['==', ['get', 'isMikrotrans'], true],
-      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-dasharray': [2.2, 1.3],
+        'line-dasharray': [1.8, 2.0],
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.8, 13, 5.0, 16, 6.2],
       },
     },
@@ -1161,10 +1198,10 @@ export function ensureTransitLayers(
       type: 'line',
       source: SOURCE_IDS.activeLegs,
       filter: ['all', ['==', ['get', 'isOjol'], true], ['!=', ['get', 'isSnapped'], true]],
-      layout: { 'line-cap': 'butt', 'line-join': 'round' },
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
         'line-color': ['get', 'color'],
-        'line-dasharray': [1.8, 1.4],
+        'line-dasharray': [1.4, 2.0],
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 3.4, 13, 4.6, 16, 5.8],
       },
     },
