@@ -1088,17 +1088,17 @@ export default function App() {
       {/* ==================== MOBILE (<1024px) ==================== */}
       {!isDesktop && (
         <>
-          {/* Compact floating top header + A->B trigger */}
+          {/* Unified single-pill top header: logo left, options right, divider line, A->B bar below */}
           <header
             className="pointer-events-none fixed left-0 right-0 top-0 z-20 px-3"
             style={{ paddingTop: 'max(10px, var(--safe-top))' }}
           >
-            <div className="pointer-events-auto flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <div
-                  className="flex min-h-[44px] items-center gap-2 rounded-[12px] border border-line bg-card/96 px-2.5 backdrop-blur-md"
-                  style={{ boxShadow: 'var(--shadow-float)' }}
-                >
+            <div
+              className="pointer-events-auto overflow-hidden rounded-[22px] border border-line bg-card/96 backdrop-blur-md"
+              style={{ boxShadow: 'var(--shadow-float)' }}
+            >
+              <div className="flex min-h-[48px] items-center justify-between gap-2 pl-3 pr-1.5 py-0.5">
+                <div className="flex shrink-0 items-center gap-2">
                   <DipBrandMark size={24} />
                   <h1 className="m-0 text-[15px] font-bold tracking-[-0.02em] text-ink">
                     {t('brand.name')}
@@ -1115,26 +1115,28 @@ export default function App() {
                 />
               </div>
 
-              <SearchBar
-                origin={origin}
-                destination={destination}
-                recentTrips={recentTrips}
-                pinDropTarget={pinDropTarget}
-                gpsStatus={gpsStatus}
-                gpsError={gpsError}
-                onSelectOrigin={setOrigin}
-                onSelectDestination={setDestination}
-                onSwap={handleSwapEndpoints}
-                onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
-                onClearRecentTrips={handleClearRecent}
-                onUseGps={handleUseGps}
-                onStartPinDrop={handleStartPinDrop}
-                compact
-                onExpandRequest={() => {
-                  setMobileSearchFocus(!origin ? 'origin' : 'destination');
-                  setMobileSearchOpen(true);
-                }}
-              />
+              <div className="border-t border-line">
+                <SearchBar
+                  origin={origin}
+                  destination={destination}
+                  recentTrips={recentTrips}
+                  pinDropTarget={pinDropTarget}
+                  gpsStatus={gpsStatus}
+                  gpsError={gpsError}
+                  onSelectOrigin={setOrigin}
+                  onSelectDestination={setDestination}
+                  onSwap={handleSwapEndpoints}
+                  onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
+                  onClearRecentTrips={handleClearRecent}
+                  onUseGps={handleUseGps}
+                  onStartPinDrop={handleStartPinDrop}
+                  compact
+                  onExpandRequest={() => {
+                    setMobileSearchFocus(!origin ? 'origin' : 'destination');
+                    setMobileSearchOpen(true);
+                  }}
+                />
+              </div>
             </div>
           </header>
 

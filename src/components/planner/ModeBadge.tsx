@@ -17,7 +17,7 @@ import type { RouteLeg, TransitMode } from '../../types';
  */
 const MODE_PILL_BG: Record<TransitMode, string> = {
   walk: '#525c68',
-  mrt: '#00668f',
+  mrt: '#1d2530',
   lrt: '#c83e37',
   krl: '#c92f33',
   tj: '#0b63b6',
@@ -104,13 +104,13 @@ export function ModeBadge({
   return (
     <span
       title={accessibleName}
-      className={`inline-flex shrink-0 items-center gap-1 rounded-[7px] font-semibold leading-none text-white ${
-        compact ? 'px-1.5 py-1 text-[11px]' : 'px-2 py-1 text-[11.5px]'
+      className={`inline-flex shrink-0 items-center gap-1 rounded-[7px] font-sans font-semibold leading-none tracking-[0.015em] text-white antialiased ${
+        compact ? 'px-2 py-[5px] text-[11px]' : 'px-2.5 py-1.5 text-[11.5px]'
       } ${className}`}
       style={{ backgroundColor: MODE_PILL_BG[mode] }}
     >
       <ModeIcon mode={mode} className={compact ? 'h-3 w-3 shrink-0' : 'h-3.5 w-3.5 shrink-0'} />
-      <span className={lineCode ? 'font-mono-code tracking-tight' : ''}>{label}</span>
+      <span>{label}</span>
     </span>
   );
 }

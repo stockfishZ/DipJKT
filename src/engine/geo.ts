@@ -331,7 +331,7 @@ export function isCoordInJakartaBounds(coord: Coord): boolean {
 /** Canonical transit mode display colors (zero violet/lavender). */
 export const MODE_COLORS: Record<TransitMode, string> = {
   walk: '#525C68',
-  mrt: '#00668F',
+  mrt: '#1D2530',
   lrt: '#C83E37',
   krl: '#D13438',
   tj: '#0B63B6',

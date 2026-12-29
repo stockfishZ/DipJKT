@@ -228,12 +228,11 @@ export function SearchBar({
   if (compact) {
     const hasBoth = Boolean(origin && destination);
     return (
-      <div className="flex items-center gap-1.5">
+      <div className="flex w-full items-center">
         <button
           type="button"
           onClick={onExpandRequest}
-          className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-[12px] border border-line bg-card px-3 text-left transition-colors duration-150 hover:bg-surface/40 active:scale-[0.99]"
-          style={{ boxShadow: 'var(--shadow-float)' }}
+          className="flex min-h-[46px] min-w-0 flex-1 items-center gap-2.5 px-3.5 text-left transition-colors duration-150 hover:bg-surface/40 active:bg-surface/60"
           aria-label={hasBoth ? `${origin?.label} → ${destination?.label}. ${t('search.editTrip')}` : t('search.sectionTitle')}
         >
           <Search className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
@@ -263,10 +262,9 @@ export function SearchBar({
             type="button"
             onClick={onSwap}
             aria-label={t('search.swapStops')}
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] border border-line bg-card text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.98]"
-            style={{ boxShadow: 'var(--shadow-float)' }}
+            className="inline-flex h-[46px] w-[46px] shrink-0 items-center justify-center border-l border-line text-ink transition-colors duration-150 hover:bg-surface/60 active:scale-[0.96]"
           >
-            <ArrowUpDown className="h-4 w-4" aria-hidden="true" />
+            <ArrowUpDown className="h-4 w-4 text-muted" aria-hidden="true" />
           </button>
         )}
       </div>

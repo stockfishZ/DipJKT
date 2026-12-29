@@ -94,7 +94,7 @@ export const IMAGE_IDS = {
 
 /** Authoritative DipJKT linen-harbour + Jakarta civic-wayfinding palette (no violet/lavender) */
 export const MODE_COLORS: Record<TransitMode, string> = {
-  mrt: '#00668f',
+  mrt: '#1d2530',
   lrt: '#c83e37',
   krl: '#d13438',
   tj: '#0b63b6',

@@ -59,7 +59,7 @@ pub struct SliceOptions {
 pub fn mode_color(mode: TransitMode) -> &'static str {
     match mode {
         TransitMode::Walk => "#525C68",
-        TransitMode::Mrt => "#00668F",
+        TransitMode::Mrt => "#1D2530",
         TransitMode::Lrt => "#C83E37",
         TransitMode::Krl => "#D13438",
         TransitMode::Tj => "#0B63B6",

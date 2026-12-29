@@ -47,7 +47,7 @@ export const TUTORIAL_SECTION_ORDER: readonly TutorialSectionId[] = [
 export const TUTORIAL_MODE_ROWS: TutorialModeRow[] = [
   {
     mode: 'mrt',
-    color: '#00668F',
+    color: '#1D2530',
     name: {
       en: 'MRT Jakarta',
       id: 'MRT Jakarta',

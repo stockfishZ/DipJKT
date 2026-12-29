@@ -2185,7 +2185,7 @@ mod tests {
                 code: "MRT".to_string(),
                 name: "MRT North-South".to_string(),
                 mode: TransitMode::Mrt,
-                color: "#00668F".to_string(),
+                color: "#1D2530".to_string(),
                 is_loop: None,
                 one_way: None,
                 operating_hours: OperatingHours {

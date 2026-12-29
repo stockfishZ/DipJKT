@@ -24,42 +24,46 @@ export function TopControls({
 
   if (variant === 'mobile') {
     return (
-      <div className="flex shrink-0 items-center gap-1.5">
+      <nav aria-label={t('nav.menu')} className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           onClick={() => onChangeLang(nextLang)}
           aria-label={lang === 'en' ? t('nav.switchToId') : t('nav.switchToEn')}
-          className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-[10px] border border-line bg-card px-2.5 text-[12px] font-bold tracking-tight text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.985]"
+          className="inline-flex h-11 min-w-[44px] items-center justify-center rounded-full px-2 text-[12px] font-bold tracking-tight text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
           <span className="font-mono-code">{lang === 'en' ? 'EN' : 'ID'}</span>
         </button>
+
+        <span className="h-4 w-px bg-line" aria-hidden="true" />
 
         <button
           type="button"
           onClick={onOpenPreferences}
           aria-label={t('nav.preferencesAria')}
-          className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-line bg-card px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.985]"
+          className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
-          <SlidersHorizontal className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
+          <SlidersHorizontal className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
           <span className="hidden min-[380px]:inline">{t('nav.preferences')}</span>
           {hasCustomPreferences && (
             <span
-              className="h-2 w-2 shrink-0 rounded-full bg-accent max-[379px]:absolute max-[379px]:right-1.5 max-[379px]:top-1.5"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent max-[379px]:absolute max-[379px]:right-2 max-[379px]:top-2"
               aria-hidden="true"
             />
           )}
         </button>
 
+        <span className="h-4 w-px bg-line" aria-hidden="true" />
+
         <button
           type="button"
           onClick={onOpenTutorial}
           aria-label={t('nav.tutorialAria')}
-          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-[10px] border border-line bg-card px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface active:scale-[0.985]"
+          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
-          <BookOpen className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
+          <BookOpen className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
           <span className="hidden min-[440px]:inline">{t('nav.tutorial')}</span>
         </button>
-      </div>
+      </nav>
     );
   }
 
