@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Compass,
+  Info,
   Layers,
   Loader2,
   LocateFixed,
@@ -52,28 +53,47 @@ export function MapControls({
   const { t, i18n } = useTranslation();
   const localeTag = i18n.language === 'id' ? 'id-ID' : 'en-US';
   const [legendOpen, setLegendOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
   const legendRef = useRef<HTMLDivElement | null>(null);
   const legendButtonRef = useRef<HTMLButtonElement | null>(null);
+  const infoRef = useRef<HTMLDivElement | null>(null);
+  const infoButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    if (!legendOpen) return;
+    if (!legendOpen && !infoOpen) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setLegendOpen(false);
-        legendButtonRef.current?.focus();
+        if (legendOpen) {
+          setLegendOpen(false);
+          legendButtonRef.current?.focus();
+        }
+        if (infoOpen) {
+          setInfoOpen(false);
+          infoButtonRef.current?.focus();
+        }
       }
     };
 
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
+        legendOpen &&
         legendRef.current &&
         !legendRef.current.contains(target) &&
         legendButtonRef.current &&
         !legendButtonRef.current.contains(target)
       ) {
         setLegendOpen(false);
+      }
+      if (
+        infoOpen &&
+        infoRef.current &&
+        !infoRef.current.contains(target) &&
+        infoButtonRef.current &&
+        !infoButtonRef.current.contains(target)
+      ) {
+        setInfoOpen(false);
       }
     };
 
@@ -83,7 +103,7 @@ export function MapControls({
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [legendOpen]);
+  }, [legendOpen, infoOpen]);
 
   const cssVars = {
     '--dip-map-left': `${Math.max(0, leftInsetPx)}px`,
@@ -94,9 +114,9 @@ export function MapControls({
 
   return (
     <div style={cssVars} className="pointer-events-none absolute inset-0 z-10">
-      {/* Mode filter pills — clears desktop attribution bar & mobile right button stack */}
+      {/* Mode filter pills — aligned cleanly along bottom without overlapping right button stack */}
       <div
-        className={`pointer-events-auto absolute transition-opacity duration-200 max-lg:left-3 max-lg:right-[68px] max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:left-[calc(var(--dip-map-left)+16px)] lg:bottom-10 lg:right-16 ${
+        className={`pointer-events-auto absolute transition-opacity duration-200 max-lg:left-3 max-lg:right-[68px] max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:left-[calc(var(--dip-map-left)+16px)] lg:bottom-5 lg:right-16 ${
           isSheetCoveringScreen ? 'max-lg:pointer-events-none max-lg:opacity-0' : 'opacity-100'
         }`}
       >
@@ -161,7 +181,7 @@ export function MapControls({
           ref={legendRef}
           role="dialog"
           aria-label={t('map.legendTitle')}
-          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] backdrop-blur-sm max-lg:inset-x-3 max-lg:top-[164px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-232px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-10 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto"
+          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] backdrop-blur-sm max-lg:inset-x-3 max-lg:top-[164px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-232px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-5 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto"
         >
           <div className="mb-2.5 flex items-center justify-between border-b border-[#1d2530]/10 pb-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#3F4752]">
@@ -365,12 +385,47 @@ export function MapControls({
         </div>
       )}
 
-      {/* Right-side compact map action buttons (Legend, GPS, Reset Jakarta, Zoom +/-) */}
+      {/* Right-side compact map action buttons (Small Info, Legend, GPS, Reset Jakarta, Zoom +/-) */}
       <div
-        className={`pointer-events-auto absolute right-3 flex flex-col items-end gap-2 transition-opacity duration-200 max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:right-3.5 lg:bottom-10 ${
+        className={`pointer-events-auto absolute right-3 flex flex-col items-center gap-2 transition-opacity duration-200 max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:right-3.5 lg:bottom-5 ${
           isSheetCoveringScreen ? 'max-lg:pointer-events-none max-lg:opacity-0' : 'opacity-100'
         }`}
       >
+        {/* Understated small info button for map source */}
+        <div className="relative flex items-center">
+          {infoOpen && (
+            <div
+              ref={infoRef}
+              role="status"
+              className="absolute right-full mr-2 whitespace-nowrap rounded-full border border-[#1d2530]/12 bg-[#fcfbf9]/96 px-2.5 py-1 text-[11px] font-medium text-[#5a6270] shadow-[0_4px_14px_rgba(29,37,48,0.12)] backdrop-blur-sm"
+            >
+              <a
+                href="https://openfreemap.org"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#1d2530] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[#2c5877]"
+              >
+                OpenFreeMap ©
+              </a>
+            </div>
+          )}
+          <button
+            ref={infoButtonRef}
+            type="button"
+            aria-expanded={infoOpen}
+            aria-label="OpenFreeMap ©"
+            title="OpenFreeMap ©"
+            onClick={() => {
+              setLegendOpen(false);
+              setInfoOpen((open) => !open);
+            }}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-full border bg-[#fcfbf9]/90 text-[#5a6270] shadow-[0_1px_4px_rgba(29,37,48,0.08)] backdrop-blur-sm transition hover:bg-[#e6e2d9]/70 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] ${
+              infoOpen ? 'border-[#1d2530]/40 text-[#1d2530]' : 'border-[#1d2530]/10'
+            }`}
+          >
+            <Info className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
 
         {/* Legend toggle */}
         <button
@@ -379,7 +434,10 @@ export function MapControls({
           aria-expanded={legendOpen}
           aria-label={legendOpen ? t('map.legendClose') : t('map.legendOpen')}
           title={legendOpen ? t('map.legendClose') : t('map.legendOpen')}
-          onClick={() => setLegendOpen((open) => !open)}
+          onClick={() => {
+            setInfoOpen(false);
+            setLegendOpen((open) => !open);
+          }}
           className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border bg-[#fcfbf9] text-[#1d2530] shadow-[0_2px_8px_rgba(29,37,48,0.08)] transition hover:bg-[#e6e2d9]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] lg:h-9 lg:w-9 ${
             legendOpen ? 'border-[#1d2530] bg-[#e6e2d9]/60' : 'border-[#1d2530]/12'
           }`}

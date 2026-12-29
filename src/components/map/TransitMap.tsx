@@ -8,7 +8,6 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  AttributionControl,
   Map as MapLibreMap,
   Marker,
   setWorkerUrl,
@@ -425,11 +424,6 @@ export function TransitMap({
     }
 
     mapRef.current = map;
-
-    map.addControl(
-      new AttributionControl({ compact: true }),
-      'bottom-right',
-    );
 
     const handleStyleLoad = () => {
       if (cancelled) return;
