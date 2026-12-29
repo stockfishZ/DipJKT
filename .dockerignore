@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+dist
+dist-*
+backend/target
+*.db
+*.db-*
+scripts/__pycache__
+.taste-skill
+.vscode
+*.log
+*.tsbuildinfo
+PRD.md

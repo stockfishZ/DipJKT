@@ -1,0 +1,48 @@
+# DipJKT single-container build for Vercel Hobby (Vite React PWA + Rust Axum API)
+
+# Stage 1: Build the frontend with default root (`/`) base path
+FROM node:22-alpine AS frontend
+WORKDIR /build
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY index.html tsconfig.json tsconfig.app.json tsconfig.node.json vite.config.ts ./
+COPY public ./public
+COPY src ./src
+COPY data ./data
+
+RUN npm run build
+
+# Stage 2: Build the Rust Axum backend binary (Cargo.lock v4 requires modern Rust 1.x)
+FROM rust:1-bookworm AS backend
+WORKDIR /build/backend
+
+COPY backend/Cargo.toml backend/Cargo.lock ./
+COPY backend/src ./src
+
+RUN cargo build --release --locked --bin dipjkt-backend
+
+# Stage 3: Minimal Debian runtime serving API routes and static SPA assets
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY --from=backend /build/backend/target/release/dipjkt-backend /app/dipjkt-backend
+COPY data /app/data
+COPY --from=frontend /build/dist /app/dist
+
+# DB_PATH=/tmp/dipjkt.db is ephemeral inside containers.
+# Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel env vars for persistent reports.
+ENV HOST=0.0.0.0 \
+    PORT=80 \
+    DATA_DIR=/app/data \
+    STATIC_DIR=/app/dist \
+    DB_PATH=/tmp/dipjkt.db \
+    ALLOWED_ORIGINS=*
+
+EXPOSE 80
+CMD ["/app/dipjkt-backend"]

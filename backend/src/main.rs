@@ -24,11 +24,20 @@ fn init_tracing() {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = AppConfig::from_env()?;
-    let state = AppState::from_config(&config)?;
+    let storage = config.storage_mode();
+    let state = AppState::from_config_async(&config).await?;
     let bind_addr = config.bind_addr();
+
+    if storage == "sqlite" && config.db_path.starts_with("/tmp") {
+        tracing::warn!(
+            db_path = %config.db_path.display(),
+            "using ephemeral SQLite storage under /tmp; configure TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for persistent reports"
+        );
+    }
 
     tracing::info!(
         addr = %bind_addr,
+        storage = %storage,
         data_dir = %config.data_dir.display(),
         db_path = %config.db_path.display(),
         static_dir = ?config.static_dir,

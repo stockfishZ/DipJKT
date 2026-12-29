@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub port: u16,
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
+    pub turso_url: Option<String>,
+    pub turso_auth_token: Option<String>,
     pub static_dir: Option<PathBuf>,
     pub allowed_origins: Vec<String>,
 }
@@ -98,14 +100,42 @@ impl AppConfig {
             None => default_allowed_origins(),
         };
 
+        let turso_url = non_empty(lookup("TURSO_DATABASE_URL"));
+        let turso_auth_token = non_empty(lookup("TURSO_AUTH_TOKEN"));
+        match (&turso_url, &turso_auth_token) {
+            (Some(_), None) => {
+                return Err(ConfigError {
+                    key: "TURSO_AUTH_TOKEN",
+                    message: "must be set when TURSO_DATABASE_URL is configured".to_string(),
+                });
+            }
+            (None, Some(_)) => {
+                return Err(ConfigError {
+                    key: "TURSO_DATABASE_URL",
+                    message: "must be set when TURSO_AUTH_TOKEN is configured".to_string(),
+                });
+            }
+            _ => {}
+        }
+
         Ok(Self {
             host,
             port,
             data_dir,
             db_path,
+            turso_url,
+            turso_auth_token,
             static_dir,
             allowed_origins,
         })
+    }
+
+    pub fn storage_mode(&self) -> &'static str {
+        if self.turso_url.is_some() && self.turso_auth_token.is_some() {
+            "turso"
+        } else {
+            "sqlite"
+        }
     }
 
     pub fn bind_addr(&self) -> String {
@@ -173,6 +203,9 @@ mod tests {
         assert_eq!(cfg.host, "127.0.0.1");
         assert_eq!(cfg.port, 8080);
         assert_eq!(cfg.db_path, PathBuf::from("./dipjkt.db"));
+        assert_eq!(cfg.turso_url, None);
+        assert_eq!(cfg.turso_auth_token, None);
+        assert_eq!(cfg.storage_mode(), "sqlite");
         assert_eq!(cfg.allowed_origins.len(), 4);
         assert!(cfg
             .allowed_origins
@@ -228,5 +261,47 @@ mod tests {
         let cfg = AppConfig::from_lookup(lookup_from(&[("HOST", "::1"), ("PORT", "9090")]))
             .expect("ipv6 config should succeed");
         assert_eq!(cfg.bind_addr(), "[::1]:9090");
+    }
+
+    #[test]
+    fn turso_both_vars_enable_turso_storage_mode() {
+        let cfg = AppConfig::from_lookup(lookup_from(&[
+            ("TURSO_DATABASE_URL", "  libsql://dipjkt-prod.turso.io  "),
+            ("TURSO_AUTH_TOKEN", "  secret-token  "),
+        ]))
+        .expect("both Turso vars should succeed");
+        assert_eq!(
+            cfg.turso_url.as_deref(),
+            Some("libsql://dipjkt-prod.turso.io")
+        );
+        assert_eq!(cfg.turso_auth_token.as_deref(), Some("secret-token"));
+        assert_eq!(cfg.storage_mode(), "turso");
+    }
+
+    #[test]
+    fn turso_partial_configuration_returns_error() {
+        let missing_token = AppConfig::from_lookup(lookup_from(&[(
+            "TURSO_DATABASE_URL",
+            "libsql://dipjkt-prod.turso.io",
+        )]))
+        .expect_err("URL without token must fail");
+        assert_eq!(missing_token.key, "TURSO_AUTH_TOKEN");
+
+        let missing_url =
+            AppConfig::from_lookup(lookup_from(&[("TURSO_AUTH_TOKEN", "secret-token")]))
+                .expect_err("token without URL must fail");
+        assert_eq!(missing_url.key, "TURSO_DATABASE_URL");
+    }
+
+    #[test]
+    fn turso_whitespace_only_values_fall_back_to_sqlite() {
+        let cfg = AppConfig::from_lookup(lookup_from(&[
+            ("TURSO_DATABASE_URL", "   "),
+            ("TURSO_AUTH_TOKEN", "\t\n"),
+        ]))
+        .expect("whitespace-only Turso vars should be ignored");
+        assert_eq!(cfg.turso_url, None);
+        assert_eq!(cfg.turso_auth_token, None);
+        assert_eq!(cfg.storage_mode(), "sqlite");
     }
 }

@@ -47,7 +47,7 @@ impl std::fmt::Display for StartupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Data(err) => write!(f, "failed to load canonical transit data: {err}"),
-            Self::Db(err) => write!(f, "failed to open SQLite database: {err}"),
+            Self::Db(err) => write!(f, "failed to initialize database: {err}"),
             Self::Serialize(err) => write!(f, "failed to serialize startup payload: {err}"),
         }
     }
@@ -140,6 +140,7 @@ impl AppState {
         })
     }
 
+    /// Build application state using local SQLite (kept synchronous for existing callers/tests).
     pub fn from_config(config: &AppConfig) -> Result<Self, StartupError> {
         let network = TransitNetwork::load_from_dir(&config.data_dir)?;
         network.validate()?;
@@ -147,6 +148,26 @@ impl AppState {
         let places = PlacesData::load_from_dir(&config.data_dir)?;
         places.validate()?;
         let reports = ReportStore::open(&config.db_path)?;
+
+        Self::new_with_dipml(
+            network,
+            dipml,
+            LiveContextService::new(),
+            places,
+            reports,
+            config.static_dir.clone(),
+            config.allowed_origins.clone(),
+        )
+    }
+
+    /// Build application state asynchronously, selecting Turso when configured or SQLite otherwise.
+    pub async fn from_config_async(config: &AppConfig) -> Result<Self, StartupError> {
+        let network = TransitNetwork::load_from_dir(&config.data_dir)?;
+        network.validate()?;
+        let dipml = DipmlTraffic::load_from_dir(&config.data_dir)?;
+        let places = PlacesData::load_from_dir(&config.data_dir)?;
+        places.validate()?;
+        let reports = ReportStore::from_config(config).await?;
 
         Self::new_with_dipml(
             network,
