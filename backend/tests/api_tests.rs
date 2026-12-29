@@ -147,6 +147,11 @@ async fn place_search_aliases_typos_and_limit_clamping() {
         ("PIM", "Pondok Indah"),
         ("Kokas", "Kota Kasablanka"),
         ("manggari", "Manggarai"),
+        ("Tanjung%20Priok", "Tanjung Priok"),
+        ("Tosari", "Tosari"),
+        ("CSW", "CSW"),
+        ("Harmoni", "Harmoni"),
+        ("Stasiun%20Tebet", "Stasiun Tebet"),
     ] {
         let uri = format!("/api/places/search?q={q}");
         let (status, _, body) = send_json(app.clone(), Method::GET, &uri, None).await;
@@ -160,6 +165,14 @@ async fn place_search_aliases_typos_and_limit_clamping() {
                 .is_some_and(|name| name.contains(expected_substring))),
             "query '{q}' should match '{expected_substring}', got: {results:?}"
         );
+        let mut seen = std::collections::HashSet::new();
+        for p in results {
+            let name = p["name"].as_str().expect("place name").to_ascii_lowercase();
+            assert!(
+                seen.insert(name.clone()),
+                "query '{q}' returned duplicate place name '{name}': {results:?}"
+            );
+        }
     }
 
     let (status, _, empty) =

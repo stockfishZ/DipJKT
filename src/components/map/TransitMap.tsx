@@ -853,7 +853,7 @@ export function TransitMap({
     const isDesktop = containerSize.width >= 1024;
     const minX = (isDesktop ? leftInsetPx + 14 : 12) + popupW / 2;
     const maxX = Math.max(minX, containerSize.width - 12 - popupW / 2);
-    const minY = (isDesktop ? 64 : 208) + estPopupH;
+    const minY = (isDesktop ? 64 : 168) + estPopupH;
     const maxY = Math.max(minY, containerSize.height - (isDesktop ? 24 : bottomInsetPx + 18));
 
     const rawX = popupPoint?.x ?? containerSize.width / 2;

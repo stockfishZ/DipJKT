@@ -92,8 +92,9 @@ impl AppState {
         allowed_origins: Vec<String>,
     ) -> Result<Self, StartupError> {
         let routing_graph = RoutingGraph::build(&network);
-        let geocoder: Arc<dyn PlaceGeocoder> =
-            Arc::new(CuratedPlaceGeocoder::from_places_data(&places));
+        let geocoder: Arc<dyn PlaceGeocoder> = Arc::new(
+            CuratedPlaceGeocoder::from_places_and_network(&places, &network),
+        );
         let network_json = Bytes::from(serde_json::to_vec(&network.payload)?);
         let places_json = Bytes::from(serde_json::to_vec(&places.payload)?);
 
