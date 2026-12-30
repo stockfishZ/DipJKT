@@ -942,40 +942,15 @@ export default function App() {
   };
 
   const renderPanelFooter = () => (
-    <footer className="mt-3 flex flex-col gap-1.5 border-t border-line pt-2.5 text-[11.5px] leading-snug text-muted">
+    <footer className="mt-3 flex flex-col gap-1 border-t border-line pt-2.5 text-[11.5px] leading-snug text-muted">
       <p>{t('common.estimateDisclaimer')}</p>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>{t('brand.coverage')}</span>
-          {backendStatus === 'connected' && (
-            <span
-              aria-label={t('common.serverConnectedAria')}
-              title={t('common.serverConnectedAria')}
-              className="inline-flex items-center gap-1 rounded-full bg-ok-bg px-2 py-0.5 text-[10.5px] font-semibold text-ok"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-ok" aria-hidden="true" />
-              <span>{t('common.engineRust')}</span>
-            </span>
-          )}
-          {backendStatus === 'offline' && (
-            <span
-              aria-label={t('common.serverOfflineAria')}
-              title={t('common.serverOfflineAria')}
-              className="inline-flex items-center gap-1 rounded-full bg-warn-bg px-2 py-0.5 text-[10.5px] font-semibold text-warn"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-warn" aria-hidden="true" />
-              <span>{t('common.engineOffline')}</span>
-            </span>
-          )}
-        </div>
-        {reportCount > 0 && (
-          <span className="tabular-nums text-[11px] font-medium text-muted">
-            {reportCountSource === 'server'
-              ? t('report.serverReportsCount', { count: reportCount })
-              : t('report.localReportsCount', { count: reportCount })}
-          </span>
-        )}
-      </div>
+      {reportCount > 0 && (
+        <span className="tabular-nums text-[11px] font-medium text-muted">
+          {reportCountSource === 'server'
+            ? t('report.serverReportsCount', { count: reportCount })
+            : t('report.localReportsCount', { count: reportCount })}
+        </span>
+      )}
     </footer>
   );
 
@@ -1112,6 +1087,7 @@ export default function App() {
                       <DipmlTimePicker
                         dayOfWeek={selectedDayOfWeek}
                         hour={selectedHour}
+                        serverTimeIso={liveContext?.fetchedAt ?? null}
                         onChange={handleChangeDepartureSlot}
                       />
                       <LiveContextPill
@@ -1382,6 +1358,7 @@ export default function App() {
                       <DipmlTimePicker
                         dayOfWeek={selectedDayOfWeek}
                         hour={selectedHour}
+                        serverTimeIso={liveContext?.fetchedAt ?? null}
                         onChange={handleChangeDepartureSlot}
                         compact
                       />
@@ -1548,6 +1525,7 @@ export default function App() {
                     <DipmlTimePicker
                       dayOfWeek={selectedDayOfWeek}
                       hour={selectedHour}
+                      serverTimeIso={liveContext?.fetchedAt ?? null}
                       onChange={handleChangeDepartureSlot}
                       compact
                     />

@@ -3,6 +3,8 @@ import { haversineMeters } from '../engine/geo';
 
 export const LIVE_CONTEXT_CACHE_KEY = 'dipjkt_live_ctx_v1';
 export const LIVE_CONTEXT_TTL_MS = 15 * 60 * 1000;
+export const MAX_FLOOD_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_FUTURE_SKEW_MS = 60 * 60 * 1000;
 const OFFLINE_CACHE_TTL_MS = 2 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 6000;
 const DEFAULT_ADM4 = '31.71.03.1001'; // Kemayoran / Jakarta Pusat
@@ -207,6 +209,7 @@ interface TopoGeometry {
     area_name?: string;
     parent_name?: string;
     state?: number;
+    last_updated?: string;
   };
 }
 
@@ -319,6 +322,16 @@ function computeRingCentroidAndRadius(ring: [number, number][]): {
   };
 }
 
+function isFreshFloodTimestamp(raw: unknown, nowMs: number): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const ts = Date.parse(trimmed);
+  if (!Number.isFinite(ts)) return false;
+  const ageMs = nowMs - ts;
+  return ageMs >= -MAX_FUTURE_SKEW_MS && ageMs <= MAX_FLOOD_AGE_MS;
+}
+
 function parsePetaBencanaFloods(raw: unknown): LiveFloods {
   const payload = raw as TopoPayload;
   if (typeof payload?.statusCode === 'number' && payload.statusCode >= 400) {
@@ -333,19 +346,15 @@ function parsePetaBencanaFloods(raw: unknown): LiveFloods {
     throw new Error('PetaBencana payload missing geometries');
   }
 
+  const nowMs = Date.now();
   const zones: FloodZone[] = [];
   let maxSeverity: FloodSeverity = 'unknown';
 
   geometries.forEach((geom, idx) => {
     const props = geom?.properties ?? {};
-    const severity = severityFromState(props.state);
-    if (severityRank(severity) > severityRank(maxSeverity)) {
-      maxSeverity = severity;
+    if (!isFreshFloodTimestamp(props.last_updated, nowMs)) {
+      return;
     }
-
-    const rawName = [props.area_name, props.parent_name].filter(Boolean).join(', ').trim();
-    const name = rawName || 'Active flood area';
-    const baseId = String(props.area_id ?? props.geom_id ?? `pb-${idx}`);
 
     const polygonList: number[][][][] = [];
     if (geom.type === 'Polygon' && Array.isArray(geom.arcs)) {
@@ -355,6 +364,12 @@ function parsePetaBencanaFloods(raw: unknown): LiveFloods {
         if (Array.isArray(poly)) polygonList.push(poly);
       }
     }
+
+    const severity = severityFromState(props.state);
+    const rawName = [props.area_name, props.parent_name].filter(Boolean).join(', ').trim();
+    const name = rawName || 'Active flood area';
+    const baseId = String(props.area_id ?? props.geom_id ?? `pb-${idx}`);
+    let addedForGeom = false;
 
     polygonList.forEach((polyArcs, pIdx) => {
       const rings: [number, number][][] = [];
@@ -374,7 +389,12 @@ function parsePetaBencanaFloods(raw: unknown): LiveFloods {
         radiusKm: stats.radiusKm,
         polygon: rings,
       });
+      addedForGeom = true;
     });
+
+    if (addedForGeom && severityRank(severity) > severityRank(maxSeverity)) {
+      maxSeverity = severity;
+    }
   });
 
   return {

@@ -331,6 +331,20 @@
       "5": "Sab",
       "6": "Min"
     },
+    "months": {
+      "0": "Jan",
+      "1": "Feb",
+      "2": "Mar",
+      "3": "Apr",
+      "4": "Mei",
+      "5": "Jun",
+      "6": "Jul",
+      "7": "Agu",
+      "8": "Sep",
+      "9": "Okt",
+      "10": "Nov",
+      "11": "Des"
+    },
     "daysFull": {
       "0": "Senin",
       "1": "Selasa",
@@ -394,7 +408,15 @@
       "offlineDetail": "Data langsung tidak terjangkau. Estimasi tetap memakai riwayat jalan Jakarta 2025-26.",
       "sourceBackend": "Lewat server DipJKT",
       "sourceDirect": "Sumber publik langsung",
-      "sourceOffline": "Riwayat saja (offline)"
+      "sourceOffline": "Riwayat saja (offline)",
+      "defaultCity": "Jakarta Pusat",
+      "weatherUnavailableShort": "Cuaca tidak tersedia",
+      "allDry": "Aman kering",
+      "noFloods24h": "Nihil laporan 24 jam",
+      "floodActiveShort_one": "{{count}} banjir aktif",
+      "floodActiveShort_other": "{{count}} banjir aktif",
+      "floodUnavailableShort": "Status banjir tidak tersedia",
+      "autoRainBoost": "Penyesuaian hujan otomatis"
     },
     "levels": {
       "clear": "Lancar",

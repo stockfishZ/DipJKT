@@ -331,6 +331,20 @@
       "5": "Sat",
       "6": "Sun"
     },
+    "months": {
+      "0": "Jan",
+      "1": "Feb",
+      "2": "Mar",
+      "3": "Apr",
+      "4": "May",
+      "5": "Jun",
+      "6": "Jul",
+      "7": "Aug",
+      "8": "Sep",
+      "9": "Oct",
+      "10": "Nov",
+      "11": "Dec"
+    },
     "daysFull": {
       "0": "Monday",
       "1": "Tuesday",
@@ -394,7 +408,15 @@
       "offlineDetail": "Could not reach live feeds. Estimates still use 2025-26 Jakarta road history.",
       "sourceBackend": "Via DipJKT server",
       "sourceDirect": "Direct public feeds",
-      "sourceOffline": "History only (offline)"
+      "sourceOffline": "History only (offline)",
+      "defaultCity": "Jakarta Pusat",
+      "weatherUnavailableShort": "Weather unavailable",
+      "allDry": "All dry",
+      "noFloods24h": "No reports in 24h",
+      "floodActiveShort_one": "{{count}} active flood",
+      "floodActiveShort_other": "{{count}} active floods",
+      "floodUnavailableShort": "Flood status unavailable",
+      "autoRainBoost": "Auto rain boost"
     },
     "levels": {
       "clear": "Clear",

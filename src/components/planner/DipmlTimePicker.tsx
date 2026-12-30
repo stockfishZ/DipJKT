@@ -2,13 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Clock, RotateCcw, X } from 'lucide-react';
-import { wibNow } from '../../engine/dipml';
 
 export interface DipmlTimePickerProps {
   /** null = live current WIB day */
   dayOfWeek: number | null;
   /** null = live current WIB hour */
   hour: number | null;
+  /** Optional server UTC ISO timestamp (`liveContext.fetchedAt`) to sync clock offset. */
+  serverTimeIso?: string | null;
   onChange: (next: { dayOfWeek: number | null; hour: number | null }) => void;
   compact?: boolean;
 }
@@ -56,9 +57,27 @@ const PRESETS: PresetDef[] = [
 const HOURS = Array.from({ length: 24 }, (_, idx) => idx);
 const DAYS = [0, 1, 2, 3, 4, 5, 6] as const;
 
+function getJakartaDateParts(offsetMs: number): {
+  dayOfWeek: number; // Mon = 0 .. Sun = 6
+  dayOfMonth: number;
+  monthIndex: number; // 0..11
+  hour: number;
+  minute: number;
+} {
+  const shifted = new Date(Date.now() + offsetMs + 7 * 3600 * 1000);
+  return {
+    dayOfWeek: (shifted.getUTCDay() + 6) % 7,
+    dayOfMonth: shifted.getUTCDate(),
+    monthIndex: shifted.getUTCMonth(),
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+  };
+}
+
 export function DipmlTimePicker({
   dayOfWeek,
   hour,
+  serverTimeIso = null,
   onChange,
   compact = false,
 }: DipmlTimePickerProps) {
@@ -72,19 +91,42 @@ export function DipmlTimePicker({
     width: 296,
   });
 
-  const isNow = dayOfWeek === null && hour === null;
-  const nowRef = wibNow();
-  const activeDay = dayOfWeek ?? nowRef.dayOfWeek;
-  const activeHour = hour !== null ? Math.floor(hour) : Math.floor(nowRef.hour);
-  const paddedHour = String(activeHour).padStart(2, '0');
-  const dayLabel = t(`dipml.days.${activeDay}`);
+  // Track server clock offset (UTC) so the displayed minute matches Jakarta server time accurately
+  const offsetRef = useRef<number>(0);
+  const [, setTick] = useState(0);
 
-  const slotText = t('dipml.time.slotLabel', { day: dayLabel, hour: paddedHour });
+  useEffect(() => {
+    if (!serverTimeIso) return;
+    const parsed = Date.parse(serverTimeIso);
+    if (!Number.isFinite(parsed)) return;
+    const diff = parsed - Date.now();
+    // Sanity guard against corrupted cache timestamps (>24h drift ignored)
+    if (Math.abs(diff) < 24 * 3600 * 1000) {
+      offsetRef.current = diff;
+      setTick((n) => n + 1);
+    }
+  }, [serverTimeIso]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((n) => n + 1), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const isNow = dayOfWeek === null && hour === null;
+  const liveParts = getJakartaDateParts(offsetRef.current);
+  const activeDay = dayOfWeek ?? liveParts.dayOfWeek;
+  const activeHour = hour !== null ? Math.floor(hour) : liveParts.hour;
+  const paddedLiveHour = String(liveParts.hour).padStart(2, '0');
+  const paddedLiveMinute = String(liveParts.minute).padStart(2, '0');
+  const paddedActiveHour = String(activeHour).padStart(2, '0');
+
+  const liveDayName = t(`dipml.days.${liveParts.dayOfWeek}`);
+  const liveMonthName = t(`dipml.months.${liveParts.monthIndex}`);
+  const liveClockLabel = `${liveDayName}, ${liveParts.dayOfMonth} ${liveMonthName} · ${paddedLiveHour}:${paddedLiveMinute}`;
+
   const pillLabel = isNow
-    ? compact
-      ? `${t('dipml.time.nowShort')} · ${paddedHour}:00`
-      : `${t('dipml.time.now')} · ${slotText}`
-    : slotText;
+    ? liveClockLabel
+    : t('dipml.time.slotLabel', { day: t(`dipml.days.${activeDay}`), hour: paddedActiveHour });
 
   const updatePosition = () => {
     const el = triggerRef.current;
@@ -129,10 +171,7 @@ export function DipmlTimePicker({
     };
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
-      if (
-        popoverRef.current?.contains(target) ||
-        triggerRef.current?.contains(target)
-      ) {
+      if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) {
         return;
       }
       setOpen(false);
@@ -176,7 +215,7 @@ export function DipmlTimePicker({
           className={`h-3.5 w-3.5 shrink-0 ${isNow ? 'text-muted' : 'text-accent'}`}
           aria-hidden="true"
         />
-        <span className="tabular-nums whitespace-nowrap">{pillLabel}</span>
+        <span className="font-num whitespace-nowrap">{pillLabel}</span>
       </button>
 
       {open &&
@@ -192,7 +231,7 @@ export function DipmlTimePicker({
               width: `${popoverPos.width}px`,
               boxShadow: 'var(--shadow-panel)',
             }}
-            className="fixed z-50 flex flex-col gap-3 rounded-[14px] border border-line bg-card p-3.5 text-ink"
+            className="fixed z-50 flex flex-col gap-3 rounded-[16px] border border-line bg-card p-3.5 text-ink"
           >
             {/* Header */}
             <div className="flex items-start justify-between gap-2">
@@ -239,7 +278,7 @@ export function DipmlTimePicker({
                           : 'border-line bg-paper text-ink hover:border-line-strong hover:bg-surface/70'
                       }`}
                     >
-                      <span className="tabular-nums">{t(preset.labelKey)}</span>
+                      <span className="font-num">{t(preset.labelKey)}</span>
                       {preset.tagKey && (
                         <span
                           className={`text-[10px] font-semibold ${
@@ -291,7 +330,7 @@ export function DipmlTimePicker({
                       hour: Number(e.target.value),
                     })
                   }
-                  className="min-h-[44px] w-full rounded-[10px] border border-line bg-paper px-2.5 font-mono-code text-[13px] font-semibold tabular-nums text-ink lg:min-h-[36px]"
+                  className="min-h-[44px] w-full rounded-[10px] border border-line bg-paper px-2.5 font-num text-[13px] font-semibold text-ink lg:min-h-[36px]"
                 >
                   {HOURS.map((h) => (
                     <option key={h} value={h}>

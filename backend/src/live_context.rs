@@ -18,6 +18,8 @@ pub const LIVE_USER_AGENT: &str = "DipJKT-CV-Project/1.0";
 pub const LIVE_TIMEOUT_SECS: u64 = 6;
 pub const LIVE_CACHE_TTL_SECS: u64 = 15 * 60;
 pub const OFFLINE_CACHE_TTL_SECS: u64 = 2 * 60;
+pub const MAX_FLOOD_AGE_SECS: u64 = 24 * 60 * 60;
+pub const MAX_FLOOD_FUTURE_SKEW_SECS: i64 = 60 * 60;
 
 #[derive(Debug, Clone)]
 struct CacheEntry {
@@ -414,7 +416,29 @@ fn ring_centroid_and_radius(ring: &[Coord]) -> (f64, f64, f64) {
     (rounded_lng, rounded_lat, radius_km)
 }
 
+fn is_fresh_flood_timestamp(last_updated: Option<&str>, now_secs: i64) -> bool {
+    let Some(raw) = last_updated else {
+        return false;
+    };
+    let Some(updated_secs) = parse_iso_utc_secs(raw) else {
+        return false;
+    };
+    let age_secs = now_secs - updated_secs;
+    age_secs >= -MAX_FLOOD_FUTURE_SKEW_SECS && age_secs <= (MAX_FLOOD_AGE_SECS as i64)
+}
+
 pub fn parse_petabencana_floods(body: &serde_json::Value) -> Result<LiveFloods, String> {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    parse_petabencana_floods_at(body, now_secs)
+}
+
+pub fn parse_petabencana_floods_at(
+    body: &serde_json::Value,
+    now_secs: i64,
+) -> Result<LiveFloods, String> {
     if let Some(code) = body.get("statusCode").and_then(|v| v.as_i64()) {
         if code >= 400 {
             return Err(format!("PetaBencana status {code}"));
@@ -470,11 +494,15 @@ pub fn parse_petabencana_floods(body: &serde_json::Value) -> Result<LiveFloods, 
 
     for (idx, geom) in geometries.iter().enumerate() {
         let props = geom.get("properties");
+        let last_updated = props
+            .and_then(|p| p.get("last_updated"))
+            .and_then(|v| v.as_str());
+        if !is_fresh_flood_timestamp(last_updated, now_secs) {
+            continue;
+        }
+
         let state = props.and_then(|p| p.get("state")).and_then(|v| v.as_i64());
         let severity = severity_from_state(state);
-        if severity_rank(severity) > severity_rank(max_severity) {
-            max_severity = severity;
-        }
 
         let area_name = props
             .and_then(|p| p.get("area_name"))
@@ -533,6 +561,9 @@ pub fn parse_petabencana_floods(body: &serde_json::Value) -> Result<LiveFloods, 
             if rings.is_empty() {
                 continue;
             }
+            if severity_rank(severity) > severity_rank(max_severity) {
+                max_severity = severity;
+            }
             let (lng, lat, radius_km) = ring_centroid_and_radius(&rings[0]);
             zones.push(FloodZone {
                 id: if multi {
@@ -576,39 +607,90 @@ fn parse_polygon_arcs(val: &serde_json::Value) -> Option<Vec<Vec<i64>>> {
     (!parsed.is_empty()).then_some(parsed)
 }
 
-/// Minimal ISO-8601 UTC/offset parser (`YYYY-MM-DDTHH:MM:SS[Z|+HH:MM|-HH:MM]`) without extra crates.
+/// Minimal ISO-8601 UTC/offset parser (`YYYY-MM-DDTHH:MM:SS[.fff][Z|+HH:MM|-HH:MM]`) without extra crates.
 fn parse_iso_utc_secs(raw: &str) -> Option<i64> {
     let s = raw.trim();
     if s.len() < 19 {
         return None;
     }
+    let bytes = s.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+
     let year: i64 = s.get(0..4)?.parse().ok()?;
     let month: u32 = s.get(5..7)?.parse().ok()?;
     let day: u32 = s.get(8..10)?.parse().ok()?;
     let hour: i64 = s.get(11..13)?.parse().ok()?;
     let minute: i64 = s.get(14..16)?.parse().ok()?;
     let second: i64 = s.get(17..19)?.parse().ok()?;
+
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+
     let days = days_from_civil(year, month, day);
     let mut total = days * 86_400 + hour * 3600 + minute * 60 + second;
 
-    let rest = s.get(19..).unwrap_or("");
-    if let Some(sign_pos) = rest.find(['+', '-']) {
-        let sign: i64 = if rest.as_bytes()[sign_pos] == b'+' {
-            1
-        } else {
-            -1
-        };
-        let off = &rest[sign_pos + 1..];
-        let off_h: i64 = off.get(0..2)?.parse().ok()?;
-        let off_m: i64 = off
-            .get(3..5)
-            .and_then(|m| m.parse().ok())
-            .or_else(|| off.get(2..4).and_then(|m| m.parse().ok()))
-            .unwrap_or(0);
-        total -= sign * (off_h * 3600 + off_m * 60);
+    let mut rest = s.get(19..).unwrap_or("");
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return None;
+        }
+        rest = &after_dot[frac_len..];
     }
 
+    if rest.is_empty() || rest == "Z" || rest == "z" {
+        return Some(total);
+    }
+
+    let sign: i64 = match rest.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let off = &rest[1..];
+    let (off_h_str, off_m_str) = if off.len() == 5 && off.as_bytes().get(2) == Some(&b':') {
+        (&off[0..2], &off[3..5])
+    } else if off.len() == 4 {
+        (&off[0..2], &off[2..4])
+    } else {
+        return None;
+    };
+    let off_h: i64 = off_h_str.parse().ok()?;
+    let off_m: i64 = off_m_str.parse().ok()?;
+    if !(0..=23).contains(&off_h) || !(0..=59).contains(&off_m) {
+        return None;
+    }
+    total -= sign * (off_h * 3600 + off_m * 60);
+
     Some(total)
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
 }
 
 /// Howard Hinnant's Gregorian calendar conversion to Unix days since 1970-01-01.
@@ -653,34 +735,103 @@ mod tests {
         assert_eq!(w.humidity_pct, Some(88.0));
     }
 
-    #[test]
-    fn parses_petabencana_unquantized_and_quantized_topojson() {
-        let payload = json!({
+    fn sample_flood_payload(geometries: serde_json::Value) -> serde_json::Value {
+        json!({
             "statusCode": 200,
             "result": {
                 "arcs": [[[106.90, -6.29], [106.91, -6.29], [106.91, -6.27], [106.90, -6.29]]],
                 "objects": {
                     "output": {
-                        "geometries": [{
-                            "type": "Polygon",
-                            "arcs": [[0]],
-                            "properties": {
-                                "area_id": "317501",
-                                "area_name": "RT 013",
-                                "parent_name": "LUBANG BUAYA",
-                                "state": 2
-                            }
-                        }]
+                        "geometries": geometries
                     }
                 }
             }
-        });
-        let f = parse_petabencana_floods(&payload).expect("parse petabencana");
+        })
+    }
+
+    #[test]
+    fn parses_petabencana_unquantized_and_quantized_topojson() {
+        let now_secs = parse_iso_utc_secs("2026-12-30T04:00:00Z").expect("fixed now");
+        let payload = sample_flood_payload(json!([{
+            "type": "Polygon",
+            "arcs": [[0]],
+            "properties": {
+                "area_id": "317501",
+                "area_name": "RT 013",
+                "parent_name": "LUBANG BUAYA",
+                "state": 2,
+                "last_updated": "2026-12-30T02:00:00.000Z"
+            }
+        }]));
+        let f = parse_petabencana_floods_at(&payload, now_secs).expect("parse petabencana");
         assert!(f.available);
         assert_eq!(f.active_count, 1);
         assert_eq!(f.max_severity, FloodSeverity::Minor);
         assert_eq!(f.zones[0].name, "RT 013, LUBANG BUAYA");
         assert_eq!(f.zones[0].polygon.as_ref().unwrap()[0].len(), 4);
+    }
+
+    #[test]
+    fn filters_stale_missing_malformed_and_skewed_flood_records() {
+        let now_secs = parse_iso_utc_secs("2026-12-30T04:00:00Z").expect("fixed now");
+
+        // (a) Zombie 2024 Lubang Buaya record dropped -> available: true, active_count: 0, max_severity: Unknown
+        let zombie = sample_flood_payload(json!([{
+            "type": "Polygon",
+            "arcs": [[0]],
+            "properties": {
+                "area_id": "317501",
+                "area_name": "RT 013",
+                "parent_name": "LUBANG BUAYA",
+                "state": 2,
+                "last_updated": "2024-09-27T11:02:28.940Z"
+            }
+        }]));
+        let zf = parse_petabencana_floods_at(&zombie, now_secs).expect("zombie ok");
+        assert!(zf.available);
+        assert_eq!(zf.active_count, 0);
+        assert_eq!(zf.max_severity, FloodSeverity::Unknown);
+        assert!(zf.zones.is_empty());
+
+        // (b) Missing, malformed, >24h old, and >1h future records dropped; (c) now - 2h kept; (d) +07:00 offset kept
+        let mixed = sample_flood_payload(json!([
+            {
+                "type": "Polygon",
+                "arcs": [[0]],
+                "properties": { "area_id": "missing", "state": 4 }
+            },
+            {
+                "type": "Polygon",
+                "arcs": [[0]],
+                "properties": { "area_id": "bad", "state": 4, "last_updated": "not-a-timestamp" }
+            },
+            {
+                "type": "Polygon",
+                "arcs": [[0]],
+                "properties": { "area_id": "old", "state": 4, "last_updated": "2026-12-29T03:59:59Z" }
+            },
+            {
+                "type": "Polygon",
+                "arcs": [[0]],
+                "properties": { "area_id": "too-future", "state": 4, "last_updated": "2026-12-30T05:00:01Z" }
+            },
+            {
+                "type": "Polygon",
+                "arcs": [[0]],
+                "properties": { "area_id": "fresh-utc", "state": 2, "last_updated": "2026-12-30T02:00:00.500Z" }
+            },
+            {
+                "type": "Polygon",
+                "arcs": [[0]],
+                "properties": { "area_id": "fresh-wib", "state": 3, "last_updated": "2026-12-30T10:30:00+07:00" }
+            }
+        ]));
+        let mf = parse_petabencana_floods_at(&mixed, now_secs).expect("mixed ok");
+        assert!(mf.available);
+        assert_eq!(mf.active_count, 2);
+        assert_eq!(mf.max_severity, FloodSeverity::Moderate);
+        let ids: Vec<&str> = mf.zones.iter().map(|z| z.id.as_str()).collect();
+        assert_eq!(ids, vec!["fresh-utc", "fresh-wib"]);
     }
 
     #[tokio::test]
@@ -698,8 +849,12 @@ mod tests {
     }
 
     #[test]
-    fn iso_parser_round_trips_unix_epoch() {
+    fn iso_parser_round_trips_unix_epoch_and_offsets() {
         assert_eq!(parse_iso_utc_secs("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso_utc_secs("1970-01-01T07:00:00+07:00"), Some(0));
+        assert_eq!(parse_iso_utc_secs("1970-01-01T07:00:00.940+07:00"), Some(0));
+        assert_eq!(parse_iso_utc_secs("2026-02-29T00:00:00Z"), None);
+        assert_eq!(parse_iso_utc_secs("2024-09-27T11:02:28.940Z garbage"), None);
+        assert!(parse_iso_utc_secs("2024-09-27T11:02:28.940Z").is_some());
     }
 }
