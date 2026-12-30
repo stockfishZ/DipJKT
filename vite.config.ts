@@ -21,6 +21,9 @@ export default defineConfig({
         'manifest.webmanifest',
       ],
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest,woff2}'],
         navigateFallbackDenylist: [/^\/api\//],
         // Keep maplibre-gl worker/bundle precache safe under default 2 MiB limit

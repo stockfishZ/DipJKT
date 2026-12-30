@@ -281,5 +281,26 @@ async fn normalize_js_mime_for_workers(req: Request, next: Next) -> Response {
             );
         }
     }
+
+    if res.status().is_success() && !path.starts_with("/api") {
+        let is_shell = path == "/"
+            || path == "/index.html"
+            || path == "/sw.js"
+            || path == "/registersw.js"
+            || path == "/manifest.webmanifest";
+        let is_hashed = path.starts_with("/assets/") || path.starts_with("/workbox-");
+        if is_shell {
+            res.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+            );
+        } else if is_hashed {
+            res.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
+        }
+    }
+
     res
 }
