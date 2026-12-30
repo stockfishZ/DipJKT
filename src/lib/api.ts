@@ -210,6 +210,12 @@ function buildRouteRequestBody(request: RouteRequest): RouteRequest {
   if (Array.isArray(request.floodZones) && request.floodZones.length > 0) {
     body.floodZones = request.floodZones;
   }
+  if (request.regions && Object.keys(request.regions).length > 0) {
+    body.regions = request.regions;
+  }
+  if (Array.isArray(request.alerts) && request.alerts.length > 0) {
+    body.alerts = request.alerts;
+  }
   return body;
 }
 

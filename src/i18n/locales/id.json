@@ -416,7 +416,10 @@
       "floodActiveShort_one": "{{count}} banjir aktif",
       "floodActiveShort_other": "{{count}} banjir aktif",
       "floodUnavailableShort": "Status banjir tidak tersedia",
-      "autoRainBoost": "Penyesuaian hujan otomatis"
+      "autoRainBoost": "Penyesuaian hujan otomatis",
+      "regionSwitcherAria": "Pilih cuaca titik awal atau tujuan",
+      "startTab": "Awal",
+      "endTab": "Tujuan"
     },
     "levels": {
       "clear": "Lancar",
@@ -474,6 +477,37 @@
       "ggHours": "Jam Ganjil-Genap",
       "cfdDetour": "Pengalihan Car Free Day",
       "railClear": "Tidak kena macet"
+    }
+  },
+  "strip": {
+    "title": "Kondisi rute",
+    "status": {
+      "clearDry": "Cerah & kering",
+      "floodNearby": "Banjir dekat",
+      "stormAlert": "Peringatan badai",
+      "cfd": "Car Free Day",
+      "weatherSplit": "Beda cuaca",
+      "traffic": "Macet",
+      "rain": "Zona hujan",
+      "hazy": "Kabur"
+    },
+    "badges": {
+      "flood": "Banjir",
+      "storm": "Badai",
+      "cfd": "CFD 06-10",
+      "skipsJam": "Bebas macet",
+      "mist": "Kabur",
+      "clear": "Cerah",
+      "delay": "+{{min}}m",
+      "gg": "Ganjil-G.",
+      "heavyRain": "Hujan lebat",
+      "rain": "Hujan"
+    },
+    "details": {
+      "clear": "Cerah & kering di jalur ini.",
+      "railSkips": "Kereta melewati macet jalan.",
+      "cfd": "Car Free Day Minggu (06.00-10.00). Jalur dialihkan.",
+      "stormAlert": "Peringatan badai: {{alert}}"
     }
   },
   "common": {

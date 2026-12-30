@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Canonical engine identifier emitted by the Rust/Axum backend.
@@ -259,6 +261,129 @@ pub struct LiveFloods {
     pub attribution: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JakartaRegionId {
+    Pusat,
+    Selatan,
+    Barat,
+    Timur,
+    Utara,
+}
+
+impl JakartaRegionId {
+    pub const ALL: [Self; 5] = [
+        Self::Pusat,
+        Self::Selatan,
+        Self::Barat,
+        Self::Timur,
+        Self::Utara,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pusat => "pusat",
+            Self::Selatan => "selatan",
+            Self::Barat => "barat",
+            Self::Timur => "timur",
+            Self::Utara => "utara",
+        }
+    }
+
+    pub fn adm4(self) -> &'static str {
+        match self {
+            Self::Pusat => "31.71.03.1001",
+            Self::Selatan => "31.74.01.1001",
+            Self::Barat => "31.73.01.1001",
+            Self::Timur => "31.75.01.1001",
+            Self::Utara => "31.72.01.1001",
+        }
+    }
+
+    pub fn area_name(self) -> &'static str {
+        match self {
+            Self::Pusat => "Jakarta Pusat",
+            Self::Selatan => "Jakarta Selatan",
+            Self::Barat => "Jakarta Barat",
+            Self::Timur => "Jakarta Timur",
+            Self::Utara => "Jakarta Utara",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Pusat => "Central Jakarta",
+            Self::Selatan => "South Jakarta",
+            Self::Barat => "West Jakarta",
+            Self::Timur => "East Jakarta",
+            Self::Utara => "North Jakarta",
+        }
+    }
+
+    /// Verified BMKG reference coordinate `(lat, lng)`.
+    pub fn lat_lng(self) -> (f64, f64) {
+        match self {
+            Self::Pusat => (-6.1647, 106.8454),
+            Self::Selatan => (-6.2338, 106.8555),
+            Self::Barat => (-6.1387, 106.7238),
+            Self::Timur => (-6.2117, 106.8690),
+            Self::Utara => (-6.1220, 106.8000),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionForecastSlot {
+    pub local_datetime: String,
+    pub hour_wib: f64,
+    pub condition: String,
+    pub weather_code: Option<i32>,
+    pub temp_c: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub is_raining: bool,
+    pub is_heavy_rain: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionWeather {
+    pub id: JakartaRegionId,
+    pub area_name: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub condition: String,
+    pub weather_code: Option<i32>,
+    pub temp_c: Option<f64>,
+    pub humidity_pct: Option<f64>,
+    pub is_raining: bool,
+    pub is_heavy_rain: bool,
+    pub observed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<Vec<RegionForecastSlot>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WeatherAlertSeverity {
+    Minor,
+    Moderate,
+    Severe,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherAlert {
+    pub id: String,
+    pub title: String,
+    pub severity: WeatherAlertSeverity,
+    pub event: String,
+    pub kecamatan: Vec<String>,
+    pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygons: Option<Vec<Vec<Coord>>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveContext {
@@ -266,6 +391,10 @@ pub struct LiveContext {
     pub fetched_at: Option<String>,
     pub weather: Option<LiveWeather>,
     pub floods: Option<LiveFloods>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<Vec<WeatherAlert>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<String>>,
 }
@@ -283,6 +412,22 @@ pub struct DipmlLegInfo {
     pub is_cfd_active: bool,
     pub flood_severity: Option<FloodSeverity>,
     pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_id: Option<JakartaRegionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leg_raining: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leg_heavy_rain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storm_alert: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -301,6 +446,14 @@ pub struct DipmlRouteSummary {
     pub live_weather_used: bool,
     pub source_label: DipmlSourceLabel,
     pub highlights: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_region_id: Option<JakartaRegionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_region_id: Option<JakartaRegionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_split: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storm_alert: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -323,6 +476,10 @@ pub struct RouteRequest {
     pub live_heavy_rain: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flood_zones: Option<Vec<FloodZone>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<Vec<WeatherAlert>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

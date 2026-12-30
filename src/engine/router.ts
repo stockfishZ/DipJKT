@@ -691,7 +691,13 @@ function searchGraph(
 
       const isOpen = isLineOpenAtHour(line, hour);
       const rideMin = estimateRideMinutes(line.mode, edge.distanceMeters, !isOpen);
-      const lineMult = getLineTrafficMultiplier(line, dipmlCtx);
+      const fromStop = STOP_BY_ID.get(edge.fromId);
+      const toStop = STOP_BY_ID.get(edge.toId);
+      const edgeMidCoord: Coord | undefined =
+        fromStop && toStop
+          ? [(fromStop.coord[0] + toStop.coord[0]) / 2, (fromStop.coord[1] + toStop.coord[1]) / 2]
+          : undefined;
+      const lineMult = getLineTrafficMultiplier(line, dipmlCtx, edgeMidCoord);
       const avgRide = ((rideMin[0] + rideMin[1]) / 2) * lineMult;
 
       let addCost = avgRide * profile.timePenaltyPerMin;
@@ -1174,9 +1180,13 @@ function evaluateCandidate(
   if (conditions.has('inHurry')) {
     score += avgDur * 1.9 + (usesMikro ? 18 : 0);
   }
+  const liveHeavyRainActive = dipmlCtx.regions
+    ? legs.some((l) => l.dipml?.legHeavyRain)
+    : dipmlCtx.rainTier === 'heavy';
+
   if (conditions.has('raining')) {
     score += stats.totalWalkMeters / 70 + (usesMoto ? 80 : 0) + (usesMikro ? 18 : 0) + (usesCar ? -12 : 0);
-  } else if (dipmlCtx.rainTier === 'heavy') {
+  } else if (liveHeavyRainActive) {
     // Gentle ranking bias for live BMKG heavy rain without adding false hard violations to user rules.
     score += stats.totalWalkMeters / 120 + (usesMoto ? 35 : 0) + (usesMikro ? 10 : 0) + (usesCar ? -6 : 0);
   }
@@ -1229,7 +1239,12 @@ function evaluateCandidate(
     };
   }
 
-  const { summary: dipmlSummary, scorePenalty: dipmlScorePenalty } = summarizeRouteDipml(legs, dipmlCtx);
+  const { summary: dipmlSummary, scorePenalty: dipmlScorePenalty } = summarizeRouteDipml(
+    legs,
+    dipmlCtx,
+    request.origin.coord,
+    request.destination.coord,
+  );
   score += dipmlScorePenalty;
 
   return {

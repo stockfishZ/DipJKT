@@ -21,8 +21,17 @@ import {
   Waves,
 } from 'lucide-react';
 import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
-import type { Lang, LocalizedText, RouteLeg, RouteOption } from '../../types';
+import type {
+  Lang,
+  LiveContext,
+  LocalizedText,
+  RouteEndpoint,
+  RouteLeg,
+  RouteOption,
+} from '../../types';
+import { LiveWeatherCard } from './LiveContextPill';
 import { ModeBadge } from './ModeBadge';
+import { RouteConditionsStrip } from './RouteConditionsStrip';
 
 export interface RouteDetailProps {
   route: RouteOption;
@@ -34,6 +43,14 @@ export interface RouteDetailProps {
   onBack: () => void;
   onOpenReport: (route: RouteOption) => void;
   onToast?: (message: string) => void;
+  liveContext?: LiveContext | null;
+  liveContextLoading?: boolean;
+  autoLiveRain?: boolean;
+  onToggleAutoLiveRain?: (next: boolean) => void;
+  onRefreshLiveContext?: () => void;
+  origin?: RouteEndpoint | null;
+  destination?: RouteEndpoint | null;
+  departureHour?: number | null;
 }
 
 async function copyTextSafe(text: string): Promise<boolean> {
@@ -84,6 +101,14 @@ export function RouteDetail({
   onBack,
   onOpenReport,
   onToast,
+  liveContext = null,
+  liveContextLoading = false,
+  autoLiveRain = true,
+  onToggleAutoLiveRain,
+  onRefreshLiveContext,
+  origin = null,
+  destination = null,
+  departureHour = null,
 }: RouteDetailProps) {
   const { t } = useTranslation();
   const [copiedLegId, setCopiedLegId] = useState<string | null>(null);
@@ -224,6 +249,29 @@ export function RouteDetail({
         </div>
       </section>
 
+      {/* Auto-opened compact living weather card directly above RouteConditionsStrip */}
+      {onToggleAutoLiveRain && onRefreshLiveContext && (
+        <LiveWeatherCard
+          context={liveContext}
+          loading={liveContextLoading}
+          autoLiveRain={autoLiveRain}
+          onToggleAutoLiveRain={onToggleAutoLiveRain}
+          onRefresh={onRefreshLiveContext}
+          origin={origin}
+          destination={destination}
+          departureHour={departureHour}
+          inline
+        />
+      )}
+
+      {/* Unified A -> B Route Conditions Strip */}
+      <RouteConditionsStrip
+        key={route.id}
+        route={route}
+        originLabel={originLabel}
+        destinationLabel={destinationLabel}
+      />
+
       {/* Operating-hour banner */}
       {(isAfterHours || hasClosedLeg) && (
         <div
@@ -347,6 +395,14 @@ export function RouteDetail({
                         Icon: TrainFront,
                       });
                     } else if (!isRail) {
+                      if (info.stormAlert) {
+                        chips.push({
+                          key: 'storm',
+                          label: t('strip.details.stormAlert', { alert: info.stormAlert }),
+                          tone: 'bg-danger-bg text-danger',
+                          Icon: AlertTriangle,
+                        });
+                      }
                       if (hasFlood) {
                         chips.push({
                           key: 'flood',

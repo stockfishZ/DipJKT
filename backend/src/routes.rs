@@ -135,7 +135,9 @@ pub async fn post_route(
     if effective_req.use_live_context.unwrap_or(true)
         && (effective_req.live_rain.is_none()
             || effective_req.live_heavy_rain.is_none()
-            || effective_req.flood_zones.is_none())
+            || effective_req.flood_zones.is_none()
+            || effective_req.regions.is_none()
+            || effective_req.alerts.is_none())
     {
         if let Some(cached) = state.live_context.get_cached_only().await {
             if effective_req.live_rain.is_none() && effective_req.live_heavy_rain.is_none() {
@@ -147,6 +149,16 @@ pub async fn post_route(
             if effective_req.flood_zones.is_none() {
                 if let Some(floods) = cached.floods.as_ref().filter(|f| f.available) {
                     effective_req.flood_zones = Some(floods.zones.clone());
+                }
+            }
+            if effective_req.regions.is_none() {
+                if let Some(regions) = cached.regions.as_ref().filter(|m| !m.is_empty()) {
+                    effective_req.regions = Some(regions.clone());
+                }
+            }
+            if effective_req.alerts.is_none() {
+                if let Some(alerts) = cached.alerts.as_ref().filter(|a| !a.is_empty()) {
+                    effective_req.alerts = Some(alerts.clone());
                 }
             }
         }

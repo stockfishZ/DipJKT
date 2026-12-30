@@ -416,7 +416,10 @@
       "floodActiveShort_one": "{{count}} active flood",
       "floodActiveShort_other": "{{count}} active floods",
       "floodUnavailableShort": "Flood status unavailable",
-      "autoRainBoost": "Auto rain boost"
+      "autoRainBoost": "Auto rain boost",
+      "regionSwitcherAria": "Switch between start and end weather",
+      "startTab": "Start",
+      "endTab": "End"
     },
     "levels": {
       "clear": "Clear",
@@ -474,6 +477,37 @@
       "ggHours": "Ganjil-Genap hours",
       "cfdDetour": "Car Free Day detour",
       "railClear": "Not affected by traffic"
+    }
+  },
+  "strip": {
+    "title": "Route conditions",
+    "status": {
+      "clearDry": "Clear & dry",
+      "floodNearby": "Flood nearby",
+      "stormAlert": "Storm alert",
+      "cfd": "Car Free Day",
+      "weatherSplit": "Weather split",
+      "traffic": "Traffic delay",
+      "rain": "Rain zone",
+      "hazy": "Hazy"
+    },
+    "badges": {
+      "flood": "Flood",
+      "storm": "Storm",
+      "cfd": "CFD 06-10",
+      "skipsJam": "Skips jam",
+      "mist": "Haze",
+      "clear": "Clear",
+      "delay": "+{{min}}m",
+      "gg": "Odd-Even",
+      "heavyRain": "Heavy rain",
+      "rain": "Rain"
+    },
+    "details": {
+      "clear": "Clear & dry along this stretch.",
+      "railSkips": "Rail skips surface traffic.",
+      "cfd": "Sunday Car Free Day (06:00-10:00). Surface detour added.",
+      "stormAlert": "Storm alert: {{alert}}"
     }
   },
   "common": {

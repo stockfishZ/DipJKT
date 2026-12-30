@@ -1,5 +1,119 @@
-import type { FloodSeverity, FloodZone, LiveContext, LiveFloods, LiveWeather } from '../types';
+import type {
+  FloodSeverity,
+  FloodZone,
+  JakartaRegionId,
+  LiveContext,
+  LiveFloods,
+  LiveWeather,
+  RegionWeather,
+} from '../types';
 import { haversineMeters } from '../engine/geo';
+
+export interface JakartaRegionMeta {
+  id: JakartaRegionId;
+  areaName: string;
+  shortLabel: string;
+  adm4: string;
+  lat: number;
+  lng: number;
+}
+
+/** Canonical 5 Jakarta BMKG regions (keep 100% identical to `backend/src/live_context.rs`). */
+export const JAKARTA_REGIONS: ReadonlyArray<JakartaRegionMeta> = [
+  { id: 'pusat', areaName: 'Jakarta Pusat', shortLabel: 'Central Jakarta', adm4: '31.71.03.1001', lat: -6.1647, lng: 106.8454 },
+  { id: 'selatan', areaName: 'Jakarta Selatan', shortLabel: 'South Jakarta', adm4: '31.74.01.1001', lat: -6.2338, lng: 106.8555 },
+  { id: 'barat', areaName: 'Jakarta Barat', shortLabel: 'West Jakarta', adm4: '31.73.01.1001', lat: -6.1387, lng: 106.7238 },
+  { id: 'timur', areaName: 'Jakarta Timur', shortLabel: 'East Jakarta', adm4: '31.75.01.1001', lat: -6.2117, lng: 106.869 },
+  { id: 'utara', areaName: 'Jakarta Utara', shortLabel: 'North Jakarta', adm4: '31.72.01.1001', lat: -6.122, lng: 106.8 },
+];
+
+export const JAKARTA_REGION_SHORT_LABEL: Readonly<Record<JakartaRegionId, string>> = {
+  pusat: 'Central Jakarta',
+  selatan: 'South Jakarta',
+  barat: 'West Jakarta',
+  timur: 'East Jakarta',
+  utara: 'North Jakarta',
+};
+
+const SLOT_MATCH_MAX_HOURS = 1.5;
+
+/** Pick the nearest Jakarta administrative weather region for a [lat, lng] point. */
+export function nearestJakartaRegionId(
+  lat: number,
+  lng: number,
+  regions?: Partial<Record<JakartaRegionId, RegionWeather>>,
+): JakartaRegionId {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return 'pusat';
+
+  let bestId: JakartaRegionId = 'pusat';
+  let bestDist = Infinity;
+  let checkedAny = false;
+
+  for (const meta of JAKARTA_REGIONS) {
+    const provided = regions?.[meta.id];
+    if (regions && !provided) continue;
+    const rLat = provided && Number.isFinite(provided.lat) ? provided.lat : meta.lat;
+    const rLng = provided && Number.isFinite(provided.lng) ? provided.lng : meta.lng;
+    const dist = haversineMeters([lng, lat], [rLng, rLat]);
+    checkedAny = true;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestId = meta.id;
+    }
+  }
+
+  if (!checkedAny) {
+    for (const meta of JAKARTA_REGIONS) {
+      const dist = haversineMeters([lng, lat], [meta.lng, meta.lat]);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = meta.id;
+      }
+    }
+  }
+
+  return bestId;
+}
+
+/**
+ * Pick the nearest forecast slot when a custom WIB departure hour is within ±1.5h of a slot.
+ * Falls back to the region's current reading otherwise.
+ */
+export function pickRegionSlot(region: RegionWeather, targetHour: number): RegionWeather {
+  const slots = region.slots;
+  if (!Array.isArray(slots) || slots.length === 0 || !Number.isFinite(targetHour)) {
+    return region;
+  }
+
+  const h = ((targetHour % 24) + 24) % 24;
+  let best = slots[0];
+  let bestDiff = Infinity;
+
+  for (const slot of slots) {
+    if (!Number.isFinite(slot.hourWib)) continue;
+    const rawDiff = Math.abs((((slot.hourWib % 24) + 24) % 24) - h);
+    const diff = Math.min(rawDiff, 24 - rawDiff);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = slot;
+    }
+  }
+
+  if (bestDiff > SLOT_MATCH_MAX_HOURS) {
+    return region;
+  }
+
+  return {
+    ...region,
+    condition: best.condition,
+    weatherCode: best.weatherCode,
+    tempC: best.tempC,
+    humidityPct: best.humidityPct,
+    isRaining: best.isRaining,
+    isHeavyRain: best.isHeavyRain,
+    observedAt: best.localDatetime,
+  };
+}
 
 export const LIVE_CONTEXT_CACHE_KEY = 'dipjkt_live_ctx_v1';
 export const LIVE_CONTEXT_TTL_MS = 15 * 60 * 1000;

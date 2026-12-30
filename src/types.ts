@@ -107,6 +107,47 @@ export interface RouteRequest {
   liveRain?: boolean;
   liveHeavyRain?: boolean;
   floodZones?: FloodZone[];
+  regions?: Record<JakartaRegionId, RegionWeather>;
+  alerts?: WeatherAlert[];
+}
+
+export type JakartaRegionId = 'pusat' | 'selatan' | 'barat' | 'timur' | 'utara';
+
+export interface RegionForecastSlot {
+  localDatetime: string;
+  hourWib: number;
+  condition: string;
+  weatherCode: number | null;
+  tempC: number | null;
+  humidityPct: number | null;
+  isRaining: boolean;
+  isHeavyRain: boolean;
+}
+
+export interface RegionWeather {
+  id: JakartaRegionId;
+  areaName: string;
+  lat: number;
+  lng: number;
+  condition: string;
+  weatherCode: number | null;
+  tempC: number | null;
+  humidityPct: number | null;
+  isRaining: boolean;
+  isHeavyRain: boolean;
+  observedAt: string | null;
+  slots?: RegionForecastSlot[];
+}
+
+export interface WeatherAlert {
+  id: string;
+  title: string;
+  severity: 'minor' | 'moderate' | 'severe';
+  event: string;
+  kecamatan: string[];
+  expiresAt: string | null;
+  /** Polygon rings in [lng, lat] order. */
+  polygons?: [number, number][][];
 }
 
 export type TrafficLevel = 'clear' | 'moderate' | 'heavy' | 'severe';
@@ -158,6 +199,8 @@ export interface LiveContext {
   fetchedAt: string | null;
   weather: LiveWeather | null;
   floods: LiveFloods | null;
+  regions?: Record<JakartaRegionId, RegionWeather>;
+  alerts?: WeatherAlert[];
   errors?: string[];
 }
 
@@ -172,6 +215,14 @@ export interface DipmlLegInfo {
   isCfdActive: boolean;
   floodSeverity: FloodSeverity | null;
   notes: string[];
+  regionId?: JakartaRegionId;
+  regionLabel?: string;
+  weatherCondition?: string;
+  weatherCode?: number | null;
+  tempC?: number | null;
+  legRaining?: boolean;
+  legHeavyRain?: boolean;
+  stormAlert?: string | null;
 }
 
 export interface DipmlRouteSummary {
@@ -188,6 +239,10 @@ export interface DipmlRouteSummary {
   liveWeatherUsed: boolean;
   sourceLabel: 'road_data' | 'mixed' | 'area_estimate' | 'rail_immune';
   highlights: string[];
+  startRegionId?: JakartaRegionId;
+  endRegionId?: JakartaRegionId;
+  weatherSplit?: boolean;
+  stormAlert?: string | null;
 }
 
 export interface DeepLink {

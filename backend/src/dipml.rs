@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::data::DataError;
 use crate::geo::haversine_meters;
+use crate::live_context::{nearest_jakarta_region_id, pick_region_slot};
 use crate::models::{
     ConditionId, Coord, DipmlLegInfo, DipmlRouteSummary, DipmlSourceLabel, FloodSeverity,
-    FloodZone, RouteLeg, RouteRequest, TrafficConfidence, TrafficLevel, TransitLine, TransitMode,
+    FloodZone, JakartaRegionId, RegionWeather, RouteLeg, RouteRequest, TrafficConfidence,
+    TrafficLevel, TransitLine, TransitMode, WeatherAlert, WeatherAlertSeverity,
 };
 
 /// Canonical DipML constants — keep 100% identical to `src/engine/dipml.ts`.
@@ -44,6 +46,7 @@ pub const GANJIL_GENAP_SCORE_RISK: f64 = 0.08;
 pub const CFD_ADDED_MINUTES_OJOL: u32 = 15;
 pub const CFD_ADDED_MINUTES_TJ: u32 = 6;
 pub const CFD_OJOL_SCORE_PENALTY: f64 = 8.0;
+pub const STORM_ALERT_EXPOSED_PENALTY: f64 = 6.0;
 
 pub const LEVEL_MODERATE_THRESHOLD: f64 = 1.15;
 pub const LEVEL_HEAVY_THRESHOLD: f64 = 1.40;
@@ -178,9 +181,13 @@ pub struct DipmlContext {
     pub hour: f64,          // 0..23.99 (rounded 2dp, WIB)
     pub hour_index: usize,  // 0..23
     pub period_index: usize,
+    pub has_custom_departure_hour: bool,
+    pub user_raining: bool,
     pub rain_tier: RainTier,
     pub live_weather_used: bool,
     pub flood_zones: Vec<FloodZone>,
+    pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
+    pub alerts: Vec<WeatherAlert>,
 }
 
 #[derive(Debug, Clone)]
@@ -351,7 +358,12 @@ impl DipmlTraffic {
     }
 
     /// Lightweight road traffic multiplier for Dijkstra edge weights in `search_graph`.
-    pub fn get_line_traffic_multiplier(&self, line: &TransitLine, ctx: &DipmlContext) -> f64 {
+    pub fn get_line_traffic_multiplier(
+        &self,
+        line: &TransitLine,
+        ctx: &DipmlContext,
+        edge_mid_coord: Option<Coord>,
+    ) -> f64 {
         if is_rail_mode(line.mode) || line.mode == TransitMode::Walk {
             return 1.0;
         }
@@ -377,9 +389,19 @@ impl DipmlTraffic {
             )
         };
 
+        let mut effective_rain_tier = ctx.rain_tier;
+        if !ctx.user_raining {
+            if let (Some(regions), Some(mid)) = (ctx.regions.as_ref(), edge_mid_coord) {
+                let region_id = nearest_jakarta_region_id(mid[1], mid[0], Some(regions));
+                effective_rain_tier = resolve_region_weather(region_id, ctx)
+                    .map(|rw| region_rain_tier(&rw))
+                    .unwrap_or(RainTier::None);
+            }
+        }
+
         let sensitivity = mode_traffic_sensitivity(line.mode, line.tier.as_deref());
         let mut mult = 1.0 + sensitivity * (tilted - 1.0);
-        let rain_boost = rain_boost_for_mode(line.mode, line.tier.as_deref(), ctx.rain_tier);
+        let rain_boost = rain_boost_for_mode(line.mode, line.tier.as_deref(), effective_rain_tier);
         if rain_boost > 0.0 {
             mult = clamp_f64(
                 mult * (1.0 + rain_boost),
@@ -404,39 +426,61 @@ impl DipmlTraffic {
         pickup_low: u32,
         pickup_high: u32,
     ) -> LegDipmlResult {
+        let leg_weather = resolve_leg_weather(geometry, ctx);
+
         if mode == TransitMode::Walk {
+            let mut dipml = DipmlLegInfo {
+                multiplier: 1.0,
+                added_minutes: 0,
+                jam_factor: 0.0,
+                level: TrafficLevel::Clear,
+                confidence: TrafficConfidence::RailImmune,
+                coverage_pct: 100.0,
+                is_ganjil_genap_active: false,
+                is_cfd_active: false,
+                flood_severity: None,
+                notes: Vec::new(),
+                region_id: None,
+                region_label: None,
+                weather_condition: None,
+                weather_code: None,
+                temp_c: None,
+                leg_raining: None,
+                leg_heavy_rain: None,
+                storm_alert: None,
+            };
+            apply_leg_weather_and_alert(&mut dipml, geometry, ctx, leg_weather.as_ref());
             return LegDipmlResult {
                 duration_min: [base_ride_low + pickup_low, base_ride_high + pickup_high],
-                dipml: DipmlLegInfo {
-                    multiplier: 1.0,
-                    added_minutes: 0,
-                    jam_factor: 0.0,
-                    level: TrafficLevel::Clear,
-                    confidence: TrafficConfidence::RailImmune,
-                    coverage_pct: 100.0,
-                    is_ganjil_genap_active: false,
-                    is_cfd_active: false,
-                    flood_severity: None,
-                    notes: Vec::new(),
-                },
+                dipml,
             };
         }
 
         if is_rail_mode(mode) {
+            let mut dipml = DipmlLegInfo {
+                multiplier: 1.0,
+                added_minutes: 0,
+                jam_factor: 0.0,
+                level: TrafficLevel::Clear,
+                confidence: TrafficConfidence::RailImmune,
+                coverage_pct: 100.0,
+                is_ganjil_genap_active: false,
+                is_cfd_active: false,
+                flood_severity: None,
+                notes: vec!["Rail avoids surface traffic".to_string()],
+                region_id: None,
+                region_label: None,
+                weather_condition: None,
+                weather_code: None,
+                temp_c: None,
+                leg_raining: None,
+                leg_heavy_rain: None,
+                storm_alert: None,
+            };
+            apply_leg_weather_and_alert(&mut dipml, geometry, ctx, leg_weather.as_ref());
             return LegDipmlResult {
                 duration_min: [base_ride_low + pickup_low, base_ride_high + pickup_high],
-                dipml: DipmlLegInfo {
-                    multiplier: 1.0,
-                    added_minutes: 0,
-                    jam_factor: 0.0,
-                    level: TrafficLevel::Clear,
-                    confidence: TrafficConfidence::RailImmune,
-                    coverage_pct: 100.0,
-                    is_ganjil_genap_active: false,
-                    is_cfd_active: false,
-                    flood_severity: None,
-                    notes: vec!["Rail avoids surface traffic".to_string()],
-                },
+                dipml,
             };
         }
 
@@ -554,12 +598,18 @@ impl DipmlTraffic {
             }
         }
 
+        let (effective_rain_tier, leg_live_weather_used) =
+            match (!ctx.user_raining, leg_weather.as_ref()) {
+                (true, Some(lw)) => (lw.rain_tier, lw.rain_tier != RainTier::None),
+                _ => (ctx.rain_tier, ctx.live_weather_used),
+            };
+
         let tier = line.and_then(|l| l.tier.as_deref());
         let sensitivity = mode_traffic_sensitivity(mode, tier);
         let mut mult = 1.0 + sensitivity * (road_mult - 1.0);
         let mut jf = base_jf * sensitivity;
 
-        let rain_boost = rain_boost_for_mode(mode, tier, ctx.rain_tier);
+        let rain_boost = rain_boost_for_mode(mode, tier, effective_rain_tier);
         if rain_boost > 0.0 {
             mult = clamp_f64(
                 mult * (1.0 + rain_boost),
@@ -568,8 +618,8 @@ impl DipmlTraffic {
             );
             jf = clamp_f64(jf * (1.0 + rain_boost), 0.0, 10.0);
             notes.push(
-                match ctx.rain_tier {
-                    RainTier::Heavy if ctx.live_weather_used => "Live heavy rain slowdown (BMKG)",
+                match effective_rain_tier {
+                    RainTier::Heavy if leg_live_weather_used => "Live heavy rain slowdown (BMKG)",
                     RainTier::Heavy => "Rain slowdown applied",
                     RainTier::Light => "Live rain slowdown (BMKG)",
                     RainTier::None => "",
@@ -623,25 +673,42 @@ impl DipmlTraffic {
             flood_added,
         );
 
+        let mut dipml = DipmlLegInfo {
+            multiplier,
+            added_minutes,
+            jam_factor,
+            level,
+            confidence,
+            coverage_pct,
+            is_ganjil_genap_active,
+            is_cfd_active,
+            flood_severity,
+            notes,
+            region_id: None,
+            region_label: None,
+            weather_condition: None,
+            weather_code: None,
+            temp_c: None,
+            leg_raining: None,
+            leg_heavy_rain: None,
+            storm_alert: None,
+        };
+        apply_leg_weather_and_alert(&mut dipml, geometry, ctx, leg_weather.as_ref());
+
         LegDipmlResult {
             duration_min: [adj_low + pickup_low, adj_high + pickup_high],
-            dipml: DipmlLegInfo {
-                multiplier,
-                added_minutes,
-                jam_factor,
-                level,
-                confidence,
-                coverage_pct,
-                is_ganjil_genap_active,
-                is_cfd_active,
-                flood_severity,
-                notes,
-            },
+            dipml,
         }
     }
 
     /// Build the route-level DipML summary and extra ranking penalty.
-    pub fn summarize_route_dipml(&self, legs: &[RouteLeg], ctx: &DipmlContext) -> RouteDipmlResult {
+    pub fn summarize_route_dipml(
+        &self,
+        legs: &[RouteLeg],
+        ctx: &DipmlContext,
+        origin_coord: Option<Coord>,
+        dest_coord: Option<Coord>,
+    ) -> RouteDipmlResult {
         let mut non_walk_dist: u64 = 0;
         let mut rail_dist: u64 = 0;
         let mut weighted_mult_sum = 0.0;
@@ -653,6 +720,12 @@ impl DipmlTraffic {
         let mut max_flood_rank: i32 = -1;
         let mut gg_score_penalty = 0.0;
         let mut cfd_score_penalty = 0.0;
+        let mut storm_score_penalty = 0.0;
+        let mut route_storm_alert: Option<String> = None;
+        let mut route_storm_rank: i32 = -1;
+        let mut any_road_leg_region_rain = false;
+        let mut min_leg_rain_rank: i32 = i32::MAX;
+        let mut max_leg_rain_rank: i32 = -1;
 
         let mut has_non_walk = false;
         let mut all_rail = true;
@@ -664,6 +737,29 @@ impl DipmlTraffic {
                 continue;
             };
             added_minutes += d.added_minutes;
+            if let Some(leg_rain) = d.leg_raining {
+                let r = if d.leg_heavy_rain == Some(true) {
+                    2
+                } else if leg_rain {
+                    1
+                } else {
+                    0
+                };
+                min_leg_rain_rank = min_leg_rain_rank.min(r);
+                max_leg_rain_rank = max_leg_rain_rank.max(r);
+            }
+            if let Some(alert_label) = d.storm_alert.as_ref() {
+                if matches!(leg.mode, TransitMode::Walk | TransitMode::OjolMoto) {
+                    storm_score_penalty += STORM_ALERT_EXPOSED_PENALTY;
+                }
+                let rank = detect_storm_alert(&leg.geometry, &ctx.alerts)
+                    .map(|(_, r)| r)
+                    .unwrap_or(1);
+                if rank > route_storm_rank {
+                    route_storm_rank = rank;
+                    route_storm_alert = Some(alert_label.clone());
+                }
+            }
             if d.is_ganjil_genap_active {
                 ganjil_genap_affected = true;
                 let avg_leg_dur = ((leg.duration_min[0] + leg.duration_min[1]) as f64) / 2.0;
@@ -698,6 +794,9 @@ impl DipmlTraffic {
                 all_area_estimate = false;
             } else {
                 all_rail = false;
+                if d.leg_raining == Some(true) {
+                    any_road_leg_region_rain = true;
+                }
                 match d.confidence {
                     TrafficConfidence::RoadData => {
                         all_area_estimate = false;
@@ -737,20 +836,58 @@ impl DipmlTraffic {
         };
 
         let has_road_leg = has_non_walk && !all_rail;
-        let rain_adjusted = ctx.rain_tier != RainTier::None && has_road_leg;
-        let live_weather_used = ctx.live_weather_used && has_road_leg;
+        let rain_adjusted = if ctx.regions.is_some() {
+            (ctx.user_raining && has_road_leg) || any_road_leg_region_rain
+        } else {
+            ctx.rain_tier != RainTier::None && has_road_leg
+        };
+        let live_weather_used = if ctx.regions.is_some() {
+            !ctx.user_raining && any_road_leg_region_rain
+        } else {
+            ctx.live_weather_used && has_road_leg
+        };
+
+        let (start_region_id, end_region_id, weather_split) =
+            if let Some(regions) = ctx.regions.as_ref() {
+                let s_id = origin_coord
+                    .map(|c| nearest_jakarta_region_id(c[1], c[0], Some(regions)))
+                    .or_else(|| legs.iter().find_map(|l| l.dipml.as_ref()?.region_id));
+                let e_id = dest_coord
+                    .map(|c| nearest_jakarta_region_id(c[1], c[0], Some(regions)))
+                    .or_else(|| legs.iter().rev().find_map(|l| l.dipml.as_ref()?.region_id));
+                let start_rank = s_id
+                    .and_then(|id| resolve_region_weather(id, ctx))
+                    .map(|rw| rain_tier_rank(region_rain_tier(&rw)))
+                    .unwrap_or(-1);
+                let end_rank = e_id
+                    .and_then(|id| resolve_region_weather(id, ctx))
+                    .map(|rw| rain_tier_rank(region_rain_tier(&rw)))
+                    .unwrap_or(-1);
+                let endpoint_diff = start_rank >= 0 && end_rank >= 0 && start_rank != end_rank;
+                let leg_diff = max_leg_rain_rank >= 0
+                    && min_leg_rain_rank <= 2
+                    && max_leg_rain_rank != min_leg_rain_rank;
+                (s_id, e_id, Some(endpoint_diff || leg_diff))
+            } else {
+                (None, None, None)
+            };
 
         let city_base = self.city_baseline_delay(DipmlZone::Center, ctx);
         let day_label = DAY_SHORT_NAMES[ctx.day_of_week];
         let time_label = format_hour_label(ctx.hour);
         let mut highlights = Vec::new();
 
+        if let Some(alert_label) = route_storm_alert.as_ref() {
+            highlights.push(format!("Storm alert: {alert_label}"));
+        }
         if let Some(sev @ (FloodSeverity::Severe | FloodSeverity::Moderate)) = max_flood {
-            highlights.push(format!(
-                "{} flood zone on path (+{} min)",
-                capitalize_severity(sev),
-                flood_added_minutes(sev)
-            ));
+            if highlights.len() < 2 {
+                highlights.push(format!(
+                    "{} flood zone on path (+{} min)",
+                    capitalize_severity(sev),
+                    flood_added_minutes(sev)
+                ));
+            }
         }
         if cfd_affected && highlights.len() < 2 {
             highlights.push("Car Free Day corridor (06:00–10:00)".to_string());
@@ -781,7 +918,8 @@ impl DipmlTraffic {
         }
 
         let flood_penalty = max_flood.map(flood_score_penalty).unwrap_or(0.0);
-        let score_penalty = gg_score_penalty + cfd_score_penalty + flood_penalty;
+        let score_penalty =
+            gg_score_penalty + cfd_score_penalty + flood_penalty + storm_score_penalty;
 
         RouteDipmlResult {
             summary: DipmlRouteSummary {
@@ -798,6 +936,10 @@ impl DipmlTraffic {
                 live_weather_used,
                 source_label,
                 highlights,
+                start_region_id,
+                end_region_id,
+                weather_split,
+                storm_alert: route_storm_alert,
             },
             score_penalty,
         }
@@ -957,9 +1099,11 @@ pub fn build_dipml_context(
         None => now_dow as usize,
     };
 
-    let raw_hour = match request.departure_hour {
-        Some(h) if h.is_finite() => h,
-        _ => now_hour,
+    let has_custom_departure_hour = request.departure_hour.is_some_and(f64::is_finite);
+    let raw_hour = if has_custom_departure_hour {
+        request.departure_hour.unwrap_or(now_hour)
+    } else {
+        now_hour
     };
     let hour = round2(raw_hour.rem_euclid(24.0));
     let hour_index = (hour.floor() as usize).min(23);
@@ -967,15 +1111,29 @@ pub fn build_dipml_context(
 
     let user_raining = conditions.contains(&ConditionId::Raining);
     let use_live = request.use_live_context.unwrap_or(true);
+    let regions = if use_live {
+        request.regions.clone().filter(|m| !m.is_empty())
+    } else {
+        None
+    };
+    let alerts = if use_live {
+        request.alerts.clone().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let live_heavy_rain = use_live && request.live_heavy_rain.unwrap_or(false);
     let live_rain = use_live && request.live_rain.unwrap_or(false);
 
     let (rain_tier, live_weather_used) = if user_raining {
         (RainTier::Heavy, false)
-    } else if live_heavy_rain {
-        (RainTier::Heavy, true)
-    } else if live_rain {
-        (RainTier::Light, true)
+    } else if regions.is_none() {
+        if live_heavy_rain {
+            (RainTier::Heavy, true)
+        } else if live_rain {
+            (RainTier::Light, true)
+        } else {
+            (RainTier::None, false)
+        }
     } else {
         (RainTier::None, false)
     };
@@ -991,9 +1149,203 @@ pub fn build_dipml_context(
         hour,
         hour_index,
         period_index,
+        has_custom_departure_hour,
+        user_raining,
         rain_tier,
         live_weather_used,
         flood_zones,
+        regions,
+        alerts,
+    }
+}
+
+struct LegWeatherMeta {
+    region_id: JakartaRegionId,
+    region_label: String,
+    weather_condition: String,
+    weather_code: Option<i32>,
+    temp_c: Option<f64>,
+    rain_tier: RainTier,
+    leg_raining: bool,
+    leg_heavy_rain: bool,
+}
+
+fn alert_severity_rank(sev: WeatherAlertSeverity) -> i32 {
+    match sev {
+        WeatherAlertSeverity::Severe => 3,
+        WeatherAlertSeverity::Moderate => 2,
+        WeatherAlertSeverity::Minor => 1,
+    }
+}
+
+fn rain_tier_rank(tier: RainTier) -> i32 {
+    match tier {
+        RainTier::Heavy => 2,
+        RainTier::Light => 1,
+        RainTier::None => 0,
+    }
+}
+
+fn region_rain_tier(region: &RegionWeather) -> RainTier {
+    if region.is_heavy_rain {
+        RainTier::Heavy
+    } else if region.is_raining {
+        RainTier::Light
+    } else {
+        RainTier::None
+    }
+}
+
+fn resolve_region_weather(region_id: JakartaRegionId, ctx: &DipmlContext) -> Option<RegionWeather> {
+    let base = ctx.regions.as_ref()?.get(&region_id)?;
+    Some(if ctx.has_custom_departure_hour {
+        pick_region_slot(base, ctx.hour)
+    } else {
+        base.clone()
+    })
+}
+
+fn sample_start_mid_end(geometry: &[Coord]) -> Vec<Coord> {
+    if geometry.is_empty() {
+        return Vec::new();
+    }
+    if geometry.len() == 1 {
+        return vec![geometry[0]];
+    }
+    let start = geometry[0];
+    let end = geometry[geometry.len() - 1];
+    if geometry.len() == 2 {
+        return vec![
+            start,
+            [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0],
+            end,
+        ];
+    }
+    let mid = geometry[(geometry.len() - 1) / 2];
+    vec![start, mid, end]
+}
+
+fn resolve_leg_weather(geometry: &[Coord], ctx: &DipmlContext) -> Option<LegWeatherMeta> {
+    let regions = ctx.regions.as_ref()?;
+    if geometry.is_empty() {
+        return None;
+    }
+    let pts = sample_start_mid_end(geometry);
+    let mut seen = HashSet::new();
+    let mut resolved = Vec::new();
+
+    for pt in pts {
+        let id = nearest_jakarta_region_id(pt[1], pt[0], Some(regions));
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(rw) = resolve_region_weather(id, ctx) {
+            resolved.push(rw);
+        }
+    }
+    if resolved.is_empty() {
+        return None;
+    }
+
+    let mut max_rank = -1;
+    let mut worst_tier = RainTier::None;
+    for rw in &resolved {
+        let tier = region_rain_tier(rw);
+        let r = rain_tier_rank(tier);
+        if r > max_rank {
+            max_rank = r;
+            worst_tier = tier;
+        }
+    }
+
+    let display = resolved
+        .iter()
+        .find(|rw| rain_tier_rank(region_rain_tier(rw)) == max_rank)
+        .unwrap_or(&resolved[resolved.len() / 2]);
+
+    Some(LegWeatherMeta {
+        region_id: display.id,
+        region_label: display.id.short_label().to_string(),
+        weather_condition: display.condition.clone(),
+        weather_code: display.weather_code,
+        temp_c: display.temp_c,
+        rain_tier: worst_tier,
+        leg_raining: max_rank >= 1,
+        leg_heavy_rain: max_rank >= 2,
+    })
+}
+
+fn format_alert_label(alert: &WeatherAlert) -> String {
+    let base = if !alert.event.trim().is_empty() {
+        alert.event.trim()
+    } else if !alert.title.trim().is_empty() {
+        alert.title.trim()
+    } else {
+        "Storm alert"
+    };
+    if !alert.kecamatan.is_empty() {
+        let top: Vec<&str> = alert.kecamatan.iter().take(2).map(String::as_str).collect();
+        format!("{base} ({})", top.join(", "))
+    } else {
+        base.to_string()
+    }
+}
+
+fn detect_storm_alert(geometry: &[Coord], alerts: &[WeatherAlert]) -> Option<(String, i32)> {
+    if alerts.is_empty() || geometry.is_empty() {
+        return None;
+    }
+    let samples = sample_geometry_points(geometry, 16);
+    let mut best_label: Option<String> = None;
+    let mut best_rank: i32 = -1;
+
+    for alert in alerts {
+        let Some(polygons) = alert.polygons.as_ref().filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let mut hit = false;
+        for ring in polygons {
+            if ring.len() < 3 {
+                continue;
+            }
+            if samples.iter().any(|&pt| point_in_ring(pt, ring)) {
+                hit = true;
+                break;
+            }
+        }
+        if !hit {
+            continue;
+        }
+        let rank = alert_severity_rank(alert.severity);
+        if rank > best_rank {
+            best_rank = rank;
+            best_label = Some(format_alert_label(alert));
+        }
+    }
+
+    best_label.map(|label| (label, best_rank))
+}
+
+fn apply_leg_weather_and_alert(
+    dipml: &mut DipmlLegInfo,
+    geometry: &[Coord],
+    ctx: &DipmlContext,
+    weather: Option<&LegWeatherMeta>,
+) {
+    if let Some(lw) = weather {
+        dipml.region_id = Some(lw.region_id);
+        dipml.region_label = Some(lw.region_label.clone());
+        dipml.weather_condition = Some(lw.weather_condition.clone());
+        dipml.weather_code = lw.weather_code;
+        dipml.temp_c = lw.temp_c;
+        dipml.leg_raining = Some(lw.leg_raining);
+        dipml.leg_heavy_rain = Some(lw.leg_heavy_rain);
+    }
+    if !ctx.alerts.is_empty() {
+        if let Some((label, _)) = detect_storm_alert(geometry, &ctx.alerts) {
+            dipml.notes.push(format!("Storm alert: {label}"));
+            dipml.storm_alert = Some(label);
+        }
     }
 }
 
@@ -1327,9 +1679,13 @@ mod tests {
             hour,
             hour_index: (hour.floor() as usize).min(23),
             period_index: period_index_for_hour(hour),
+            has_custom_departure_hour: true,
+            user_raining: false,
             rain_tier: RainTier::None,
             live_weather_used: false,
             flood_zones: Vec::new(),
+            regions: None,
+            alerts: Vec::new(),
         };
 
         let wed_ctx = make_ctx(2, 18.0);
@@ -1371,6 +1727,8 @@ mod tests {
             hour: 18.0,
             hour_index: 18,
             period_index: 5,
+            has_custom_departure_hour: true,
+            user_raining: false,
             rain_tier: RainTier::Heavy,
             live_weather_used: true,
             flood_zones: vec![FloodZone {
@@ -1382,6 +1740,8 @@ mod tests {
                 radius_km: 5.0,
                 polygon: None,
             }],
+            regions: None,
+            alerts: Vec::new(),
         };
         let mrt = dipml.evaluate_leg_dipml(
             TransitMode::Mrt,

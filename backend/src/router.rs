@@ -988,10 +988,10 @@ fn search_graph(
                     }
                 }
                 GraphEdge::Ride {
+                    from_idx,
                     to_idx,
                     line_idx,
                     distance_meters,
-                    ..
                 } => {
                     let line = &lines[line_idx];
                     let is_boarding = cur_line_idx != Some(line_idx);
@@ -1003,7 +1003,12 @@ fn search_graph(
 
                     let is_open = is_line_open_at_hour(line, hour);
                     let ride_range = estimate_ride_minutes(line.mode, distance_meters, !is_open);
-                    let line_mult = dipml.get_line_traffic_multiplier(line, dipml_ctx);
+                    let edge_mid_coord = Some([
+                        (stops[from_idx].coord[0] + stops[to_idx].coord[0]) / 2.0,
+                        (stops[from_idx].coord[1] + stops[to_idx].coord[1]) / 2.0,
+                    ]);
+                    let line_mult =
+                        dipml.get_line_traffic_multiplier(line, dipml_ctx, edge_mid_coord);
                     let avg_ride = (((ride_range[0] + ride_range[1]) as f64) / 2.0) * line_mult;
 
                     let mut add_cost = avg_ride * profile.time_penalty_per_min;
@@ -1689,12 +1694,22 @@ fn evaluate_candidate(
     if conditions.contains(&ConditionId::InHurry) {
         score += avg_dur * 1.9 + if uses_mikro { 18.0 } else { 0.0 };
     }
+    let live_heavy_rain_active = if dipml_ctx.regions.is_some() {
+        legs.iter().any(|l| {
+            l.dipml
+                .as_ref()
+                .is_some_and(|d| d.leg_heavy_rain == Some(true))
+        })
+    } else {
+        dipml_ctx.rain_tier == RainTier::Heavy
+    };
+
     if conditions.contains(&ConditionId::Raining) {
         score += (stats.total_walk_meters as f64) / 70.0
             + if uses_moto { 80.0 } else { 0.0 }
             + if uses_mikro { 18.0 } else { 0.0 }
             + if uses_car { -12.0 } else { 0.0 };
-    } else if dipml_ctx.rain_tier == RainTier::Heavy {
+    } else if live_heavy_rain_active {
         // Gentle ranking bias for live BMKG heavy rain without adding false hard violations to user rules.
         score += (stats.total_walk_meters as f64) / 120.0
             + if uses_moto { 35.0 } else { 0.0 }
@@ -1773,7 +1788,12 @@ fn evaluate_candidate(
         None
     };
 
-    let dipml_res = dipml.summarize_route_dipml(&legs, dipml_ctx);
+    let dipml_res = dipml.summarize_route_dipml(
+        &legs,
+        dipml_ctx,
+        Some(request.origin.coord),
+        Some(request.destination.coord),
+    );
     score += dipml_res.score_penalty;
 
     RouteOption {
@@ -2577,6 +2597,8 @@ mod tests {
             live_rain: None,
             live_heavy_rain: None,
             flood_zones: None,
+            regions: None,
+            alerts: None,
         }
     }
 
@@ -2664,6 +2686,8 @@ mod tests {
             live_rain: None,
             live_heavy_rain: None,
             flood_zones: None,
+            regions: None,
+            alerts: None,
         };
         let resp = route_trip(&net, &req).expect("ciganjur route ok");
         assert!(resp.is_after_hours);
@@ -2796,6 +2820,8 @@ mod tests {
                 live_rain: None,
                 live_heavy_rain: None,
                 flood_zones: None,
+                regions: None,
+                alerts: None,
             };
             let t0 = Instant::now();
             let resp = route_trip_with_graph(&net, &graph, &req).expect("quick trip route ok");
@@ -2847,6 +2873,8 @@ mod tests {
                 live_rain: None,
                 live_heavy_rain: None,
                 flood_zones: None,
+                regions: None,
+                alerts: None,
             };
             let t0 = Instant::now();
             let resp = route_trip_with_graph(&net, &graph, &req).expect("new corridor route ok");
@@ -2905,6 +2933,8 @@ mod tests {
             live_rain: None,
             live_heavy_rain: None,
             flood_zones,
+            regions: None,
+            alerts: None,
         };
 
         let gi = [106.8208, -6.1950];
@@ -3113,6 +3143,8 @@ mod tests {
             live_rain: None,
             live_heavy_rain: None,
             flood_zones: None,
+            regions: None,
+            alerts: None,
         };
 
         let thamrin_city = [106.8172, -6.1945];
@@ -3221,5 +3253,174 @@ mod tests {
             .violations
             .iter()
             .any(|v| v.rule == RuleKey::MaxBudget));
+    }
+
+    #[test]
+    fn five_region_split_weather_and_storm_alert_matching() {
+        use crate::models::{JakartaRegionId, RegionWeather, WeatherAlert, WeatherAlertSeverity};
+        use std::collections::BTreeMap;
+
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
+        let graph = RoutingGraph::build(&net);
+        let dipml = DipmlTraffic::load_from_dir(&data_dir).expect("load dipml traffic");
+
+        let mut regions = BTreeMap::new();
+        regions.insert(
+            JakartaRegionId::Selatan,
+            RegionWeather {
+                id: JakartaRegionId::Selatan,
+                area_name: "Jakarta Selatan".to_string(),
+                lat: -6.2338,
+                lng: 106.8555,
+                condition: "Mostly Cloudy".to_string(),
+                weather_code: Some(3),
+                temp_c: Some(31.0),
+                humidity_pct: Some(72.0),
+                is_raining: false,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-30 14:00:00".to_string()),
+                slots: None,
+            },
+        );
+        regions.insert(
+            JakartaRegionId::Pusat,
+            RegionWeather {
+                id: JakartaRegionId::Pusat,
+                area_name: "Jakarta Pusat".to_string(),
+                lat: -6.1647,
+                lng: 106.8454,
+                condition: "Mostly Cloudy".to_string(),
+                weather_code: Some(3),
+                temp_c: Some(30.0),
+                humidity_pct: Some(75.0),
+                is_raining: false,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-30 14:00:00".to_string()),
+                slots: None,
+            },
+        );
+        regions.insert(
+            JakartaRegionId::Utara,
+            RegionWeather {
+                id: JakartaRegionId::Utara,
+                area_name: "Jakarta Utara".to_string(),
+                lat: -6.1220,
+                lng: 106.8000,
+                condition: "Light Rain".to_string(),
+                weather_code: Some(61),
+                temp_c: Some(29.0),
+                humidity_pct: Some(86.0),
+                is_raining: true,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-30 14:00:00".to_string()),
+                slots: None,
+            },
+        );
+
+        let storm = WeatherAlert {
+            id: "dki-storm-1".to_string(),
+            title: "Storm Warning".to_string(),
+            severity: WeatherAlertSeverity::Moderate,
+            event: "Thunderstorm".to_string(),
+            kecamatan: vec!["TAMAN SARI".to_string(), "PENJARINGAN".to_string()],
+            expires_at: Some("2026-12-30T16:00:00+07:00".to_string()),
+            polygons: Some(vec![vec![
+                [106.79, -6.16],
+                [106.84, -6.16],
+                [106.84, -6.11],
+                [106.79, -6.11],
+                [106.79, -6.16],
+            ]]),
+        };
+
+        let req = RouteRequest {
+            origin: RouteEndpoint {
+                label: "Blok M".to_string(),
+                coord: [106.7981, -6.2445],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            destination: RouteEndpoint {
+                label: "Kota Tua".to_string(),
+                coord: [106.8133, -6.1352],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: Preferences {
+                max_budget_idr: Some(150_000),
+                ..DEFAULT_PREFERENCES
+            },
+            conditions: vec![],
+            day_of_week: Some(2),
+            departure_hour: Some(14.0),
+            use_live_context: Some(true),
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: None,
+            regions: Some(regions),
+            alerts: Some(vec![storm]),
+        };
+
+        let resp = route_trip_with_dipml(&net, &graph, &dipml, &req).expect("split weather ok");
+        let top = &resp.routes[0];
+        let sum = top.dipml.as_ref().expect("summary");
+        assert_eq!(sum.start_region_id, Some(JakartaRegionId::Selatan));
+        assert_eq!(sum.end_region_id, Some(JakartaRegionId::Utara));
+        assert_eq!(sum.weather_split, Some(true));
+        assert_eq!(
+            sum.storm_alert.as_deref(),
+            Some("Thunderstorm (TAMAN SARI, PENJARINGAN)")
+        );
+        assert!(sum.highlights[0].starts_with("Storm alert: Thunderstorm"));
+
+        // Any road leg strictly in Selatan stays dry; any road leg touching Utara gets rain
+        let ctx = build_dipml_context(&req, &HashSet::new());
+        let tj1 = net.line("tj-1").expect("tj-1 exists");
+        let sel_leg = dipml.evaluate_leg_dipml(
+            TransitMode::Tj,
+            Some("tj-1"),
+            &[[106.7981, -6.2445], [106.8080, -6.2280]],
+            Some(tj1),
+            &ctx,
+            10,
+            14,
+            0,
+            0,
+        );
+        let uta_leg = dipml.evaluate_leg_dipml(
+            TransitMode::Tj,
+            Some("tj-1"),
+            &[[106.8130, -6.1450], [106.8133, -6.1352]],
+            Some(tj1),
+            &ctx,
+            10,
+            14,
+            0,
+            0,
+        );
+        assert_eq!(sel_leg.dipml.region_id, Some(JakartaRegionId::Selatan));
+        assert_eq!(sel_leg.dipml.leg_raining, Some(false));
+        assert_eq!(uta_leg.dipml.region_id, Some(JakartaRegionId::Utara));
+        assert_eq!(uta_leg.dipml.leg_raining, Some(true));
+        assert!(
+            uta_leg.dipml.multiplier > sel_leg.dipml.multiplier,
+            "Utara raining TJ 1 ({}) should exceed Selatan dry TJ 1 ({})",
+            uta_leg.dipml.multiplier,
+            sel_leg.dipml.multiplier
+        );
+
+        // Any MRT leg staying strictly in Selatan/Pusat stays dry & immune
+        for opt in &resp.routes {
+            for leg in &opt.legs {
+                if leg.mode == TransitMode::Mrt {
+                    let d = leg.dipml.as_ref().unwrap();
+                    assert_eq!(d.multiplier, 1.0);
+                    assert_eq!(d.leg_raining, Some(false));
+                }
+            }
+        }
     }
 }

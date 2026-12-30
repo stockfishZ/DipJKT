@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -12,11 +12,18 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import type { LiveContext } from '../../types';
+import { nearestJakartaRegionId, pickRegionSlot } from '../../lib/liveContext';
+import type {
+  JakartaRegionId,
+  LiveContext,
+  RegionWeather,
+  RouteEndpoint,
+} from '../../types';
 import {
   WeatherAtmosphere,
   resolveJakartaHour,
   resolveWeatherMood,
+  type WeatherMood,
 } from './WeatherAtmosphere';
 
 export interface LiveContextPillProps {
@@ -25,7 +32,37 @@ export interface LiveContextPillProps {
   autoLiveRain: boolean;
   onToggleAutoLiveRain: (next: boolean) => void;
   onRefresh: () => void;
+  origin?: RouteEndpoint | null;
+  destination?: RouteEndpoint | null;
+  /** Explicit custom departure hour (0..23.99 WIB), or null when live Now. */
+  departureHour?: number | null;
   compact?: boolean;
+}
+
+export interface LiveWeatherCardProps {
+  context: LiveContext | null;
+  loading: boolean;
+  autoLiveRain: boolean;
+  onToggleAutoLiveRain: (next: boolean) => void;
+  onRefresh: () => void;
+  origin?: RouteEndpoint | null;
+  destination?: RouteEndpoint | null;
+  departureHour?: number | null;
+  /** Compact inline mode embeds full-width inside RouteDetail (no close X button). */
+  inline?: boolean;
+  onClose?: () => void;
+}
+
+interface DisplayWeather {
+  available: boolean;
+  areaName: string;
+  condition: string;
+  weatherCode: number | null;
+  tempC: number | null;
+  humidityPct: number | null;
+  isRaining: boolean;
+  isHeavyRain: boolean;
+  observedAt: string | null;
 }
 
 function formatObservedClock(raw: string | null): string | null {
@@ -79,12 +116,622 @@ function shortenCondition(condition: string, isId: boolean): string {
   return localized.slice(0, 12).trim();
 }
 
+function toDisplayFromRegion(region: RegionWeather): DisplayWeather {
+  return {
+    available: true,
+    areaName: region.areaName,
+    condition: region.condition,
+    weatherCode: region.weatherCode,
+    tempC: region.tempC,
+    humidityPct: region.humidityPct,
+    isRaining: region.isRaining,
+    isHeavyRain: region.isHeavyRain,
+    observedAt: region.observedAt,
+  };
+}
+
+function rainShortWord(w: DisplayWeather, isId: boolean): string {
+  if (w.isHeavyRain) return isId ? 'Lebat' : 'Heavy Rain';
+  if (w.isRaining) return isId ? 'Hujan' : 'Rain';
+  return isId ? 'Kering' : 'Dry';
+}
+
+function useLiveWeatherEndpoints(
+  context: LiveContext | null,
+  origin: RouteEndpoint | null | undefined,
+  destination: RouteEndpoint | null | undefined,
+  departureHour: number | null | undefined,
+) {
+  const hasBothEndpoints = Boolean(origin && destination);
+  const regions = context?.regions;
+
+  return useMemo(() => {
+    const defaultWeather: DisplayWeather | null = context?.weather?.available
+      ? {
+          available: true,
+          areaName: context.weather.areaName,
+          condition: context.weather.condition,
+          weatherCode: context.weather.weatherCode,
+          tempC: context.weather.tempC,
+          humidityPct: context.weather.humidityPct,
+          isRaining: context.weather.isRaining,
+          isHeavyRain: context.weather.isHeavyRain,
+          observedAt: context.weather.observedAt,
+        }
+      : null;
+
+    if (hasBothEndpoints && origin && destination && regions) {
+      const sId: JakartaRegionId = nearestJakartaRegionId(
+        origin.coord[1],
+        origin.coord[0],
+        regions,
+      );
+      const eId: JakartaRegionId = nearestJakartaRegionId(
+        destination.coord[1],
+        destination.coord[0],
+        regions,
+      );
+      const rawStart = regions[sId];
+      const rawEnd = regions[eId];
+      if (rawStart && rawEnd) {
+        const pickedStart =
+          departureHour !== null && departureHour !== undefined
+            ? pickRegionSlot(rawStart, departureHour)
+            : rawStart;
+        const pickedEnd =
+          departureHour !== null && departureHour !== undefined
+            ? pickRegionSlot(rawEnd, departureHour)
+            : rawEnd;
+        const sd = toDisplayFromRegion(pickedStart);
+        const ed = toDisplayFromRegion(pickedEnd);
+        const split =
+          sd.isRaining !== ed.isRaining || sd.isHeavyRain !== ed.isHeavyRain;
+        return {
+          startDisplay: sd,
+          endDisplay: ed,
+          hasRegionsPair: true,
+          isWeatherSplit: split,
+        };
+      }
+    }
+
+    return {
+      startDisplay: defaultWeather,
+      endDisplay: defaultWeather,
+      hasRegionsPair: false,
+      isWeatherSplit: false,
+    };
+  }, [context, hasBothEndpoints, origin, destination, regions, departureHour]);
+}
+
+/**
+ * Living Option A atmospheric weather card (dual-canvas cross-fade, Start | End switcher,
+ * icon-only refresh, flood/storm alert strip, and Auto rain boost switch).
+ * Used both as a popover from LiveContextPill and embedded inline inside RouteDetail.
+ */
+export function LiveWeatherCard({
+  context,
+  loading,
+  autoLiveRain,
+  onToggleAutoLiveRain,
+  onRefresh,
+  origin = null,
+  destination = null,
+  departureHour = null,
+  inline = false,
+  onClose,
+}: LiveWeatherCardProps) {
+  const { t, i18n } = useTranslation();
+  const isId = i18n.language === 'id';
+  const [activeSide, setActiveSide] = useState<'start' | 'end'>('start');
+  const [frontSlot, setFrontSlot] = useState<'a' | 'b'>('a');
+  const [slotMoods, setSlotMoods] = useState<{ a: WeatherMood; b: WeatherMood }>({
+    a: 'offline',
+    b: 'offline',
+  });
+  const frontSlotRef = useRef<'a' | 'b'>('a');
+  const currentMoodRef = useRef<WeatherMood | null>(null);
+
+  const { startDisplay, endDisplay, hasRegionsPair } = useLiveWeatherEndpoints(
+    context,
+    origin,
+    destination,
+    departureHour,
+  );
+
+  useEffect(() => {
+    setActiveSide('start');
+  }, [origin?.coord?.[0], origin?.coord?.[1], destination?.coord?.[0], destination?.coord?.[1]]);
+
+  const shownWeather = hasRegionsPair
+    ? activeSide === 'end'
+      ? endDisplay
+      : startDisplay
+    : startDisplay;
+
+  const floods = context?.floods?.available ? context.floods : null;
+  const floodCount = floods?.activeCount ?? 0;
+  const alerts = useMemo(
+    () => (Array.isArray(context?.alerts) ? context.alerts : []),
+    [context?.alerts],
+  );
+  const alertCount = alerts.length;
+  const anyHazard = floodCount > 0 || alertCount > 0;
+
+  const activeJakartaHour =
+    departureHour !== null && departureHour !== undefined
+      ? departureHour
+      : resolveJakartaHour(shownWeather?.observedAt, context?.fetchedAt);
+
+  const targetMood = resolveWeatherMood({
+    available: Boolean(shownWeather?.available),
+    weatherCode: shownWeather?.weatherCode ?? null,
+    condition: shownWeather?.condition ?? '',
+    isRaining: Boolean(shownWeather?.isRaining),
+    isHeavyRain: Boolean(shownWeather?.isHeavyRain),
+    jakartaHour: activeJakartaHour,
+  });
+
+  useEffect(() => {
+    if (currentMoodRef.current === null) {
+      currentMoodRef.current = targetMood;
+      frontSlotRef.current = 'a';
+      setFrontSlot('a');
+      setSlotMoods({ a: targetMood, b: targetMood });
+      return;
+    }
+    if (currentMoodRef.current === targetMood) return;
+    currentMoodRef.current = targetMood;
+    const nextSlot = frontSlotRef.current === 'a' ? 'b' : 'a';
+    frontSlotRef.current = nextSlot;
+    setSlotMoods((prev) => ({ ...prev, [nextSlot]: targetMood }));
+    setFrontSlot(nextSlot);
+  }, [targetMood]);
+
+  const observedClock =
+    formatObservedClock(shownWeather?.observedAt ?? null) ??
+    formatObservedClock(context?.fetchedAt ?? null);
+
+  const tempRounded =
+    shownWeather && shownWeather.tempC !== null && Number.isFinite(shownWeather.tempC)
+      ? Math.round(shownWeather.tempC)
+      : null;
+
+  const renderStartEndTabs = (compactTabs: boolean) =>
+    hasRegionsPair ? (
+      <div
+        role="tablist"
+        aria-label={t('dipml.live.regionSwitcherAria')}
+        className={`relative grid shrink-0 grid-cols-2 rounded-full border border-white/28 p-0.5 font-bold backdrop-blur-md ${
+          compactTabs ? 'text-[11px]' : 'text-[12px]'
+        }`}
+        style={{ backgroundColor: 'rgba(6, 16, 32, 0.38)' }}
+      >
+        <span
+          aria-hidden="true"
+          className="absolute bottom-0.5 left-0.5 top-0.5 w-[calc(50%-2px)] rounded-full shadow-sm transition-transform duration-200 ease-out motion-reduce:transition-none"
+          style={{
+            backgroundColor: 'rgba(255, 255, 255, 0.95)',
+            transform: activeSide === 'end' ? 'translateX(100%)' : 'translateX(0%)',
+          }}
+        />
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSide === 'start'}
+          onClick={() => setActiveSide('start')}
+          className={`relative z-10 whitespace-nowrap rounded-full transition-colors before:absolute before:-inset-y-2 before:inset-x-0 before:content-[''] ${
+            compactTabs ? 'min-h-[24px] min-w-[50px] px-2 py-0.5' : 'min-h-[28px] px-3 py-0.5'
+          }`}
+          style={{
+            color: activeSide === 'start' ? '#1d2530' : 'rgba(255, 255, 255, 0.88)',
+          }}
+        >
+          {t('dipml.live.startTab')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSide === 'end'}
+          onClick={() => setActiveSide('end')}
+          className={`relative z-10 whitespace-nowrap rounded-full transition-colors before:absolute before:-inset-y-2 before:inset-x-0 before:content-[''] ${
+            compactTabs ? 'min-h-[24px] min-w-[50px] px-2 py-0.5' : 'min-h-[28px] px-3 py-0.5'
+          }`}
+          style={{
+            color: activeSide === 'end' ? '#1d2530' : 'rgba(255, 255, 255, 0.88)',
+          }}
+        >
+          {t('dipml.live.endTab')}
+        </button>
+      </div>
+    ) : null;
+
+  const renderToggle = () => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={autoLiveRain}
+      aria-label={t('dipml.live.autoRainBoost')}
+      onClick={() => onToggleAutoLiveRain(!autoLiveRain)}
+      className="relative inline-flex h-7 w-12 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white before:absolute before:-inset-y-2 before:-inset-x-1 before:content-['']"
+    >
+      <span
+        aria-hidden="true"
+        className={`relative block h-6 w-11 rounded-full border border-white/25 transition-colors duration-150 ${
+          autoLiveRain ? 'bg-[#38bdf8]/85' : 'bg-black/30'
+        }`}
+      >
+        <span
+          className={`absolute left-0 top-[1px] h-5 w-5 rounded-full bg-white shadow transition-transform duration-150 ${
+            autoLiveRain ? 'translate-x-[21px]' : 'translate-x-[1px]'
+          }`}
+        />
+      </span>
+    </button>
+  );
+
+  return (
+    <div
+      className={`relative w-full overflow-hidden border border-white/25 bg-[#1a2b40] text-white ${
+        inline ? 'rounded-[18px]' : 'rounded-[22px]'
+      }`}
+      style={{
+        boxShadow: inline
+          ? '0 10px 26px rgba(10, 20, 36, 0.20), 0 1px 4px rgba(10, 20, 36, 0.14)'
+          : '0 18px 46px rgba(10, 20, 36, 0.34), 0 2px 10px rgba(10, 20, 36, 0.18)',
+      }}
+    >
+      {/* Dual living atmospheric canvases for smooth Start | End cross-fade */}
+      <div
+        className={`pointer-events-none absolute inset-0 overflow-hidden ${
+          inline ? 'rounded-[18px]' : 'rounded-[22px]'
+        }`}
+      >
+        <div
+          className="absolute inset-0 transition-opacity duration-[420ms] ease-out motion-reduce:transition-none"
+          style={{ opacity: frontSlot === 'a' ? 1 : 0 }}
+        >
+          <WeatherAtmosphere mood={slotMoods.a} />
+        </div>
+        <div
+          className="absolute inset-0 transition-opacity duration-[420ms] ease-out motion-reduce:transition-none"
+          style={{ opacity: frontSlot === 'b' ? 1 : 0 }}
+        >
+          <WeatherAtmosphere mood={slotMoods.b} />
+        </div>
+      </div>
+
+      {/* Subtle top glass specular rim */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-white/10 via-white/55 to-white/15"
+      />
+
+      {inline ? (
+        /* Compact inline layout inside RouteDetail (~140–185px tall, zero close X) */
+        <div className="relative z-10 flex flex-col gap-2 px-3.5 py-3">
+          {/* Top bar: Location [↻] | Start | End (or time) */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h3 className="truncate text-[13px] font-bold tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
+                {shownWeather?.areaName || t('dipml.live.defaultCity')}
+              </h3>
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={loading}
+                aria-label={t('dipml.live.refresh')}
+                title={t('dipml.live.refresh')}
+                className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/25 bg-white/18 text-white backdrop-blur-md transition-colors hover:bg-white/28 disabled:opacity-60 before:absolute before:-inset-2.5 before:content-['']"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 shrink-0 ${loading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+
+            {hasRegionsPair
+              ? renderStartEndTabs(true)
+              : observedClock && (
+                  <span className="font-num whitespace-nowrap text-[11.5px] font-semibold text-white/95 drop-shadow-[0_1px_3px_rgba(6,18,38,0.58)]">
+                    {observedClock}
+                  </span>
+                )}
+          </div>
+
+          {/* Compact Hero row: 38px Temp + Condition/Time | Humidity */}
+          <div className="flex items-end justify-between gap-2">
+            {shownWeather ? (
+              <>
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <span className="font-num text-[38px] font-extrabold leading-[0.9] tracking-[-0.04em] text-white drop-shadow-[0_2px_10px_rgba(6,16,32,0.42)]">
+                    {tempRounded !== null ? `${tempRounded}°` : '--°'}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-[13.5px] font-bold leading-tight text-white drop-shadow-[0_1px_3px_rgba(6,16,32,0.48)]">
+                      {localizeCondition(shownWeather.condition, isId)}
+                    </p>
+                    {observedClock && (
+                      <p className="font-num text-[11px] font-medium text-white/88">
+                        {observedClock} WIB
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {shownWeather.humidityPct !== null && Number.isFinite(shownWeather.humidityPct) && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/25 bg-black/24 px-2 py-0.5 text-[11.5px] font-semibold text-white backdrop-blur-md">
+                    <Droplets className="h-3 w-3 shrink-0 text-white/92" aria-hidden="true" />
+                    <span className="font-num">{Math.round(shownWeather.humidityPct)}%</span>
+                  </span>
+                )}
+              </>
+            ) : (
+              <div className="flex items-baseline gap-2 py-0.5">
+                <span className="font-num text-[28px] font-extrabold leading-none text-white/90">
+                  --°
+                </span>
+                <p className="text-[12.5px] font-semibold text-white/86">
+                  {t('dipml.live.weatherUnavailableShort')}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Slim bottom row: flood/alert strip + compact Auto rain toggle */}
+          {anyHazard ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-1 rounded-[12px] border border-[#fca5a5]/45 bg-[#9f2222]/48 px-2.5 py-1.5 backdrop-blur-md">
+                {floodCount > 0 && (
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] font-bold text-white">
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full bg-[#fb7185] shadow-[0_0_8px_rgba(251,113,133,0.95)]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate tabular-nums">
+                        {t('dipml.live.floodActiveShort', { count: floodCount })}
+                        {floods && floods.zones.length > 0
+                          ? ` · ${floods.zones[0].name}`
+                          : ''}
+                      </span>
+                    </span>
+                    {floods && (
+                      <span className="shrink-0 rounded-full bg-white/18 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {t(`dipml.severity.${floods.maxSeverity}`)}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {alertCount > 0 && (
+                  <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-white">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.9)]"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {alerts[0].event || alerts[0].title}
+                      {alerts[0].kecamatan.length > 0
+                        ? ` · ${alerts[0].kecamatan.slice(0, 2).join(', ')}`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-[12px] border border-white/22 bg-black/22 px-2.5 py-1 backdrop-blur-md">
+                <span className="text-[11.5px] font-semibold text-white/95">
+                  {t('dipml.live.autoRainBoost')}
+                </span>
+                {renderToggle()}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="inline-flex min-w-0 items-center gap-1.5 rounded-[12px] border border-white/22 bg-black/20 px-2.5 py-1 text-[11.5px] font-bold text-white backdrop-blur-md">
+                {floods ? (
+                  <>
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full bg-[#34d399] ring-2 ring-[#34d399]/35 shadow-[0_0_9px_rgba(52,211,153,0.95)]"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{t('dipml.live.allDry')}</span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full bg-white/45"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate font-medium text-white/85">
+                      {t('dipml.live.floodUnavailableShort')}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="inline-flex shrink-0 items-center gap-2 rounded-[12px] border border-white/22 bg-black/20 py-0.5 pl-2.5 pr-1 text-[11.5px] font-semibold text-white backdrop-blur-md">
+                <span className="whitespace-nowrap">{t('dipml.live.autoRainBoost')}</span>
+                {renderToggle()}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Full popover card layout */
+        <div className="relative z-10 flex flex-col gap-3 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <h3 className="truncate text-[14px] font-bold tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
+                {shownWeather?.areaName || t('dipml.live.defaultCity')}
+              </h3>
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={loading}
+                aria-label={t('dipml.live.refresh')}
+                title={t('dipml.live.refresh')}
+                className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/25 bg-white/18 text-white backdrop-blur-md transition-colors hover:bg-white/28 disabled:opacity-60 before:absolute before:-inset-2 before:content-['']"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              {observedClock && (
+                <span className="font-num whitespace-nowrap text-[11.5px] font-semibold text-white/95 drop-shadow-[0_1px_3px_rgba(6,18,38,0.58)]">
+                  {observedClock}
+                </span>
+              )}
+              {onClose && (
+                <button
+                  type="button"
+                  aria-label={t('common.close')}
+                  onClick={onClose}
+                  className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/24 bg-black/22 text-white/95 backdrop-blur-md transition-colors hover:bg-black/36 before:absolute before:-inset-2 before:content-['']"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {renderStartEndTabs(false)}
+
+          <div className="flex items-end justify-between gap-3 py-0.5">
+            {shownWeather ? (
+              <>
+                <div className="flex flex-col gap-0.5">
+                  <div className="font-num text-[52px] font-extrabold leading-[0.94] tracking-[-0.045em] text-white drop-shadow-[0_3px_12px_rgba(6,16,32,0.34)]">
+                    {tempRounded !== null ? `${tempRounded}°` : '--°'}
+                  </div>
+                  <p className="mt-1 text-[14.5px] font-bold tracking-[-0.01em] text-white/96 drop-shadow-[0_1px_3px_rgba(0,0,0,0.28)]">
+                    {localizeCondition(shownWeather.condition, isId)}
+                  </p>
+                </div>
+
+                {shownWeather.humidityPct !== null && Number.isFinite(shownWeather.humidityPct) && (
+                  <div className="mb-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-white/25 bg-white/18 px-2.5 py-1 text-[12px] font-semibold text-white backdrop-blur-md">
+                    <Droplets className="h-3.5 w-3.5 shrink-0 text-white/92" aria-hidden="true" />
+                    <span className="font-num">{Math.round(shownWeather.humidityPct)}%</span>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex flex-col gap-1 py-2">
+                <div className="font-num text-[34px] font-extrabold leading-none tracking-[-0.03em] text-white/92">
+                  --°
+                </div>
+                <p className="text-[13.5px] font-semibold text-white/88">
+                  {t('dipml.live.weatherUnavailableShort')}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`flex flex-col gap-1.5 rounded-[14px] border px-3 py-2.5 backdrop-blur-md ${
+              anyHazard
+                ? 'border-[#fca5a5]/45 bg-[#9f2222]/45'
+                : 'border-white/24 bg-black/18'
+            }`}
+          >
+            {anyHazard ? (
+              <>
+                {floodCount > 0 && (
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-[12.5px] font-bold text-white">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#fb7185] ring-2 ring-[#fb7185]/35 shadow-[0_0_9px_rgba(251,113,133,0.9)]"
+                          aria-hidden="true"
+                        />
+                        <span className="tabular-nums">
+                          {t('dipml.live.floodActiveShort', { count: floodCount })}
+                        </span>
+                      </span>
+                      {floods && (
+                        <span className="rounded-full bg-white/18 px-2 py-0.5 text-[10.5px] font-bold text-white">
+                          {t(`dipml.severity.${floods.maxSeverity}`)}
+                        </span>
+                      )}
+                    </div>
+                    {floods && (
+                      <p className="truncate pl-4 text-[11.5px] font-medium text-white/88">
+                        {floods.zones
+                          .slice(0, 2)
+                          .map((z) => z.name)
+                          .join(' · ')}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {alertCount > 0 && (
+                  <div className="flex flex-col gap-0.5">
+                    <span className="inline-flex items-center gap-2 text-[12px] font-bold text-white">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.85)]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {alerts[0].event || alerts[0].title}
+                      </span>
+                    </span>
+                    {alerts[0].kecamatan.length > 0 && (
+                      <p className="truncate pl-4 text-[11px] font-medium text-white/86">
+                        {alerts[0].kecamatan.slice(0, 3).join(', ')}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : floods ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-[12.5px] font-bold text-white">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#34d399] ring-2 ring-[#34d399]/35 shadow-[0_0_10px_rgba(52,211,153,0.95)]"
+                    aria-hidden="true"
+                  />
+                  <span>{t('dipml.live.allDry')}</span>
+                </span>
+                <span className="text-[11px] font-medium text-white/88">
+                  {t('dipml.live.noFloods24h')}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-[12px] font-medium text-white/85">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-white/45" aria-hidden="true" />
+                <span>{t('dipml.live.floodUnavailableShort')}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-[14px] border border-white/24 bg-black/18 px-3 py-2 backdrop-blur-md">
+            <span className="text-[12.5px] font-semibold text-white">
+              {t('dipml.live.autoRainBoost')}
+            </span>
+            {renderToggle()}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function LiveContextPill({
   context,
   loading,
   autoLiveRain,
   onToggleAutoLiveRain,
   onRefresh,
+  origin = null,
+  destination = null,
+  departureHour = null,
   compact = false,
 }: LiveContextPillProps) {
   const { t, i18n } = useTranslation();
@@ -95,7 +742,41 @@ export function LiveContextPill({
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number }>({
     top: 120,
     left: 12,
-    width: 310,
+    width: 312,
+  });
+
+  const { startDisplay, endDisplay, hasRegionsPair, isWeatherSplit } = useLiveWeatherEndpoints(
+    context,
+    origin,
+    destination,
+    departureHour,
+  );
+
+  const floods = context?.floods?.available ? context.floods : null;
+  const floodCount = floods?.activeCount ?? 0;
+  const alertCount = Array.isArray(context?.alerts) ? context.alerts.length : 0;
+  const anyHazard = floodCount > 0 || alertCount > 0;
+
+  const pillWeather = startDisplay;
+  const isRaining = Boolean(
+    pillWeather?.isRaining || (hasRegionsPair && endDisplay?.isRaining),
+  );
+  const isHeavyRain = Boolean(
+    pillWeather?.isHeavyRain || (hasRegionsPair && endDisplay?.isHeavyRain),
+  );
+
+  const activeJakartaHour =
+    departureHour !== null && departureHour !== undefined
+      ? departureHour
+      : resolveJakartaHour(pillWeather?.observedAt, context?.fetchedAt);
+
+  const targetMood = resolveWeatherMood({
+    available: Boolean(pillWeather?.available),
+    weatherCode: pillWeather?.weatherCode ?? null,
+    condition: pillWeather?.condition ?? '',
+    isRaining: Boolean(pillWeather?.isRaining),
+    isHeavyRain: Boolean(pillWeather?.isHeavyRain),
+    jakartaHour: activeJakartaHour,
   });
 
   const updatePosition = () => {
@@ -113,7 +794,7 @@ export function LiveContextPill({
     }
     if (left < margin) left = margin;
 
-    const estHeight = 312;
+    const estHeight = hasRegionsPair ? 350 : 312;
     const openAbove = rect.bottom + 8 + estHeight > vh - margin && rect.top - 8 > estHeight * 0.65;
     const top = openAbove
       ? Math.max(margin, rect.top - Math.min(estHeight, rect.top - margin) - 6)
@@ -129,7 +810,7 @@ export function LiveContextPill({
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-  }, [open]);
+  }, [open, hasRegionsPair]);
 
   useEffect(() => {
     if (!open) return;
@@ -160,74 +841,60 @@ export function LiveContextPill({
     };
   }, [open]);
 
-  const weather = context?.weather?.available ? context.weather : null;
-  const floods = context?.floods?.available ? context.floods : null;
-  const floodCount = floods?.activeCount ?? 0;
-  const isRaining = Boolean(weather?.isRaining);
-  const isHeavyRain = Boolean(weather?.isHeavyRain);
-
-  const jakartaHour = resolveJakartaHour(weather?.observedAt, context?.fetchedAt);
-  const mood = resolveWeatherMood({
-    available: Boolean(weather),
-    weatherCode: weather?.weatherCode ?? null,
-    condition: weather?.condition ?? '',
-    isRaining,
-    isHeavyRain,
-    jakartaHour,
-  });
-
-  const observedClock =
-    formatObservedClock(weather?.observedAt ?? null) ??
-    formatObservedClock(context?.fetchedAt ?? null);
-
-  const tempRounded =
-    weather && weather.tempC !== null && Number.isFinite(weather.tempC)
-      ? Math.round(weather.tempC)
+  const pillTemp =
+    pillWeather && pillWeather.tempC !== null && Number.isFinite(pillWeather.tempC)
+      ? Math.round(pillWeather.tempC)
       : null;
 
-  const pillText = weather
-    ? compact
-      ? tempRounded !== null
-        ? `${tempRounded}°`
-        : shortenCondition(weather.condition, isId)
-      : tempRounded !== null
-        ? `${shortenCondition(weather.condition, isId)} ${tempRounded}°`
-        : shortenCondition(weather.condition, isId)
+  const pillText = pillWeather
+    ? hasRegionsPair && isWeatherSplit && startDisplay && endDisplay
+      ? compact
+        ? `${rainShortWord(startDisplay, isId)}→${rainShortWord(endDisplay, isId)}`
+        : `${rainShortWord(startDisplay, isId)} → ${rainShortWord(endDisplay, isId)}`
+      : compact
+        ? pillTemp !== null
+          ? `${pillTemp}°`
+          : shortenCondition(pillWeather.condition, isId)
+        : pillTemp !== null
+          ? `${shortenCondition(pillWeather.condition, isId)} ${pillTemp}°`
+          : shortenCondition(pillWeather.condition, isId)
     : loading
       ? t('dipml.live.loading')
       : t('dipml.live.offlineShort');
 
   const pillTone =
-    floodCount > 0
+    anyHazard
       ? 'border-[#b93a32]/30 bg-[#f9e6e5] text-[#8f1f1f] hover:bg-[#f2d6d5]'
       : isHeavyRain
         ? 'border-[#b45309]/35 bg-[#faeedc] text-[#8a4a04] hover:bg-[#f5e3c6]'
         : isRaining
           ? 'border-accent/35 bg-[#e6eef3] text-[#1d4058] hover:bg-[#d8e5ee]'
-          : !weather && !loading
+          : !pillWeather && !loading
             ? 'border-line bg-paper text-muted hover:bg-surface/75'
             : 'border-line bg-card/96 text-ink hover:bg-surface/65';
 
   const statusDotColor =
-    floodCount > 0
+    anyHazard
       ? 'bg-[#c83e37]'
       : isHeavyRain
         ? 'bg-[#b45309]'
         : isRaining
           ? 'bg-[#2c5877]'
-          : weather
+          : pillWeather
             ? 'bg-[#10b981]'
             : 'bg-muted/60';
 
-  const PillIcon = !weather && !loading
+  const PillIcon = !pillWeather && !loading
     ? CloudOff
     : isRaining
       ? CloudRain
-      : mood === 'clear_night'
+      : targetMood === 'clear_night'
         ? Moon
-        : mood === 'clear_day'
+        : targetMood === 'clear_day'
           ? Sun
           : Cloud;
+
+  const totalAlerts = floodCount + alertCount;
 
   return (
     <>
@@ -244,10 +911,10 @@ export function LiveContextPill({
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor}`} aria-hidden="true" />
         <PillIcon className="h-3.5 w-3.5 shrink-0 opacity-85" aria-hidden="true" />
         <span className="font-num truncate">{pillText}</span>
-        {floodCount > 0 && (
+        {totalAlerts > 0 && (
           <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#b93a32]/14 px-1.5 py-0.5 text-[10.5px] font-bold text-[#9f2222] tabular-nums">
             <Waves className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>{floodCount}</span>
+            <span>{totalAlerts}</span>
           </span>
         )}
       </button>
@@ -263,175 +930,20 @@ export function LiveContextPill({
               top: `${popoverPos.top}px`,
               left: `${popoverPos.left}px`,
               width: `${popoverPos.width}px`,
-              boxShadow: '0 18px 46px rgba(10, 20, 36, 0.34), 0 2px 10px rgba(10, 20, 36, 0.18)',
             }}
-            className="fixed z-50 overflow-hidden rounded-[22px] border border-white/25 bg-[#1a2b40] text-white"
+            className="fixed z-50"
           >
-            {/* Living atmospheric canvas background */}
-            <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[22px]">
-              <WeatherAtmosphere mood={mood} />
-            </div>
-
-            {/* Subtle top glass specular rim */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-white/10 via-white/55 to-white/15"
+            <LiveWeatherCard
+              context={context}
+              loading={loading}
+              autoLiveRain={autoLiveRain}
+              onToggleAutoLiveRain={onToggleAutoLiveRain}
+              onRefresh={onRefresh}
+              origin={origin}
+              destination={destination}
+              departureHour={departureHour}
+              onClose={() => setOpen(false)}
             />
-
-            {/* Foreground crisp glass content */}
-            <div className="relative z-10 flex flex-col gap-3 p-4">
-              {/* Top bar: Location + sleek circular Refresh | Time + sleek circular Close */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <h3 className="truncate text-[14px] font-bold tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
-                    {weather?.areaName || t('dipml.live.defaultCity')}
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={onRefresh}
-                    disabled={loading}
-                    aria-label={t('dipml.live.refresh')}
-                    title={t('dipml.live.refresh')}
-                    className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/25 bg-white/18 text-white backdrop-blur-md transition-colors hover:bg-white/28 disabled:opacity-60 before:absolute before:-inset-2 before:content-['']"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  {observedClock && (
-                    <span className="font-num whitespace-nowrap text-[11.5px] font-semibold text-white/95 drop-shadow-[0_1px_3px_rgba(6,18,38,0.58)]">
-                      {observedClock}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    aria-label={t('common.close')}
-                    onClick={() => setOpen(false)}
-                    className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/24 bg-black/22 text-white/95 backdrop-blur-md transition-colors hover:bg-black/36 before:absolute before:-inset-2 before:content-['']"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Hero temperature + condition + frosted humidity pill */}
-              <div className="flex items-end justify-between gap-3 py-1">
-                {weather ? (
-                  <>
-                    <div className="flex flex-col gap-0.5">
-                      <div className="font-num text-[54px] font-extrabold leading-[0.94] tracking-[-0.045em] text-white drop-shadow-[0_3px_12px_rgba(6,16,32,0.34)]">
-                        {tempRounded !== null ? `${tempRounded}°` : '--°'}
-                      </div>
-                      <p className="mt-1 text-[14.5px] font-bold tracking-[-0.01em] text-white/96 drop-shadow-[0_1px_3px_rgba(0,0,0,0.28)]">
-                        {localizeCondition(weather.condition, isId)}
-                      </p>
-                    </div>
-
-                    {weather.humidityPct !== null && Number.isFinite(weather.humidityPct) && (
-                      <div className="mb-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-white/25 bg-white/18 px-2.5 py-1 text-[12px] font-semibold text-white backdrop-blur-md">
-                        <Droplets className="h-3.5 w-3.5 shrink-0 text-white/92" aria-hidden="true" />
-                        <span className="font-num">{Math.round(weather.humidityPct)}%</span>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="flex flex-col gap-1 py-2">
-                    <div className="font-num text-[34px] font-extrabold leading-none tracking-[-0.03em] text-white/92">
-                      --°
-                    </div>
-                    <p className="text-[13.5px] font-semibold text-white/88">
-                      {t('dipml.live.weatherUnavailableShort')}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Frosted Flood Status Strip */}
-              <div
-                className={`flex flex-col gap-1 rounded-[14px] border px-3 py-2.5 backdrop-blur-md ${
-                  floodCount > 0
-                    ? 'border-[#fca5a5]/45 bg-[#9f2222]/45'
-                    : 'border-white/24 bg-black/18'
-                }`}
-              >
-                {floods ? (
-                  floodCount > 0 ? (
-                    <>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-2 text-[12.5px] font-bold text-white">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#fb7185] ring-2 ring-[#fb7185]/35 shadow-[0_0_9px_rgba(251,113,133,0.9)]"
-                            aria-hidden="true"
-                          />
-                          <span className="tabular-nums">
-                            {t('dipml.live.floodActiveShort', { count: floodCount })}
-                          </span>
-                        </span>
-                        <span className="rounded-full bg-white/18 px-2 py-0.5 text-[10.5px] font-bold text-white">
-                          {t(`dipml.severity.${floods.maxSeverity}`)}
-                        </span>
-                      </div>
-                      <p className="truncate pl-4 text-[11.5px] font-medium text-white/88">
-                        {floods.zones
-                          .slice(0, 2)
-                          .map((z) => z.name)
-                          .join(' · ')}
-                      </p>
-                    </>
-                  ) : (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2 text-[12.5px] font-bold text-white">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#34d399] ring-2 ring-[#34d399]/35 shadow-[0_0_10px_rgba(52,211,153,0.95)]"
-                          aria-hidden="true"
-                        />
-                        <span>{t('dipml.live.allDry')}</span>
-                      </span>
-                      <span className="text-[11px] font-medium text-white/88">
-                        {t('dipml.live.noFloods24h')}
-                      </span>
-                    </div>
-                  )
-                ) : (
-                  <div className="flex items-center gap-2 text-[12px] font-medium text-white/85">
-                    <span className="h-2 w-2 shrink-0 rounded-full bg-white/45" aria-hidden="true" />
-                    <span>{t('dipml.live.floodUnavailableShort')}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Frosted Auto Rain Boost toggle */}
-              <div className="flex items-center justify-between gap-3 rounded-[14px] border border-white/24 bg-black/18 px-3 py-2 backdrop-blur-md">
-                <span className="text-[12.5px] font-semibold text-white">
-                  {t('dipml.live.autoRainBoost')}
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoLiveRain}
-                  aria-label={t('dipml.live.autoRainBoost')}
-                  onClick={() => onToggleAutoLiveRain(!autoLiveRain)}
-                  className="relative inline-flex h-7 w-12 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white before:absolute before:-inset-y-2 before:-inset-x-1 before:content-['']"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`relative block h-6 w-11 rounded-full border border-white/25 transition-colors duration-150 ${
-                      autoLiveRain ? 'bg-[#38bdf8]/85' : 'bg-black/30'
-                    }`}
-                  >
-                    <span
-                      className={`absolute left-0 top-[1px] h-5 w-5 rounded-full bg-white shadow transition-transform duration-150 ${
-                        autoLiveRain ? 'translate-x-[21px]' : 'translate-x-[1px]'
-                      }`}
-                    />
-                  </span>
-                </button>
-              </div>
-            </div>
           </div>,
           document.body,
         )}

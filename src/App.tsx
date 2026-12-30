@@ -405,6 +405,25 @@ export default function App() {
     () => activeFloodZones.map((z) => `${z.id}:${z.severity}`).join('|'),
     [activeFloodZones],
   );
+  const activeRegions = liveContext?.regions;
+  const activeAlerts = useMemo(
+    () => (Array.isArray(liveContext?.alerts) ? liveContext.alerts : []),
+    [liveContext],
+  );
+  const regionsKey = useMemo(() => {
+    if (!activeRegions) return '';
+    return Object.entries(activeRegions)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(
+        ([id, r]) =>
+          `${id}:${r.isRaining ? 1 : 0}:${r.isHeavyRain ? 1 : 0}:${r.weatherCode ?? ''}:${r.observedAt ?? ''}`,
+      )
+      .join('|');
+  }, [activeRegions]);
+  const alertsKey = useMemo(
+    () => activeAlerts.map((a) => `${a.id}:${a.severity}`).join('|'),
+    [activeAlerts],
+  );
 
   useEffect(() => {
     if (!origin || !destination || sameEndpoint) {
@@ -428,6 +447,10 @@ export default function App() {
         ? { liveRain: liveRainFlag, liveHeavyRain: liveHeavyRainFlag }
         : {}),
       ...(activeFloodZones.length > 0 ? { floodZones: activeFloodZones } : {}),
+      ...(activeRegions && Object.keys(activeRegions).length > 0
+        ? { regions: activeRegions }
+        : {}),
+      ...(activeAlerts.length > 0 ? { alerts: activeAlerts } : {}),
     };
 
     const runLocalFallback = () => {
@@ -511,6 +534,10 @@ export default function App() {
     liveHeavyRainFlag,
     floodZonesKey,
     activeFloodZones,
+    regionsKey,
+    activeRegions,
+    alertsKey,
+    activeAlerts,
     isOffline,
     isBackendOffline,
   ]);
@@ -841,6 +868,14 @@ export default function App() {
           onBack={() => setDetailRouteId(null)}
           onOpenReport={(route) => handleOpenReport(route)}
           onToast={showToast}
+          liveContext={liveContext}
+          liveContextLoading={liveContextLoading}
+          autoLiveRain={autoLiveRain}
+          onToggleAutoLiveRain={handleToggleAutoLiveRain}
+          onRefreshLiveContext={handleRefreshLiveContext}
+          origin={origin}
+          destination={destination}
+          departureHour={selectedHour}
         />
       );
     }
@@ -1096,6 +1131,9 @@ export default function App() {
                         autoLiveRain={autoLiveRain}
                         onToggleAutoLiveRain={handleToggleAutoLiveRain}
                         onRefresh={handleRefreshLiveContext}
+                        origin={origin}
+                        destination={destination}
+                        departureHour={selectedHour}
                       />
                     </div>
 
@@ -1369,6 +1407,9 @@ export default function App() {
                           autoLiveRain={autoLiveRain}
                           onToggleAutoLiveRain={handleToggleAutoLiveRain}
                           onRefresh={handleRefreshLiveContext}
+                          origin={origin}
+                          destination={destination}
+                          departureHour={selectedHour}
                           compact
                         />
                       </div>
@@ -1535,6 +1576,9 @@ export default function App() {
                       autoLiveRain={autoLiveRain}
                       onToggleAutoLiveRain={handleToggleAutoLiveRain}
                       onRefresh={handleRefreshLiveContext}
+                      origin={origin}
+                      destination={destination}
+                      departureHour={selectedHour}
                       compact
                     />
                   </div>

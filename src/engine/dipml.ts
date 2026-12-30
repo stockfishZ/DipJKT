@@ -1,4 +1,9 @@
 import { DIPML_TRAFFIC, type DipmlGridCell, type DipmlProfile, type DipmlZone } from '../data/dipmlTraffic';
+import {
+  JAKARTA_REGION_SHORT_LABEL,
+  nearestJakartaRegionId,
+  pickRegionSlot,
+} from '../lib/liveContext';
 import type {
   ConditionId,
   Coord,
@@ -6,13 +11,16 @@ import type {
   DipmlRouteSummary,
   FloodSeverity,
   FloodZone,
+  JakartaRegionId,
   LineTier,
+  RegionWeather,
   RouteLeg,
   RouteRequest,
   TrafficConfidence,
   TrafficLevel,
   TransitLine,
   TransitMode,
+  WeatherAlert,
 } from '../types';
 import { haversineMeters } from './geo';
 
@@ -82,6 +90,7 @@ export const HIGH_SPREAD_HEAVY = 1.05;
 export const HIGH_SPREAD_SEVERE = 1.1;
 export const RAIL_IMMUNE_DISTANCE_SHARE = 0.6;
 export const FLOOD_RADIUS_BUFFER_KM = 0.2;
+export const STORM_ALERT_EXPOSED_PENALTY = 6;
 
 export const DAY_SHORT_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 
@@ -92,9 +101,13 @@ export interface DipmlContext {
   hour: number; // 0..23.99 (WIB)
   hourIndex: number; // 0..23
   periodIndex: number; // 0..7
+  hasCustomDepartureHour: boolean;
+  userRaining: boolean;
   rainTier: RainTier;
   liveWeatherUsed: boolean;
   floodZones: FloodZone[];
+  regions?: Partial<Record<JakartaRegionId, RegionWeather>>;
+  alerts: WeatherAlert[];
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -209,16 +222,20 @@ export function buildDipmlContext(
       : now.dayOfWeek;
   const dayOfWeek = ((rawDow % 7) + 7) % 7;
 
-  const rawHour =
-    request.departureHour !== undefined && Number.isFinite(request.departureHour)
-      ? request.departureHour
-      : now.hour;
+  const hasCustomDepartureHour =
+    request.departureHour !== undefined && Number.isFinite(request.departureHour);
+  const rawHour = hasCustomDepartureHour ? request.departureHour! : now.hour;
   const hour = round2(((rawHour % 24) + 24) % 24);
   const hourIndex = Math.min(23, Math.floor(hour));
   const periodIndex = periodIndexForHour(hour);
 
   const userRaining = conditions.has('raining');
   const useLive = request.useLiveContext ?? true;
+  const regions =
+    useLive && request.regions && Object.keys(request.regions).length > 0
+      ? request.regions
+      : undefined;
+  const alerts = useLive && Array.isArray(request.alerts) ? request.alerts : [];
   const liveHeavyRain = useLive && Boolean(request.liveHeavyRain);
   const liveRain = useLive && Boolean(request.liveRain);
 
@@ -226,12 +243,14 @@ export function buildDipmlContext(
   let liveWeatherUsed = false;
   if (userRaining) {
     rainTier = 'heavy';
-  } else if (liveHeavyRain) {
-    rainTier = 'heavy';
-    liveWeatherUsed = true;
-  } else if (liveRain) {
-    rainTier = 'light';
-    liveWeatherUsed = true;
+  } else if (!regions) {
+    if (liveHeavyRain) {
+      rainTier = 'heavy';
+      liveWeatherUsed = true;
+    } else if (liveRain) {
+      rainTier = 'light';
+      liveWeatherUsed = true;
+    }
   }
 
   const floodZones = useLive && Array.isArray(request.floodZones) ? request.floodZones : [];
@@ -241,9 +260,13 @@ export function buildDipmlContext(
     hour,
     hourIndex,
     periodIndex,
+    hasCustomDepartureHour,
+    userRaining,
     rainTier,
     liveWeatherUsed,
     floodZones,
+    regions,
+    alerts,
   };
 }
 
@@ -389,8 +412,166 @@ function capitalize(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
 
+function alertSeverityRank(sev: WeatherAlert['severity']): number {
+  if (sev === 'severe') return 3;
+  if (sev === 'moderate') return 2;
+  return 1;
+}
+
+function rainTierRank(tier: RainTier): number {
+  if (tier === 'heavy') return 2;
+  if (tier === 'light') return 1;
+  return 0;
+}
+
+function regionRainTier(region: RegionWeather): RainTier {
+  if (region.isHeavyRain) return 'heavy';
+  if (region.isRaining) return 'light';
+  return 'none';
+}
+
+function resolveRegionWeather(regionId: JakartaRegionId, ctx: DipmlContext): RegionWeather | undefined {
+  const base = ctx.regions?.[regionId];
+  if (!base) return undefined;
+  return ctx.hasCustomDepartureHour ? pickRegionSlot(base, ctx.hour) : base;
+}
+
+function sampleStartMidEnd(geometry: Coord[]): Coord[] {
+  if (geometry.length === 0) return [];
+  if (geometry.length === 1) return [geometry[0]];
+  const start = geometry[0];
+  const end = geometry[geometry.length - 1];
+  if (geometry.length === 2) {
+    return [start, [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2], end];
+  }
+  const mid = geometry[Math.floor((geometry.length - 1) / 2)];
+  return [start, mid, end];
+}
+
+interface LegWeatherMeta {
+  regionId: JakartaRegionId;
+  regionLabel: string;
+  weatherCondition: string;
+  weatherCode: number | null;
+  tempC: number | null;
+  rainTier: RainTier;
+  legRaining: boolean;
+  legHeavyRain: boolean;
+}
+
+function resolveLegWeather(geometry: Coord[], ctx: DipmlContext): LegWeatherMeta | null {
+  if (!ctx.regions || geometry.length === 0) return null;
+  const pts = sampleStartMidEnd(geometry);
+  const seen = new Set<JakartaRegionId>();
+  const resolved: RegionWeather[] = [];
+
+  for (const pt of pts) {
+    const id = nearestJakartaRegionId(pt[1], pt[0], ctx.regions);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const rw = resolveRegionWeather(id, ctx);
+    if (rw) resolved.push(rw);
+  }
+  if (resolved.length === 0) return null;
+
+  let maxRank = -1;
+  let worstTier: RainTier = 'none';
+  for (const rw of resolved) {
+    const tier = regionRainTier(rw);
+    const r = rainTierRank(tier);
+    if (r > maxRank) {
+      maxRank = r;
+      worstTier = tier;
+    }
+  }
+
+  const display =
+    resolved.find((rw) => rainTierRank(regionRainTier(rw)) === maxRank) ??
+    resolved[Math.floor(resolved.length / 2)];
+
+  return {
+    regionId: display.id,
+    regionLabel: JAKARTA_REGION_SHORT_LABEL[display.id],
+    weatherCondition: display.condition,
+    weatherCode: display.weatherCode,
+    tempC: display.tempC,
+    rainTier: worstTier,
+    legRaining: maxRank >= 1,
+    legHeavyRain: maxRank >= 2,
+  };
+}
+
+function formatAlertLabel(alert: WeatherAlert): string {
+  const base = alert.event.trim() || alert.title.trim() || 'Storm alert';
+  if (alert.kecamatan.length > 0) {
+    return `${base} (${alert.kecamatan.slice(0, 2).join(', ')})`;
+  }
+  return base;
+}
+
+function detectStormAlert(
+  geometry: Coord[],
+  alerts: WeatherAlert[],
+): { label: string; rank: number } | null {
+  if (alerts.length === 0 || geometry.length === 0) return null;
+  const samples = sampleGeometryPoints(geometry, 16);
+  let bestLabel: string | null = null;
+  let bestRank = -1;
+
+  for (const alert of alerts) {
+    if (!alert.polygons || alert.polygons.length === 0) continue;
+    let hit = false;
+    for (const ring of alert.polygons) {
+      if (ring.length < 3) continue;
+      for (const pt of samples) {
+        if (pointInRing(pt, ring)) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit) break;
+    }
+    if (!hit) continue;
+    const rank = alertSeverityRank(alert.severity);
+    if (rank > bestRank) {
+      bestRank = rank;
+      bestLabel = formatAlertLabel(alert);
+    }
+  }
+
+  return bestLabel !== null ? { label: bestLabel, rank: bestRank } : null;
+}
+
+function applyLegWeatherAndAlert(
+  dipml: DipmlLegInfo,
+  geometry: Coord[],
+  ctx: DipmlContext,
+  weather: LegWeatherMeta | null,
+): void {
+  if (weather) {
+    dipml.regionId = weather.regionId;
+    dipml.regionLabel = weather.regionLabel;
+    dipml.weatherCondition = weather.weatherCondition;
+    dipml.weatherCode = weather.weatherCode;
+    dipml.tempC = weather.tempC;
+    dipml.legRaining = weather.legRaining;
+    dipml.legHeavyRain = weather.legHeavyRain;
+  }
+  if (ctx.alerts.length > 0) {
+    const matched = detectStormAlert(geometry, ctx.alerts);
+    dipml.stormAlert = matched ? matched.label : null;
+    if (matched) {
+      dipml.notes.push(`Storm alert: ${matched.label}`);
+    }
+  }
+}
+
 /** Lightweight road traffic multiplier for Dijkstra edge weights in `searchGraph`. */
-export function getLineTrafficMultiplier(line: TransitLine, ctx: DipmlContext): number {
+export function getLineTrafficMultiplier(
+  line: TransitLine,
+  ctx: DipmlContext,
+  edgeMidCoord?: Coord,
+): number {
   if (isRailMode(line.mode) || line.mode === 'walk') return 1.0;
 
   const profile = DIPML_TRAFFIC.lines[line.id];
@@ -407,9 +588,16 @@ export function getLineTrafficMultiplier(line: TransitLine, ctx: DipmlContext): 
     tilted = clamp(cityBaselineDelay('metro', ctx), DIPML_MIN_MULTIPLIER, DIPML_MAX_MULTIPLIER);
   }
 
+  let effectiveRainTier: RainTier = ctx.rainTier;
+  if (!ctx.userRaining && ctx.regions && edgeMidCoord) {
+    const regionId = nearestJakartaRegionId(edgeMidCoord[1], edgeMidCoord[0], ctx.regions);
+    const rw = resolveRegionWeather(regionId, ctx);
+    effectiveRainTier = rw ? regionRainTier(rw) : 'none';
+  }
+
   const sensitivity = modeTrafficSensitivity(line.mode, line.tier);
   let mult = 1.0 + sensitivity * (tilted - 1.0);
-  const rainBoost = rainBoostForMode(line.mode, line.tier, ctx.rainTier);
+  const rainBoost = rainBoostForMode(line.mode, line.tier, effectiveRainTier);
   if (rainBoost > 0) {
     mult = clamp(mult * (1.0 + rainBoost), DIPML_MIN_MULTIPLIER, DIPML_MAX_MULTIPLIER);
   }
@@ -427,42 +615,47 @@ export function evaluateLegDipml(
   pickupHigh = 0,
 ): { durationMin: [number, number]; dipml: DipmlLegInfo } {
   const mode = leg.mode;
+  const legWeather = resolveLegWeather(leg.geometry, ctx);
 
   // Walk is unaffected by vehicle traffic/flood routing multipliers.
   if (mode === 'walk') {
+    const dipml: DipmlLegInfo = {
+      multiplier: 1.0,
+      addedMinutes: 0,
+      jamFactor: 0,
+      level: 'clear',
+      confidence: 'rail_immune',
+      coveragePct: 100,
+      isGanjilGenapActive: false,
+      isCfdActive: false,
+      floodSeverity: null,
+      notes: [],
+    };
+    applyLegWeatherAndAlert(dipml, leg.geometry, ctx, legWeather);
     return {
       durationMin: [baseRideLow + pickupLow, baseRideHigh + pickupHigh],
-      dipml: {
-        multiplier: 1.0,
-        addedMinutes: 0,
-        jamFactor: 0,
-        level: 'clear',
-        confidence: 'rail_immune',
-        coveragePct: 100,
-        isGanjilGenapActive: false,
-        isCfdActive: false,
-        floodSeverity: null,
-        notes: [],
-      },
+      dipml,
     };
   }
 
   // Rail is strictly immune to road congestion, rain traffic slowdown, GG, CFD, and surface floods.
   if (isRailMode(mode)) {
+    const dipml: DipmlLegInfo = {
+      multiplier: 1.0,
+      addedMinutes: 0,
+      jamFactor: 0,
+      level: 'clear',
+      confidence: 'rail_immune',
+      coveragePct: 100,
+      isGanjilGenapActive: false,
+      isCfdActive: false,
+      floodSeverity: null,
+      notes: ['Rail avoids surface traffic'],
+    };
+    applyLegWeatherAndAlert(dipml, leg.geometry, ctx, legWeather);
     return {
       durationMin: [baseRideLow + pickupLow, baseRideHigh + pickupHigh],
-      dipml: {
-        multiplier: 1.0,
-        addedMinutes: 0,
-        jamFactor: 0,
-        level: 'clear',
-        confidence: 'rail_immune',
-        coveragePct: 100,
-        isGanjilGenapActive: false,
-        isCfdActive: false,
-        floodSeverity: null,
-        notes: ['Rail avoids surface traffic'],
-      },
+      dipml,
     };
   }
 
@@ -548,17 +741,24 @@ export function evaluateLegDipml(
     }
   }
 
+  let effectiveRainTier: RainTier = ctx.rainTier;
+  let legLiveWeatherUsed = ctx.liveWeatherUsed;
+  if (!ctx.userRaining && legWeather) {
+    effectiveRainTier = legWeather.rainTier;
+    legLiveWeatherUsed = legWeather.rainTier !== 'none';
+  }
+
   const sensitivity = modeTrafficSensitivity(mode, line?.tier);
   let mult = 1.0 + sensitivity * (roadMult - 1.0);
   let jf = baseJf * sensitivity;
 
-  const rainBoost = rainBoostForMode(mode, line?.tier, ctx.rainTier);
+  const rainBoost = rainBoostForMode(mode, line?.tier, effectiveRainTier);
   if (rainBoost > 0) {
     mult = clamp(mult * (1.0 + rainBoost), DIPML_MIN_MULTIPLIER, DIPML_MAX_MULTIPLIER);
     jf = clamp(jf * (1.0 + rainBoost), 0, 10);
     notes.push(
-      ctx.rainTier === 'heavy'
-        ? ctx.liveWeatherUsed
+      effectiveRainTier === 'heavy'
+        ? legLiveWeatherUsed
           ? 'Live heavy rain slowdown (BMKG)'
           : 'Rain slowdown applied'
         : 'Live rain slowdown (BMKG)',
@@ -597,20 +797,23 @@ export function evaluateLegDipml(
     floodAdded,
   );
 
+  const dipml: DipmlLegInfo = {
+    multiplier,
+    addedMinutes: adjusted.addedMinutes,
+    jamFactor,
+    level,
+    confidence,
+    coveragePct,
+    isGanjilGenapActive,
+    isCfdActive,
+    floodSeverity,
+    notes,
+  };
+  applyLegWeatherAndAlert(dipml, leg.geometry, ctx, legWeather);
+
   return {
     durationMin: [adjusted.low + pickupLow, adjusted.high + pickupHigh],
-    dipml: {
-      multiplier,
-      addedMinutes: adjusted.addedMinutes,
-      jamFactor,
-      level,
-      confidence,
-      coveragePct,
-      isGanjilGenapActive,
-      isCfdActive,
-      floodSeverity,
-      notes,
-    },
+    dipml,
   };
 }
 
@@ -618,6 +821,8 @@ export function evaluateLegDipml(
 export function summarizeRouteDipml(
   legs: RouteLeg[],
   ctx: DipmlContext,
+  originCoord?: Coord,
+  destCoord?: Coord,
 ): { summary: DipmlRouteSummary; scorePenalty: number } {
   let nonWalkDist = 0;
   let railDist = 0;
@@ -630,6 +835,12 @@ export function summarizeRouteDipml(
   let maxFloodRank = -1;
   let ggScorePenalty = 0;
   let cfdScorePenalty = 0;
+  let stormScorePenalty = 0;
+  let routeStormAlert: string | null = null;
+  let routeStormRank = -1;
+  let anyRoadLegRegionRain = false;
+  let minLegRainRank = Infinity;
+  let maxLegRainRank = -1;
 
   let hasNonWalk = false;
   let allRail = true;
@@ -642,6 +853,22 @@ export function summarizeRouteDipml(
     const d = leg.dipml;
     if (!d) continue;
     addedMinutes += d.addedMinutes;
+    if (d.legRaining !== undefined) {
+      const r = d.legHeavyRain ? 2 : d.legRaining ? 1 : 0;
+      if (r < minLegRainRank) minLegRainRank = r;
+      if (r > maxLegRainRank) maxLegRainRank = r;
+    }
+    if (d.stormAlert) {
+      if (leg.mode === 'walk' || leg.mode === 'ojol_moto') {
+        stormScorePenalty += STORM_ALERT_EXPOSED_PENALTY;
+      }
+      const matchedAlert = detectStormAlert(leg.geometry, ctx.alerts);
+      const rank = matchedAlert?.rank ?? 1;
+      if (rank > routeStormRank) {
+        routeStormRank = rank;
+        routeStormAlert = d.stormAlert;
+      }
+    }
     if (d.isGanjilGenapActive) {
       ganjilGenapAffected = true;
       const avgLegDur = (leg.durationMin[0] + leg.durationMin[1]) / 2;
@@ -674,6 +901,9 @@ export function summarizeRouteDipml(
       allAreaEstimate = false;
     } else {
       allRail = false;
+      if (d.legRaining) {
+        anyRoadLegRegionRain = true;
+      }
       if (d.confidence === 'road_data') {
         anyRoadData = true;
         allAreaEstimate = false;
@@ -712,15 +942,41 @@ export function summarizeRouteDipml(
   }
 
   const hasRoadLeg = hasNonWalk && !allRail;
-  const rainAdjusted = ctx.rainTier !== 'none' && hasRoadLeg;
-  const liveWeatherUsed = ctx.liveWeatherUsed && hasRoadLeg;
+  const rainAdjusted = ctx.regions
+    ? (ctx.userRaining && hasRoadLeg) || anyRoadLegRegionRain
+    : ctx.rainTier !== 'none' && hasRoadLeg;
+  const liveWeatherUsed = ctx.regions
+    ? !ctx.userRaining && anyRoadLegRegionRain
+    : ctx.liveWeatherUsed && hasRoadLeg;
+
+  let startRegionId: JakartaRegionId | undefined;
+  let endRegionId: JakartaRegionId | undefined;
+  let weatherSplit: boolean | undefined;
+  if (ctx.regions) {
+    startRegionId = originCoord
+      ? nearestJakartaRegionId(originCoord[1], originCoord[0], ctx.regions)
+      : legs.find((l) => l.dipml?.regionId)?.dipml?.regionId;
+    endRegionId = destCoord
+      ? nearestJakartaRegionId(destCoord[1], destCoord[0], ctx.regions)
+      : [...legs].reverse().find((l) => l.dipml?.regionId)?.dipml?.regionId;
+    const startRw = startRegionId ? resolveRegionWeather(startRegionId, ctx) : undefined;
+    const endRw = endRegionId ? resolveRegionWeather(endRegionId, ctx) : undefined;
+    const startRank = startRw ? rainTierRank(regionRainTier(startRw)) : -1;
+    const endRank = endRw ? rainTierRank(regionRainTier(endRw)) : -1;
+    const endpointDiff = startRank >= 0 && endRank >= 0 && startRank !== endRank;
+    const legDiff = maxLegRainRank >= 0 && minLegRainRank <= 2 && maxLegRainRank !== minLegRainRank;
+    weatherSplit = endpointDiff || legDiff;
+  }
 
   const cityBase = cityBaselineDelay('center', ctx);
   const dayLabel = DAY_SHORT_NAMES[ctx.dayOfWeek];
   const timeLabel = formatHourLabel(ctx.hour);
   const highlights: string[] = [];
 
-  if (maxFlood === 'severe' || maxFlood === 'moderate') {
+  if (routeStormAlert) {
+    highlights.push(`Storm alert: ${routeStormAlert}`);
+  }
+  if ((maxFlood === 'severe' || maxFlood === 'moderate') && highlights.length < 2) {
     highlights.push(`${capitalize(maxFlood)} flood zone on path (+${FLOOD_ADDED_MINUTES[maxFlood]} min)`);
   }
   if (cfdAffected && highlights.length < 2) {
@@ -747,24 +1003,34 @@ export function summarizeRouteDipml(
   }
 
   const floodPenalty = maxFlood ? FLOOD_SCORE_PENALTY[maxFlood] : 0;
-  const scorePenalty = ggScorePenalty + cfdScorePenalty + floodPenalty;
+  const scorePenalty = ggScorePenalty + cfdScorePenalty + floodPenalty + stormScorePenalty;
+
+  const summary: DipmlRouteSummary = {
+    dayOfWeek: ctx.dayOfWeek,
+    departureHour: ctx.hour,
+    overallLevel,
+    confidence,
+    addedMinutes,
+    railImmune,
+    ganjilGenapAffected,
+    cfdAffected,
+    floodSeverity: maxFlood,
+    rainAdjusted,
+    liveWeatherUsed,
+    sourceLabel,
+    highlights: highlights.slice(0, 2),
+  };
+  if (ctx.regions) {
+    summary.startRegionId = startRegionId;
+    summary.endRegionId = endRegionId;
+    summary.weatherSplit = weatherSplit;
+  }
+  if (ctx.alerts.length > 0) {
+    summary.stormAlert = routeStormAlert;
+  }
 
   return {
-    summary: {
-      dayOfWeek: ctx.dayOfWeek,
-      departureHour: ctx.hour,
-      overallLevel,
-      confidence,
-      addedMinutes,
-      railImmune,
-      ganjilGenapAffected,
-      cfdAffected,
-      floodSeverity: maxFlood,
-      rainAdjusted,
-      liveWeatherUsed,
-      sourceLabel,
-      highlights: highlights.slice(0, 2),
-    },
+    summary,
     scorePenalty,
   };
 }

@@ -746,6 +746,8 @@ async fn context_fallback_and_dipml_route_fields() {
                 }],
                 attribution: "PetaBencana.id".to_string(),
             }),
+            regions: None,
+            alerts: None,
             errors: None,
         })
         .await;
@@ -824,4 +826,102 @@ async fn conditions_override_saved_preferences_with_honest_violations() {
         .unwrap()
         .iter()
         .any(|v| v["rule"] == "maxBudget"));
+}
+
+#[tokio::test]
+async fn split_weather_regions_and_alerts_enrich_routes_via_cache() {
+    use dipjkt_backend::models::{
+        JakartaRegionId, LiveContext, LiveContextSource, RegionWeather, WeatherAlert,
+        WeatherAlertSeverity,
+    };
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, places) = test_state(&dir.path().join("dipjkt.db"), None);
+    let mut regions = BTreeMap::new();
+    regions.insert(
+        JakartaRegionId::Selatan,
+        RegionWeather {
+            id: JakartaRegionId::Selatan,
+            area_name: "Jakarta Selatan".to_string(),
+            lat: -6.2338,
+            lng: 106.8555,
+            condition: "Mostly Cloudy".to_string(),
+            weather_code: Some(3),
+            temp_c: Some(31.0),
+            humidity_pct: Some(72.0),
+            is_raining: false,
+            is_heavy_rain: false,
+            observed_at: None,
+            slots: None,
+        },
+    );
+    regions.insert(
+        JakartaRegionId::Utara,
+        RegionWeather {
+            id: JakartaRegionId::Utara,
+            area_name: "Jakarta Utara".to_string(),
+            lat: -6.1220,
+            lng: 106.8000,
+            condition: "Light Rain".to_string(),
+            weather_code: Some(61),
+            temp_c: Some(29.0),
+            humidity_pct: Some(86.0),
+            is_raining: true,
+            is_heavy_rain: false,
+            observed_at: None,
+            slots: None,
+        },
+    );
+    state
+        .live_context
+        .set_cached(LiveContext {
+            source: LiveContextSource::Backend,
+            fetched_at: Some("2026-12-30T07:00:00Z".to_string()),
+            weather: None,
+            floods: None,
+            regions: Some(regions),
+            alerts: Some(vec![WeatherAlert {
+                id: "cap-test".to_string(),
+                title: "Storm".to_string(),
+                severity: WeatherAlertSeverity::Moderate,
+                event: "Thunderstorm".to_string(),
+                kecamatan: vec!["TAMAN SARI".to_string()],
+                expires_at: None,
+                polygons: Some(vec![vec![
+                    [106.79, -6.16],
+                    [106.84, -6.16],
+                    [106.84, -6.11],
+                    [106.79, -6.11],
+                    [106.79, -6.16],
+                ]]),
+            }]),
+            errors: None,
+        })
+        .await;
+
+    let app = build_app(state);
+    let blok_m = place_endpoint(&places, "place-blok-m");
+    let kota_tua = place_endpoint(&places, "place-kota-tua");
+    let req = json!({
+        "origin": blok_m,
+        "destination": kota_tua,
+        "preferences": {
+            "maxWalkMeters": 1000,
+            "allowOjolMoto": true,
+            "allowOjolCar": true,
+            "maxBudgetIdr": 150000,
+            "maxTransfers": 2
+        },
+        "conditions": [],
+        "dayOfWeek": 2,
+        "departureHour": 14
+    });
+    let (status, _, body) = send_json(app, Method::POST, "/api/route", Some(req.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    let top = &body["routes"][0];
+    assert_eq!(top["dipml"]["startRegionId"], "selatan");
+    assert_eq!(top["dipml"]["endRegionId"], "utara");
+    assert_eq!(top["dipml"]["weatherSplit"], true);
+    assert_eq!(top["dipml"]["stormAlert"], "Thunderstorm (TAMAN SARI)");
 }
