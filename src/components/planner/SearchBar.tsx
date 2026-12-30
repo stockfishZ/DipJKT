@@ -3,23 +3,16 @@ import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeftRight,
-  Building2,
-  Clock,
-  GraduationCap,
-  Landmark,
   Loader2,
   LocateFixed,
-  MapPin,
   MapPinned,
   Search,
-  ShoppingBag,
-  TrainFront,
   X,
 } from 'lucide-react';
 import { searchPlaces } from '../../data/places';
 import { ApiClientError, searchPlacesApi } from '../../lib/api';
 import type { RecentTrip } from '../../lib/storage';
-import type { Place, PlaceCategory, RouteEndpoint } from '../../types';
+import type { Place, RouteEndpoint } from '../../types';
 
 export interface SearchBarProps {
   origin: RouteEndpoint | null;
@@ -48,35 +41,15 @@ export interface SearchBarProps {
   onServerUnreachable?: () => void;
 }
 
-function CategoryIcon({ category }: { category: PlaceCategory }) {
-  switch (category) {
-    case 'station':
-      return <TrainFront className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />;
-    case 'mall':
-      return <ShoppingBag className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />;
-    case 'campus':
-      return <GraduationCap className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />;
-    case 'office':
-      return <Building2 className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />;
-    case 'landmark':
-      return <Landmark className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />;
-    case 'neighborhood':
-      return <MapPin className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />;
-  }
-}
-
 export function SearchBar({
   origin,
   destination,
-  recentTrips,
   pinDropTarget,
   gpsStatus,
   gpsError,
   onSelectOrigin,
   onSelectDestination,
   onSwap,
-  onSelectRecentTrip,
-  onClearRecentTrips,
   onUseGps,
   onStartPinDrop,
   onFindRoutes,
@@ -163,9 +136,9 @@ export function SearchBar({
     return trimmed && trimmed !== committedLabel ? trimmed : '';
   }, [activeField, activeQuery, origin?.label, destination?.label]);
 
-  // Debounced server search via `/api/places/search` when backend is connected
+  // Debounced server search via `/api/places/search` when backend is connected and user typed
   useEffect(() => {
-    if (compact || !activeField || !useServerSearch) return;
+    if (compact || !activeField || !useServerSearch || !effectiveQuery) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -189,7 +162,7 @@ export function SearchBar({
   }, [compact, activeField, useServerSearch, effectiveQuery]);
 
   const localMatchingPlaces = useMemo(() => {
-    if (!activeField) return [];
+    if (!activeField || !effectiveQuery) return [];
     return searchPlaces(effectiveQuery, 8);
   }, [activeField, effectiveQuery]);
 
@@ -280,15 +253,6 @@ export function SearchBar({
           ? 'target'
           : 'none';
 
-  const shimmerTarget: 'origin' | 'destination' | null =
-    pinDropTarget !== null
-      ? null
-      : origin && !destination
-        ? 'destination'
-        : !origin && destination
-          ? 'origin'
-          : null;
-
   return (
     <div ref={wrapperRef} className="relative flex flex-col gap-2">
       {/* Continuous 4-state frosted glass aurora spanning Current (LEFT) -> Target (RIGHT), no inner lines */}
@@ -340,7 +304,7 @@ export function SearchBar({
                 setActiveField('origin');
                 if (!e.target.value.trim()) onSelectOrigin(null);
               }}
-              className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+              className="dip-bare-input min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
             />
             {originQuery && (
               <button
@@ -407,7 +371,7 @@ export function SearchBar({
                 setActiveField('destination');
                 if (!e.target.value.trim()) onSelectDestination(null);
               }}
-              className="min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+              className="dip-bare-input min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
             />
             {destQuery && (
               <button
@@ -426,15 +390,6 @@ export function SearchBar({
           </div>
         </div>
       </div>
-
-      {/* Calm guided next-step cue while one endpoint is set */}
-      {shimmerTarget && !activeField && (
-        <p role="status" className="px-1 text-[12px] font-semibold text-accent">
-          {shimmerTarget === 'destination'
-            ? t('search.nextStepTarget')
-            : t('search.nextStepOrigin')}
-        </p>
-      )}
 
       {/* Inline quick utility actions: GPS + Drop pin */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -503,9 +458,9 @@ export function SearchBar({
         </div>
       )}
 
-      {/* Search dropdown */}
+      {/* Search dropdown — only shown after the user types a query */}
       <AnimatePresence>
-        {activeField && (
+        {activeField && effectiveQuery.length > 0 && (
           <motion.div
             key="search-dropdown"
             initial={{ opacity: 0, y: -4 }}
@@ -534,25 +489,20 @@ export function SearchBar({
             </div>
 
             {matchingPlaces.length > 0 ? (
-              <ul role="listbox" aria-label={t('search.resultsLabel')} className="scroll-subtle flex max-h-[220px] flex-col gap-0.5 overflow-y-auto p-1.5">
+              <ul role="listbox" aria-label={t('search.resultsLabel')} className="scroll-subtle flex max-h-[240px] flex-col gap-0.5 overflow-y-auto p-1.5">
                 {matchingPlaces.map((place) => (
                   <li key={place.id}>
                     <button
                       type="button"
                       onClick={() => handlePickPlace(place)}
-                      className="flex min-h-[44px] w-full items-center gap-2.5 rounded-[10px] px-2 py-1.5 text-left transition-colors duration-150 hover:bg-surface/65"
+                      className="flex min-h-[44px] w-full flex-col justify-center rounded-[10px] px-3 py-1.5 text-left transition-colors duration-150 hover:bg-surface/65"
                     >
-                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-paper">
-                        <CategoryIcon category={place.category} />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13.5px] font-semibold text-ink">
-                          {place.name}
-                        </div>
-                        <div className="truncate text-[11.5px] text-muted">
-                          {place.district}
-                          {place.aliases.length > 0 ? ` · ${place.aliases[0].toUpperCase()}` : ''}
-                        </div>
+                      <div className="w-full truncate text-[13.5px] font-semibold text-ink">
+                        {place.name}
+                      </div>
+                      <div className="w-full truncate text-[11.5px] text-muted">
+                        {place.district}
+                        {place.aliases.length > 0 ? ` · ${place.aliases[0].toUpperCase()}` : ''}
                       </div>
                     </button>
                   </li>
@@ -564,50 +514,6 @@ export function SearchBar({
                 <p className="mt-1 text-[12px] leading-snug text-muted">{t('search.noMatchesHint')}</p>
               </div>
             )}
-
-            {/* Recent trips when query is blank */}
-            {!activeQuery.trim() && recentTrips.length > 0 && (
-              <div className="border-t border-line px-1.5 py-2">
-                <div className="mb-1 flex items-center justify-between px-1.5">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
-                    <Clock className="h-3 w-3" aria-hidden="true" />
-                    {t('search.recentTrips')}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onClearRecentTrips}
-                    className="text-[11.5px] font-semibold text-muted hover:text-ink"
-                  >
-                    {t('search.clearRecent')}
-                  </button>
-                </div>
-                <ul className="flex flex-col gap-0.5">
-                  {recentTrips.slice(0, 3).map((trip) => (
-                    <li key={trip.id}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectRecentTrip(trip);
-                          setActiveField(null);
-                        }}
-                        className="flex min-h-[44px] w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[12.5px] font-medium text-ink transition-colors hover:bg-surface/65"
-                      >
-                        <Clock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
-                        <span className="truncate">
-                          {trip.origin.label} → {trip.destination.label}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {/* Honest [UNSOLVED] Jakarta place search note — cleanly separated below list */}
-            <div className="border-t border-line bg-paper px-3 py-2 text-[11.5px] leading-snug text-muted">
-              <span className="font-semibold text-ink">{t('search.landmarkNoteTitle')}. </span>
-              <span>{t('search.landmarkNote')}</span>
-            </div>
           </motion.div>
         )}
       </AnimatePresence>

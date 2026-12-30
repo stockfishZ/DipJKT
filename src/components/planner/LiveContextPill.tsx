@@ -289,13 +289,28 @@ export function LiveContextPill({
             </div>
 
             {/* Weather section */}
-            <div className="flex flex-col gap-1 rounded-[10px] border border-line bg-paper p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted">
-                  {t('dipml.live.weatherSection')} · BMKG
-                </span>
+            <div className="flex flex-col gap-1.5 rounded-[10px] border border-line bg-paper p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                <div className="flex items-center gap-1">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted">
+                    {t('dipml.live.weatherSection')} · BMKG
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onRefresh}
+                    disabled={loading}
+                    aria-label={t('dipml.live.refresh')}
+                    title={t('dipml.live.refresh')}
+                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface hover:text-ink disabled:opacity-60 lg:h-6 lg:w-6"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
                 {observedText && (
-                  <span className="tabular-nums text-[10.5px] font-medium text-muted">
+                  <span className="whitespace-nowrap tabular-nums text-[10.5px] font-medium text-muted">
                     {t('dipml.live.observedAt', { time: observedText })}
                   </span>
                 )}
@@ -305,10 +320,10 @@ export function LiveContextPill({
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[13px] font-bold text-ink">
-                      {weather.areaName || 'Jakarta'}
+                      {weather.areaName || 'Jakarta Pusat'}
                     </span>
                     {weather.tempC !== null && Number.isFinite(weather.tempC) && (
-                      <span className="tabular-nums font-mono-code text-[13px] font-bold text-ink">
+                      <span className="font-num text-[14px] font-bold text-ink">
                         {Math.round(weather.tempC)}°C
                       </span>
                     )}
@@ -380,9 +395,7 @@ export function LiveContextPill({
                 aria-checked={autoLiveRain}
                 aria-label={t('dipml.live.autoRainLabel')}
                 onClick={() => onToggleAutoLiveRain(!autoLiveRain)}
-                className={`relative inline-flex h-[44px] w-[52px] shrink-0 items-center justify-center rounded-full lg:h-7 lg:w-12 ${
-                  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
-                }`}
+                className="relative inline-flex h-[44px] w-[52px] shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent lg:h-7 lg:w-12"
               >
                 <span
                   aria-hidden="true"
@@ -399,24 +412,10 @@ export function LiveContextPill({
               </button>
             </div>
 
-            {/* Refresh + credits */}
-            <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5">
-              <p className="min-w-0 text-[10.5px] leading-snug text-muted">
-                {t('dipml.live.credits')}
-              </p>
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={loading}
-                className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[10px] border border-line-strong bg-paper px-3 text-[12px] font-semibold text-ink transition-colors hover:bg-surface disabled:opacity-60 lg:min-h-[32px] lg:px-2.5"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>{loading ? t('dipml.live.refreshing') : t('dipml.live.refresh')}</span>
-              </button>
-            </div>
+            {/* Credits footer (single clean muted line) */}
+            <p className="border-t border-line pt-2 text-[10.5px] leading-snug text-muted">
+              {t('dipml.live.credits')}
+            </p>
           </div>,
           document.body,
         )}

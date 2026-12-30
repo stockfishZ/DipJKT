@@ -1191,15 +1191,6 @@ export default function App() {
                       ? 'target'
                       : 'none';
 
-              const shimmerTarget: 'origin' | 'destination' | null =
-                pinDropTarget !== null
-                  ? null
-                  : origin && !destination
-                    ? 'destination'
-                    : !origin && destination
-                      ? 'origin'
-                      : null;
-
               const bothSet = Boolean(origin && destination);
 
               return (
@@ -1384,19 +1375,6 @@ export default function App() {
                       </div>
                     </div>
                   </div>
-
-                  {/* Guided next-step prompt pill when exactly one endpoint is selected */}
-                  {shimmerTarget && (
-                    <div
-                      role="status"
-                      className="self-start rounded-full border border-accent/25 bg-card/96 px-3 py-1 text-[11.5px] font-semibold text-accent backdrop-blur-sm"
-                      style={{ boxShadow: 'var(--shadow-float)' }}
-                    >
-                      {shimmerTarget === 'destination'
-                        ? t('search.nextStepTarget')
-                        : t('search.nextStepOrigin')}
-                    </div>
-                  )}
 
                   {/* Compact live context & departure time strip while idle on mobile */}
                   {!hasBothEndpoints && (

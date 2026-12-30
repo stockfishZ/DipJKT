@@ -376,7 +376,7 @@
       "floodCount_other": "{{count}} flood reports",
       "floodShort_one": "{{count}} flood",
       "floodShort_other": "{{count}} floods",
-      "popoverTitle": "Live Jakarta context",
+      "popoverTitle": "Live Jakarta weather",
       "weatherSection": "Weather",
       "humidity": "Humidity {{pct}}%",
       "observedAt": "Observed {{time}}",
@@ -441,7 +441,17 @@
       "floodNote": "PetaBencana flood zone nearby ({{severity}}). Extra buffer added to road legs.",
       "footer": "Historical estimates from 2025-26 road data (weekdays/weekends modeled from citywide pattern) + live BMKG/PetaBencana when online. Non-commercial.",
       "perLegTitle": "By leg",
-      "railImmuneShort": "Rail skips road traffic"
+      "railImmuneShort": "Rail skips road traffic",
+      "compactNote": "Times include typical traffic & live weather/flood updates. Some smaller roads use area estimates."
+    },
+    "step": {
+      "trafficDelay": "+{{min}} min from traffic",
+      "rainTrafficDelay": "+{{min}} min from rain & traffic",
+      "floodDelay": "+{{min}} min · flood reported nearby",
+      "floodNearby": "Flood reported nearby",
+      "ggHours": "Ganjil-Genap hours",
+      "cfdDetour": "Car Free Day detour",
+      "railClear": "Not affected by traffic"
     }
   },
   "common": {

@@ -376,7 +376,7 @@
       "floodCount_other": "{{count}} laporan banjir",
       "floodShort_one": "{{count}} banjir",
       "floodShort_other": "{{count}} banjir",
-      "popoverTitle": "Konteks Jakarta langsung",
+      "popoverTitle": "Cuaca Jakarta langsung",
       "weatherSection": "Cuaca",
       "humidity": "Kelembapan {{pct}}%",
       "observedAt": "Terpantau {{time}}",
@@ -441,7 +441,17 @@
       "floodNote": "Area banjir PetaBencana di sekitar ({{severity}}). Jeda ekstra ditambahkan ke jalur jalan.",
       "footer": "Estimasi historis dari data jalan 2025-26 (hari kerja/akhir pekan dimodelkan dari pola kota) + BMKG/PetaBencana langsung saat online. Non-komersial.",
       "perLegTitle": "Per tahap",
-      "railImmuneShort": "Kereta melewati macet"
+      "railImmuneShort": "Kereta melewati macet",
+      "compactNote": "Waktu sudah termasuk pola macet serta info cuaca/banjir langsung. Sebagian jalan kecil memakai estimasi area."
+    },
+    "step": {
+      "trafficDelay": "+{{min}} mnt karena macet",
+      "rainTrafficDelay": "+{{min}} mnt karena hujan & macet",
+      "floodDelay": "+{{min}} mnt · laporan banjir di sekitar",
+      "floodNearby": "Laporan banjir di sekitar",
+      "ggHours": "Jam Ganjil-Genap",
+      "cfdDetour": "Pengalihan Car Free Day",
+      "railClear": "Tidak kena macet"
     }
   },
   "common": {

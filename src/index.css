@@ -79,6 +79,7 @@
   /* Type & rhythm tokens */
   --font-display: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-text: "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-num: "Plus Jakarta Sans", "Manrope", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Radii (soft civic hardware feel) */
@@ -143,10 +144,17 @@
   }
 
   /* Focus ring: crisp, instant, zero animation (taste-skill motion.md) */
-  :focus-visible {
+  :focus-visible:not(.dip-bare-input) {
     outline: 2px solid var(--p-action);
     outline-offset: 2px;
     transition: none !important;
+  }
+
+  .dip-bare-input:focus,
+  .dip-bare-input:focus-visible {
+    outline: none !important;
+    box-shadow: none !important;
+    border-color: transparent !important;
   }
 
   button,
@@ -167,6 +175,12 @@
 /* Utilities */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.font-num {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  font-synthesis-weight: none;
 }
 
 .font-mono-code {

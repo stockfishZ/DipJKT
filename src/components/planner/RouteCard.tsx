@@ -101,19 +101,19 @@ export function RouteCard({
           : 'border-line bg-card hover:border-line-strong'
       }`}
     >
-      {/* Row 1: Duration & Fare (tabular-nums) */}
+      {/* Row 1: Hero Time & Price (Plus Jakarta Sans tabular-nums) */}
       <div className="flex items-baseline justify-between gap-3">
-        <div className="flex items-baseline gap-1.5">
-          <span className="tabular-nums text-[19px] font-bold leading-none tracking-[-0.02em] text-ink">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <span className="font-num text-[24px] font-extrabold leading-none tracking-[-0.03em] text-ink">
             {durationText}
           </span>
-          <span className="text-[12.5px] font-medium text-muted">
+          <span className="text-[13px] font-semibold text-muted">
             {t('routeCard.minUnit')}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="tabular-nums font-mono-code text-[13.5px] font-semibold tracking-tight text-ink">
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="font-num text-[16px] font-bold leading-none tracking-[-0.02em] text-ink">
             {fareText}
           </span>
           <ChevronRight

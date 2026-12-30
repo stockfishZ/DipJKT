@@ -1162,13 +1162,12 @@ function evaluateCandidate(
 
   let score = avgDur * 1.35 + avgFare / 2000 + stats.totalWalkMeters / 210 + stats.transfers * 6;
 
-  // Keep DipJKT transit-first on normal daytime trips while letting direct ojol win for hurry/night/rain+bags
-  if (
-    isDirectOjol &&
-    !conditions.has('inHurry') &&
-    !afterHours &&
-    !(conditions.has('raining') && conditions.has('heavyBags'))
-  ) {
+  const hasConditions = conditions.size > 0;
+
+  // Keep DipJKT transit-first on normal daytime trips with no active conditions;
+  // when real-world conditions (rain, hurry, heavy bags, avoid crowds) are active,
+  // drop the transit-first bias so condition-optimal options compete fairly.
+  if (isDirectOjol && !hasConditions && !afterHours) {
     score += 18;
   }
 
@@ -1188,18 +1187,22 @@ function evaluateCandidate(
     const touchesCrowded = legs.some(
       (l) => CROWDED_HUB_NAMES.has(l.fromName) || CROWDED_HUB_NAMES.has(l.toName),
     );
-    score += (touchesCrowded ? 22 : 0) + stats.transfers * 9;
+    score += (touchesCrowded ? 38 : 0) + stats.transfers * 14 + (usesMikro ? 12 : 0) + (isDirectOjol ? -8 : 0);
   }
   if (afterHours && closedLegs.length === 0) {
     score -= 20;
   }
 
-  // Penalize violations clearly so transit alternatives outrank explicitly disabled modes or closed lines
+  // Keep saved preference violations honest in `violations`/`tier`, but soften their
+  // ranking penalty sharply when active trip conditions are toggled so immediate
+  // conditions (rain, hurry, heavy bags, crowds) strictly win over saved preferences.
+  const prefPenaltyScale = hasConditions ? PREF_PENALTY_SCALE_WITH_CONDITIONS : 1.0;
   for (const v of violations) {
     if (v.rule === 'nightService') score += 140;
-    else if (v.rule === 'ojolMoto' || v.rule === 'ojolCar') score += 95;
-    else if (v.severity === 'hard') score += 45;
-    else score += 18;
+    else if (v.rule === 'conditionConflict') continue;
+    else if (v.rule === 'ojolMoto' || v.rule === 'ojolCar') score += 95 * prefPenaltyScale;
+    else if (v.severity === 'hard') score += 45 * prefPenaltyScale;
+    else score += 18 * prefPenaltyScale;
   }
 
   // Contextual summary note (honest microcopy)
@@ -1317,6 +1320,34 @@ const TIER_ORDER: Record<RouteTier, number> = {
   close_alternative: 1,
   fallback: 2,
 };
+
+const PREF_PENALTY_SCALE_WITH_CONDITIONS = 0.15;
+
+function isClosedRoute(r: RouteOption): number {
+  return r.violations.some((v) => v.rule === 'nightService') ? 1 : 0;
+}
+
+function conditionConflictLevel(r: RouteOption): number {
+  let level = 0;
+  for (const v of r.violations) {
+    if (v.rule !== 'conditionConflict') continue;
+    if (v.severity === 'hard') return 2;
+    level = 1;
+  }
+  return level;
+}
+
+function compareRoutes(a: RouteOption, b: RouteOption, hasConditions: boolean): number {
+  if (hasConditions) {
+    return (
+      isClosedRoute(a) - isClosedRoute(b) ||
+      conditionConflictLevel(a) - conditionConflictLevel(b) ||
+      a.score - b.score ||
+      TIER_ORDER[a.tier] - TIER_ORDER[b.tier]
+    );
+  }
+  return TIER_ORDER[a.tier] - TIER_ORDER[b.tier] || a.score - b.score;
+}
 
 /**
  * Main personalized multimodal routing entrypoint.
@@ -1533,8 +1564,9 @@ export function routeTrip(request: RouteRequest): RouteResponse {
     }
   }
 
-  const allRoutes = Array.from(dedup.values()).sort(
-    (a, b) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier] || a.score - b.score,
+  const hasConditions = conditions.size > 0;
+  const allRoutes = Array.from(dedup.values()).sort((a, b) =>
+    compareRoutes(a, b, hasConditions),
   );
 
   // Pick a diverse set of up to MAX_RETURNED_ROUTES: keep best transit, best ojol-bridge, and up to 1 direct ojol
@@ -1544,9 +1576,19 @@ export function routeTrip(request: RouteRequest): RouteResponse {
     selected.push(opt);
   };
 
-  // Top best_match routes first
-  for (const r of allRoutes.filter((x) => x.tier === 'best_match').slice(0, 5)) {
-    addUnique(r);
+  if (hasConditions) {
+    // Condition-first: always preserve the top 5 condition-ranked routes even if they bend saved preferences.
+    for (const r of allRoutes.slice(0, 5)) {
+      addUnique(r);
+    }
+    if (conditions.has('raining') || conditions.has('heavyBags')) {
+      addUnique(allRoutes.find((r) => r.id === 'route-ojol-car-direct'));
+    }
+  } else {
+    // Top best_match routes first
+    for (const r of allRoutes.filter((x) => x.tier === 'best_match').slice(0, 5)) {
+      addUnique(r);
+    }
   }
   // Ensure at least 1 pure public-transit route is represented when available
   addUnique(
@@ -1564,13 +1606,13 @@ export function routeTrip(request: RouteRequest): RouteResponse {
         r.legs.some((l) => l.mode !== 'walk' && l.mode !== 'ojol_moto' && l.mode !== 'ojol_car'),
     ),
   );
-  // Fill remaining slots by tier & score
+  // Fill remaining slots by tier/condition order & score
   for (const r of allRoutes) {
     if (selected.length >= MAX_RETURNED_ROUTES) break;
     addUnique(r);
   }
 
-  selected.sort((a, b) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier] || a.score - b.score);
+  selected.sort((a, b) => compareRoutes(a, b, hasConditions));
   assignTags(selected);
 
   return {

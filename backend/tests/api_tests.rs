@@ -763,3 +763,65 @@ async fn context_fallback_and_dipml_route_fields() {
     assert_eq!(enriched_car["dipml"]["rainAdjusted"], true);
     assert_eq!(enriched_car["dipml"]["floodSeverity"], "moderate");
 }
+
+#[tokio::test]
+async fn conditions_override_saved_preferences_with_honest_violations() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, _) = test_state(&dir.path().join("dipjkt.db"), None);
+    let app = build_app(state);
+
+    let tight_prefs = json!({
+        "maxWalkMeters": 400,
+        "allowOjolMoto": true,
+        "allowOjolCar": true,
+        "maxBudgetIdr": 10000,
+        "maxTransfers": 0
+    });
+
+    // Raining overrides tight maxBudget+maxTransfers on Thamrin City -> Blok M (GoCar+MRT ranks #1 honestly labeled fallback)
+    let rain_req = json!({
+        "origin": { "label": "Thamrin City", "coord": [106.8172, -6.1945] },
+        "destination": { "label": "Blok M", "coord": [106.7981, -6.2445] },
+        "preferences": tight_prefs,
+        "conditions": ["raining"],
+        "dayOfWeek": 2,
+        "departureHour": 18,
+        "useLiveContext": false
+    });
+    let (status, _, rain_body) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(rain_req.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let top_rain = &rain_body["routes"][0];
+    assert!(top_rain["legs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["mode"] == "mrt"));
+    assert_eq!(top_rain["tier"], "fallback");
+    assert!(!top_rain["violations"].as_array().unwrap().is_empty());
+
+    // Heavy bags overrides tight maxBudget=Rp10k on Tanah Abang -> Kuningan (GoCar ranks #1)
+    let bags_req = json!({
+        "origin": { "label": "Tanah Abang", "coord": [106.8108, -6.1856] },
+        "destination": { "label": "Kuningan", "coord": [106.8295, -6.2248] },
+        "preferences": tight_prefs,
+        "conditions": ["heavyBags"],
+        "dayOfWeek": 2,
+        "departureHour": 18,
+        "useLiveContext": false
+    });
+    let (status, _, bags_body) =
+        send_json(app, Method::POST, "/api/route", Some(bags_req.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bags_body["routes"][0]["id"], "route-ojol-car-direct");
+    assert!(bags_body["routes"][0]["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["rule"] == "maxBudget"));
+}

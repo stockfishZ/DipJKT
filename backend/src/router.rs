@@ -24,6 +24,7 @@ const MAX_WALK_ACCESS_M: f64 = 2200.0;
 const OJOL_BRIDGE_THRESHOLD_M: f64 = 260.0;
 const OJOL_HUB_RADIUS_M: f64 = 6800.0;
 const MAX_RETURNED_ROUTES: usize = 8;
+const PREF_PENALTY_SCALE_WITH_CONDITIONS: f64 = 0.15;
 
 /// Jakarta timezone offset: WIB = UTC+7.
 const WIB_OFFSET_SECS: u64 = 7 * 3600;
@@ -1676,12 +1677,12 @@ fn evaluate_candidate(
         + (stats.total_walk_meters as f64) / 210.0
         + (stats.transfers as f64) * 6.0;
 
-    if is_direct_ojol
-        && !conditions.contains(&ConditionId::InHurry)
-        && !after_hours
-        && !(conditions.contains(&ConditionId::Raining)
-            && conditions.contains(&ConditionId::HeavyBags))
-    {
+    let has_conditions = !conditions.is_empty();
+
+    // Keep DipJKT transit-first on normal daytime trips with no active conditions;
+    // when real-world conditions (rain, hurry, heavy bags, avoid crowds) are active,
+    // drop the transit-first bias so condition-optimal options compete fairly.
+    if is_direct_ojol && !has_conditions && !after_hours {
         score += 18.0;
     }
 
@@ -1714,18 +1715,30 @@ fn evaluate_candidate(
                     .is_some_and(|st| l.from_name == st.name || l.to_name == st.name)
             })
         });
-        score += if touches_crowded { 22.0 } else { 0.0 } + (stats.transfers as f64) * 9.0;
+        score += if touches_crowded { 38.0 } else { 0.0 }
+            + (stats.transfers as f64) * 14.0
+            + if uses_mikro { 12.0 } else { 0.0 }
+            + if is_direct_ojol { -8.0 } else { 0.0 };
     }
     if after_hours && closed_legs.is_empty() {
         score -= 20.0;
     }
 
+    // Keep saved preference violations honest in `violations`/`tier`, but soften their
+    // ranking penalty sharply when active trip conditions are toggled so immediate
+    // conditions (rain, hurry, heavy bags, crowds) strictly win over saved preferences.
+    let pref_penalty_scale = if has_conditions {
+        PREF_PENALTY_SCALE_WITH_CONDITIONS
+    } else {
+        1.0
+    };
     for v in &violations {
         match v.rule {
             RuleKey::NightService => score += 140.0,
-            RuleKey::OjolMoto | RuleKey::OjolCar => score += 95.0,
-            _ if v.severity == RuleSeverity::Hard => score += 45.0,
-            _ => score += 18.0,
+            RuleKey::ConditionConflict => continue,
+            RuleKey::OjolMoto | RuleKey::OjolCar => score += 95.0 * pref_penalty_scale,
+            _ if v.severity == RuleSeverity::Hard => score += 45.0 * pref_penalty_scale,
+            _ => score += 18.0 * pref_penalty_scale,
         }
     }
 
@@ -1874,11 +1887,37 @@ fn tier_order(tier: RouteTier) -> u8 {
     }
 }
 
-fn sort_routes(routes: &mut [RouteOption]) {
+fn is_closed_route(r: &RouteOption) -> u8 {
+    u8::from(r.violations.iter().any(|v| v.rule == RuleKey::NightService))
+}
+
+fn condition_conflict_level(r: &RouteOption) -> u8 {
+    let mut level = 0u8;
+    for v in &r.violations {
+        if v.rule != RuleKey::ConditionConflict {
+            continue;
+        }
+        if v.severity == RuleSeverity::Hard {
+            return 2;
+        }
+        level = 1;
+    }
+    level
+}
+
+fn sort_routes(routes: &mut [RouteOption], has_conditions: bool) {
     routes.sort_by(|a, b| {
-        tier_order(a.tier)
-            .cmp(&tier_order(b.tier))
-            .then_with(|| a.score.total_cmp(&b.score))
+        if has_conditions {
+            is_closed_route(a)
+                .cmp(&is_closed_route(b))
+                .then_with(|| condition_conflict_level(a).cmp(&condition_conflict_level(b)))
+                .then_with(|| a.score.total_cmp(&b.score))
+                .then_with(|| tier_order(a.tier).cmp(&tier_order(b.tier)))
+        } else {
+            tier_order(a.tier)
+                .cmp(&tier_order(b.tier))
+                .then_with(|| a.score.total_cmp(&b.score))
+        }
     });
 }
 
@@ -2275,11 +2314,12 @@ pub fn route_trip_with_dipml(
         }
     }
 
+    let has_conditions = !conditions.is_empty();
     let mut all_routes: Vec<RouteOption> = sig_order
         .into_iter()
         .filter_map(|sig| dedup.remove(&sig))
         .collect();
-    sort_routes(&mut all_routes);
+    sort_routes(&mut all_routes, has_conditions);
 
     // Select diverse top routes up to MAX_RETURNED_ROUTES
     let mut selected: Vec<RouteOption> = Vec::new();
@@ -2289,12 +2329,26 @@ pub fn route_trip_with_dipml(
         }
     };
 
-    for r in all_routes
-        .iter()
-        .filter(|x| x.tier == RouteTier::BestMatch)
-        .take(5)
-    {
-        push_unique(&mut selected, r);
+    if has_conditions {
+        // Condition-first: always preserve the top 5 condition-ranked routes even if they bend saved preferences.
+        for r in all_routes.iter().take(5) {
+            push_unique(&mut selected, r);
+        }
+        if conditions.contains(&ConditionId::Raining)
+            || conditions.contains(&ConditionId::HeavyBags)
+        {
+            if let Some(direct_car) = all_routes.iter().find(|r| r.id == "route-ojol-car-direct") {
+                push_unique(&mut selected, direct_car);
+            }
+        }
+    } else {
+        for r in all_routes
+            .iter()
+            .filter(|x| x.tier == RouteTier::BestMatch)
+            .take(5)
+        {
+            push_unique(&mut selected, r);
+        }
     }
 
     if let Some(pure_transit) = all_routes.iter().find(|r| {
@@ -2323,7 +2377,7 @@ pub fn route_trip_with_dipml(
         push_unique(&mut selected, r);
     }
 
-    sort_routes(&mut selected);
+    sort_routes(&mut selected, has_conditions);
     assign_tags(&mut selected);
 
     Ok(RouteResponse {
@@ -3017,5 +3071,155 @@ mod tests {
             0,
         );
         assert_eq!(jak37_eval.dipml.confidence, TrafficConfidence::AreaEstimate);
+    }
+
+    #[test]
+    fn active_conditions_outrank_conflicting_saved_preferences() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
+        let graph = RoutingGraph::build(&net);
+        let dipml = DipmlTraffic::load_from_dir(&data_dir).expect("load dipml traffic");
+
+        let tight_prefs = Preferences {
+            max_walk_meters: 400,
+            allow_ojol_moto: true,
+            allow_ojol_car: true,
+            max_budget_idr: Some(10_000),
+            max_transfers: Some(0),
+        };
+        let make_req = |origin: Coord,
+                        dest: Coord,
+                        prefs: Preferences,
+                        conditions: Vec<ConditionId>| RouteRequest {
+            origin: RouteEndpoint {
+                label: "Origin".to_string(),
+                coord: origin,
+                place_id: None,
+                is_pin_drop: None,
+            },
+            destination: RouteEndpoint {
+                label: "Dest".to_string(),
+                coord: dest,
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: prefs,
+            conditions,
+            day_of_week: Some(2),
+            departure_hour: Some(18.0),
+            use_live_context: Some(false),
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: None,
+        };
+
+        let thamrin_city = [106.8172, -6.1945];
+        let blok_m = [106.7981, -6.2445];
+        let gi = [106.8208, -6.1950];
+        let kota_tua = [106.8133, -6.1352];
+        let kemang = [106.8146, -6.2607];
+        let tanah_abang = [106.8108, -6.1856];
+        let kuningan = [106.8295, -6.2248];
+
+        // 1. Thamrin City -> Blok M: baseline GoRide; raining/heavyBags/inHurry flip to MRT hybrid even bending maxBudget+maxTransfers
+        let base_tb = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(thamrin_city, blok_m, tight_prefs.clone(), vec![]),
+        )
+        .expect("base thamrin-blokm");
+        assert_eq!(base_tb.routes[0].id, "route-ojol-moto-direct");
+        for cond in [
+            ConditionId::Raining,
+            ConditionId::HeavyBags,
+            ConditionId::InHurry,
+        ] {
+            let res = route_trip_with_dipml(
+                &net,
+                &graph,
+                &dipml,
+                &make_req(thamrin_city, blok_m, tight_prefs.clone(), vec![cond]),
+            )
+            .expect("cond thamrin-blokm");
+            assert!(
+                res.routes[0]
+                    .legs
+                    .iter()
+                    .any(|l| l.mode == TransitMode::Mrt),
+                "expected {cond:?} to rank MRT hybrid #1 on Thamrin City->Blok M, got {} ({:?})",
+                res.routes[0].id,
+                res.routes[0].violations
+            );
+            assert!(
+                !res.routes[0].violations.is_empty(),
+                "expected honest violation preserved for {cond:?}"
+            );
+        }
+
+        // 2. GI -> Kota Tua: Avoid crowds ranks direct GoRide #1 despite maxBudget=Rp10k
+        let avoid_gk = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(
+                gi,
+                kota_tua,
+                tight_prefs.clone(),
+                vec![ConditionId::AvoidCrowds],
+            ),
+        )
+        .expect("avoid crowds gi-kotatua");
+        assert_eq!(avoid_gk.routes[0].id, "route-ojol-moto-direct");
+        assert!(avoid_gk.routes[0]
+            .violations
+            .iter()
+            .any(|v| v.rule == RuleKey::MaxBudget));
+
+        // 3. Kemang -> GI: Raining + InHurry + allowOjolCar=false still emits honest conflict note & car option
+        let mut no_car = tight_prefs.clone();
+        no_car.allow_ojol_car = false;
+        let rain_kg = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(
+                kemang,
+                gi,
+                no_car,
+                vec![ConditionId::Raining, ConditionId::InHurry],
+            ),
+        )
+        .expect("rain kemang-gi");
+        assert!(!rain_kg.conflict_notes.is_empty());
+        assert!(rain_kg
+            .routes
+            .iter()
+            .any(|r| r.id == "route-ojol-car-direct"));
+        assert!(rain_kg.routes[0]
+            .violations
+            .iter()
+            .any(|v| v.rule == RuleKey::OjolCar));
+
+        // 4. Tanah Abang -> Kuningan: Heavy bags promotes GoCar over cheap/0-xfer transit
+        let bags_tk = route_trip_with_dipml(
+            &net,
+            &graph,
+            &dipml,
+            &make_req(
+                tanah_abang,
+                kuningan,
+                tight_prefs,
+                vec![ConditionId::HeavyBags],
+            ),
+        )
+        .expect("heavyBags ta-kuningan");
+        assert_eq!(bags_tk.routes[0].id, "route-ojol-car-direct");
+        assert!(bags_tk.routes[0]
+            .violations
+            .iter()
+            .any(|v| v.rule == RuleKey::MaxBudget));
     }
 }
