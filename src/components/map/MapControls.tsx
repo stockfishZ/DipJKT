@@ -33,6 +33,8 @@ export interface MapControlsProps {
   onRetryTiles?: () => void;
   lineCount?: number;
   stopCount?: number;
+  /** Calm arrival Home mode: fades out and disables all map controls/legends/info. */
+  homeMode?: boolean;
 }
 
 function MapControlsComponent({
@@ -49,6 +51,7 @@ function MapControlsComponent({
   onRetryTiles,
   lineCount,
   stopCount,
+  homeMode = false,
 }: MapControlsProps) {
   const { t, i18n } = useTranslation();
   const localeTag = i18n.language === 'id' ? 'id-ID' : 'en-US';
@@ -105,6 +108,13 @@ function MapControlsComponent({
     };
   }, [legendOpen, infoOpen]);
 
+  useEffect(() => {
+    if (homeMode) {
+      setLegendOpen(false);
+      setInfoOpen(false);
+    }
+  }, [homeMode]);
+
   const cssVars = {
     '--dip-map-left': `${Math.max(0, leftInsetPx)}px`,
     '--dip-map-bottom': `${Math.max(0, bottomInsetPx)}px`,
@@ -113,11 +123,20 @@ function MapControlsComponent({
   const isSheetCoveringScreen = bottomInsetPx > 460;
 
   return (
-    <div style={cssVars} className="pointer-events-none absolute inset-0 z-10">
+    <div
+      style={cssVars}
+      aria-hidden={homeMode || undefined}
+      inert={homeMode}
+      className={`pointer-events-none absolute inset-0 z-10 transition-opacity duration-300 ${
+        homeMode ? 'opacity-0' : 'opacity-100'
+      }`}
+    >
       {/* Mode filter pills — aligned cleanly along bottom without overlapping right button stack */}
       <div
-        className={`pointer-events-auto absolute transition-opacity duration-200 max-lg:left-3 max-lg:right-[68px] max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:left-[calc(var(--dip-map-left)+16px)] lg:bottom-5 lg:right-16 ${
-          isSheetCoveringScreen ? 'max-lg:pointer-events-none max-lg:opacity-0' : 'opacity-100'
+        className={`absolute transition-opacity duration-200 max-lg:left-3 max-lg:right-[68px] max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:left-[calc(var(--dip-map-left)+16px)] lg:bottom-5 lg:right-16 ${
+          homeMode || isSheetCoveringScreen
+            ? 'pointer-events-none max-lg:opacity-0'
+            : 'pointer-events-auto opacity-100'
         }`}
       >
         <div
@@ -387,8 +406,10 @@ function MapControlsComponent({
 
       {/* Right-side compact map action buttons (Small Info, Legend, GPS, Reset Jakarta, Zoom +/-) */}
       <div
-        className={`pointer-events-auto absolute right-3 flex flex-col items-center gap-2 transition-opacity duration-200 max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:right-3.5 lg:bottom-5 ${
-          isSheetCoveringScreen ? 'max-lg:pointer-events-none max-lg:opacity-0' : 'opacity-100'
+        className={`absolute right-3 flex flex-col items-center gap-2 transition-opacity duration-200 max-lg:bottom-[calc(var(--dip-map-bottom)+12px)] lg:right-3.5 lg:bottom-5 ${
+          homeMode || isSheetCoveringScreen
+            ? 'pointer-events-none max-lg:opacity-0'
+            : 'pointer-events-auto opacity-100'
         }`}
       >
         {/* Understated small info button for map source */}
@@ -510,7 +531,7 @@ function MapControlsComponent({
       </div>
 
       {/* Subtle status pill when schematic fallback is active */}
-      {isSchematicMode && (
+      {!homeMode && isSchematicMode && (
         <div className="pointer-events-auto absolute max-lg:left-3 max-lg:top-[156px] lg:left-[calc(var(--dip-map-left)+16px)] lg:top-4">
           <div
             title={t('map.fallbackMapNotice')}

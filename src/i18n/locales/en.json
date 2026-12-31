@@ -21,7 +21,12 @@
     "expandPanel": "Show panel",
     "close": "Close",
     "back": "Back",
+    "backToHome": "Back to home",
     "menu": "Menu"
+  },
+  "home": {
+    "exploreMap": "Explore map",
+    "exploreMapAria": "Explore the interactive Jakarta transit map"
   },
   "modes": {
     "walk": "Walk",

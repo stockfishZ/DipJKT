@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Map as MapIcon,
   MapPinned,
   PanelLeftClose,
   PanelLeftOpen,
@@ -213,6 +214,17 @@ export default function App() {
   const [pinDropTarget, setPinDropTarget] = useState<'origin' | 'destination' | null>(null);
 
   // Chrome & modal state
+  const [viewMode, setViewMode] = useState<'home' | 'map'>('home');
+  const [isMorphing, setIsMorphing] = useState(false);
+  const logoRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const capsuleRef = useRef<HTMLDivElement | null>(null);
+  const flipSnapshotRef = useRef<{
+    logo?: DOMRect;
+    title?: DOMRect;
+    capsule?: DOMRect;
+  } | null>(null);
+  const morphTimerRef = useRef<number | null>(null);
   const [panelOpen, setPanelOpen] = useState(true);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileSearchFocus, setMobileSearchFocus] = useState<'origin' | 'destination' | null>(null);
@@ -246,8 +258,98 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (morphTimerRef.current) window.clearTimeout(morphTimerRef.current);
     };
   }, []);
+
+  const transitionViewMode = useCallback(
+    (next: 'home' | 'map', after?: () => void) => {
+      if (next === viewMode) {
+        after?.();
+        return;
+      }
+      const reduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!reduced) {
+        flipSnapshotRef.current = {
+          logo: logoRef.current?.getBoundingClientRect(),
+          title: titleRef.current?.getBoundingClientRect(),
+          capsule: capsuleRef.current?.getBoundingClientRect(),
+        };
+        setIsMorphing(true);
+      } else {
+        flipSnapshotRef.current = null;
+      }
+      after?.();
+      setViewMode(next);
+    },
+    [viewMode],
+  );
+
+  // GPU-only FLIP glide (translate3d + scale, transform-origin: top left) across Home <-> Map
+  useLayoutEffect(() => {
+    const snap = flipSnapshotRef.current;
+    flipSnapshotRef.current = null;
+    if (!snap) return;
+
+    const pairs: Array<{ el: HTMLElement | null; first?: DOMRect; uniform?: boolean }> = [
+      { el: logoRef.current, first: snap.logo, uniform: true },
+      { el: titleRef.current, first: snap.title, uniform: true },
+      { el: capsuleRef.current, first: snap.capsule, uniform: false },
+    ];
+
+    const active: HTMLElement[] = [];
+    for (const { el, first, uniform } of pairs) {
+      if (!el || !first || first.width === 0 || first.height === 0) continue;
+      const last = el.getBoundingClientRect();
+      if (last.width === 0 || last.height === 0) continue;
+      const dx = first.left - last.left;
+      const dy = first.top - last.top;
+      const sx = uniform ? first.height / last.height : first.width / last.width;
+      const sy = first.height / last.height;
+      el.style.transformOrigin = 'top left';
+      el.style.willChange = 'transform';
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+      active.push(el);
+    }
+
+    if (active.length === 0) {
+      setIsMorphing(false);
+      return;
+    }
+
+    // Force single synchronous layout commit so inverted transforms register before animating
+    void document.body.offsetHeight;
+
+    for (const el of active) {
+      el.style.transition = 'transform 500ms cubic-bezier(0.22, 1, 0.36, 1)';
+      el.style.transform = 'none';
+    }
+
+    if (morphTimerRef.current) window.clearTimeout(morphTimerRef.current);
+    morphTimerRef.current = window.setTimeout(() => {
+      for (const el of active) {
+        el.style.transform = '';
+        el.style.transition = '';
+        el.style.willChange = '';
+        el.style.transformOrigin = '';
+      }
+      setIsMorphing(false);
+      morphTimerRef.current = null;
+    }, 540);
+  }, [viewMode]);
+
+  const handleGoHome = useCallback(() => {
+    transitionViewMode('home', () => {
+      setDetailRouteId(null);
+      setPinDropTarget(null);
+      setMobileSearchOpen(false);
+      setSearchCloseSignal((n) => n + 1);
+      if (isDesktop && !panelOpen) setPanelOpen(true);
+    });
+  }, [transitionViewMode, isDesktop, panelOpen]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -356,6 +458,8 @@ export default function App() {
     return ids;
   }, [origin, destination, origPreferredKota, destPreferredKota]);
 
+  const routeKecamatanKey = routeKecamatanIds ? routeKecamatanIds.join(',') : '';
+
   // Fetch free live BMKG weather + PetaBencana flood context on mount & every 15 min
   const handleRefreshLiveContext = useCallback(() => {
     setLiveContextLoading(true);
@@ -406,19 +510,33 @@ export default function App() {
   }, [isOffline]);
 
   // On-demand exact kecamatan weather refresh when origin & destination pins change (cached per ADM4)
+  const routeEndpointsRef = useRef<{ origin: RouteEndpoint | null; destination: RouteEndpoint | null; kecIds: string[] | undefined }>({
+    origin,
+    destination,
+    kecIds: routeKecamatanIds,
+  });
+  routeEndpointsRef.current = { origin, destination, kecIds: routeKecamatanIds };
+
+  const origLngVal = origin?.coord?.[0];
+  const origLatVal = origin?.coord?.[1];
+  const destLngVal = destination?.coord?.[0];
+  const destLatVal = destination?.coord?.[1];
+
   useEffect(() => {
-    if (isOffline || !origin || !destination) return;
+    if (isOffline || origLatVal === undefined || origLngVal === undefined || destLatVal === undefined || destLngVal === undefined) {
+      return;
+    }
     const controller = new AbortController();
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setLiveContextLoading(true);
       void fetchLiveContext({
         signal: controller.signal,
-        origLat: origin.coord[1],
-        origLng: origin.coord[0],
-        destLat: destination.coord[1],
-        destLng: destination.coord[0],
-        kecamatanIds: routeKecamatanIds,
+        origLat: origLatVal,
+        origLng: origLngVal,
+        destLat: destLatVal,
+        destLng: destLngVal,
+        kecamatanIds: routeEndpointsRef.current.kecIds,
       })
         .then((ctx) => {
           if (!cancelled) setLiveContext(ctx);
@@ -433,14 +551,7 @@ export default function App() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [
-    isOffline,
-    origin?.coord?.[0],
-    origin?.coord?.[1],
-    destination?.coord?.[0],
-    destination?.coord?.[1],
-    routeKecamatanIds,
-  ]);
+  }, [isOffline, origLngVal, origLatVal, destLngVal, destLatVal, routeKecamatanKey]);
 
   const handleToggleAutoLiveRain = useCallback((next: boolean) => {
     setAutoLiveRain(next);
@@ -527,8 +638,23 @@ export default function App() {
     [activeAlerts],
   );
 
+  const livePayloadRef = useRef({
+    floodZones: activeFloodZones,
+    regions: activeRegions,
+    kecamatanWeather: activeKecamatanWeather,
+    alerts: activeAlerts,
+  });
+  livePayloadRef.current = {
+    floodZones: activeFloodZones,
+    regions: activeRegions,
+    kecamatanWeather: activeKecamatanWeather,
+    alerts: activeAlerts,
+  };
+
   useEffect(() => {
-    if (!origin || !destination || sameEndpoint) {
+    const curOrigin = routeEndpointsRef.current.origin;
+    const curDest = routeEndpointsRef.current.destination;
+    if (!curOrigin || !curDest || sameEndpoint) {
       setRouteResponse(null);
       setRouteErrorKind('none');
       setRouteLoading(false);
@@ -536,9 +662,10 @@ export default function App() {
       return;
     }
 
+    const live = livePayloadRef.current;
     const request: RouteRequest = {
-      origin,
-      destination,
+      origin: curOrigin,
+      destination: curDest,
       preferences,
       conditions,
       ...(selectedDayOfWeek !== null && selectedHour !== null
@@ -548,14 +675,14 @@ export default function App() {
       ...(liveRainAvailable
         ? { liveRain: liveRainFlag, liveHeavyRain: liveHeavyRainFlag }
         : {}),
-      ...(activeFloodZones.length > 0 ? { floodZones: activeFloodZones } : {}),
-      ...(activeRegions && Object.keys(activeRegions).length > 0
-        ? { regions: activeRegions }
+      ...(live.floodZones.length > 0 ? { floodZones: live.floodZones } : {}),
+      ...(live.regions && Object.keys(live.regions).length > 0
+        ? { regions: live.regions }
         : {}),
-      ...(activeKecamatanWeather && Object.keys(activeKecamatanWeather).length > 0
-        ? { kecamatanWeather: activeKecamatanWeather }
+      ...(live.kecamatanWeather && Object.keys(live.kecamatanWeather).length > 0
+        ? { kecamatanWeather: live.kecamatanWeather }
         : {}),
-      ...(activeAlerts.length > 0 ? { alerts: activeAlerts } : {}),
+      ...(live.alerts.length > 0 ? { alerts: live.alerts } : {}),
     };
 
     const runLocalFallback = () => {
@@ -626,8 +753,12 @@ export default function App() {
       controller.abort();
     };
   }, [
-    origin,
-    destination,
+    origLngVal,
+    origLatVal,
+    destLngVal,
+    destLatVal,
+    origin?.label,
+    destination?.label,
     sameEndpoint,
     preferences,
     conditions,
@@ -638,13 +769,9 @@ export default function App() {
     liveRainFlag,
     liveHeavyRainFlag,
     floodZonesKey,
-    activeFloodZones,
     regionsKey,
-    activeRegions,
     kecamatanWeatherKey,
-    activeKecamatanWeather,
     alertsKey,
-    activeAlerts,
     isOffline,
     isBackendOffline,
   ]);
@@ -780,14 +907,21 @@ export default function App() {
 
   const handleStartPinDrop = useCallback(
     (target: 'origin' | 'destination' | null) => {
-      setPinDropTarget(target);
-      if (target) {
-        setMobileSearchOpen(false);
-        setSearchCloseSignal((n) => n + 1);
-        if (!isDesktop) setSheetSnap('collapsed');
+      const apply = () => {
+        setPinDropTarget(target);
+        if (target) {
+          setMobileSearchOpen(false);
+          setSearchCloseSignal((n) => n + 1);
+          if (!isDesktop) setSheetSnap('collapsed');
+        }
+      };
+      if (target && viewMode === 'home') {
+        transitionViewMode('map', apply);
+      } else {
+        apply();
       }
     },
-    [isDesktop],
+    [isDesktop, viewMode, transitionViewMode],
   );
 
   const handleMapPick = useCallback(
@@ -1100,17 +1234,27 @@ export default function App() {
   );
 
   const hasBothEndpoints = Boolean(origin && destination);
+  const isHome = viewMode === 'home';
   const plannerResultsNode = renderPlannerResults();
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden bg-paper text-ink">
+    <div
+      data-morphing={isMorphing ? 'true' : undefined}
+      className="relative h-[100dvh] w-full overflow-hidden bg-paper text-ink"
+    >
       {/* Skip link for keyboard accessibility */}
       <a href="#planner-main" className="skip-link inline-flex min-h-[44px] items-center">
         {t('search.sectionTitle')}
       </a>
 
-      {/* Full-bleed interactive Jakarta transit map */}
-      <div className="absolute inset-0">
+      {/* Full-bleed interactive Jakarta transit map (stays mounted behind Home veil for 0ms cold start) */}
+      <div
+        className="absolute inset-0 origin-center transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+        style={{
+          transform: isHome ? 'scale(1.04)' : 'scale(1)',
+          willChange: isMorphing ? 'transform' : undefined,
+        }}
+      >
         <TransitMap
           lines={networkLines}
           stops={networkStops}
@@ -1124,14 +1268,126 @@ export default function App() {
           onSelectStopEndpoint={handleSelectStopEndpoint}
           onGpsLocate={() => handleUseGps(origin ? 'destination' : 'origin')}
           gpsStatus={gpsStatus}
-          leftInsetPx={isDesktop && panelOpen ? 452 : 0}
-          bottomInsetPx={isDesktop || !hasBothEndpoints ? 0 : currentSheetHeight}
+          leftInsetPx={isDesktop && panelOpen && !isHome ? 452 : 0}
+          bottomInsetPx={isDesktop || !hasBothEndpoints || isHome ? 0 : currentSheetHeight}
           floodZones={activeFloodZones}
+          homeMode={isHome}
         />
       </div>
 
-      {/* Offline status pill */}
-      {isOffline && (
+      {/* Calm frosted linen-harbour veil: static blur when idle on Home, opacity-only fade mid-morph for zero mobile lag */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-[5] transition-opacity duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+        style={{
+          opacity: isHome ? 1 : 0,
+          backdropFilter: isHome && !isMorphing ? 'blur(5px)' : 'none',
+          WebkitBackdropFilter: isHome && !isMorphing ? 'blur(5px)' : 'none',
+          background:
+            'radial-gradient(circle at 50% 42%, rgba(243, 241, 236, 0.84) 0%, rgba(243, 241, 236, 0.88) 55%, rgba(243, 241, 236, 0.93) 100%)',
+        }}
+      />
+
+      {/* ==================== CALM ARRIVAL HOME SCREEN ==================== */}
+      {isHome && (
+        <div
+          id="planner-main"
+          className="fixed inset-0 z-20 flex flex-col justify-between px-3"
+          style={{
+            paddingTop: 'max(20px, var(--safe-top))',
+            paddingBottom: 'max(20px, var(--safe-bottom))',
+          }}
+        >
+          <main className="mx-auto flex w-full max-w-[404px] flex-1 flex-col items-center justify-center gap-5 pb-4">
+            <div className="flex flex-col items-center gap-3">
+              <div ref={logoRef} className="inline-flex">
+                <DipBrandMark size={60} />
+              </div>
+              <h1
+                ref={titleRef}
+                className="w-fit text-[32px] font-bold leading-none tracking-[-0.03em] text-ink"
+              >
+                {t('brand.name')}
+              </h1>
+            </div>
+
+            <div className="relative z-30 w-full overflow-visible">
+              <SearchBar
+                variant="home"
+                capsuleRef={capsuleRef}
+                origin={origin}
+                destination={destination}
+                recentTrips={recentTrips}
+                pinDropTarget={pinDropTarget}
+                gpsStatus={gpsStatus}
+                gpsError={gpsError}
+                onSelectOrigin={(ep) => {
+                  if (ep && destination) {
+                    transitionViewMode('map', () => {
+                      setOrigin(ep);
+                      setDetailRouteId(null);
+                      if (!isDesktop) setSheetSnap('half');
+                    });
+                  } else {
+                    setOrigin(ep);
+                    setDetailRouteId(null);
+                  }
+                }}
+                onSelectDestination={(ep) => {
+                  if (ep && origin) {
+                    transitionViewMode('map', () => {
+                      setDestination(ep);
+                      setDetailRouteId(null);
+                      if (!isDesktop) setSheetSnap('half');
+                    });
+                  } else {
+                    setDestination(ep);
+                    setDetailRouteId(null);
+                  }
+                }}
+                onSwap={handleSwapEndpoints}
+                onSelectRecentTrip={(trip) => {
+                  transitionViewMode('map', () => {
+                    applyTrip(trip.origin, trip.destination);
+                  });
+                }}
+                onClearRecentTrips={handleClearRecent}
+                onUseGps={handleUseGps}
+                onStartPinDrop={handleStartPinDrop}
+                closeSignal={searchCloseSignal}
+                useServerSearch={backendStatus === 'connected'}
+                onServerUnreachable={handleServerUnreachable}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => transitionViewMode('map')}
+              aria-label={t('home.exploreMapAria')}
+              className="relative z-10 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-5 text-[14px] font-semibold text-card transition-all duration-150 hover:bg-ink/90 active:scale-[0.98]"
+              style={{ boxShadow: 'var(--shadow-float)' }}
+            >
+              <MapIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{t('home.exploreMap')}</span>
+            </button>
+          </main>
+
+          <div className="relative z-10 flex justify-center">
+            <TopControls
+              lang={lang}
+              onChangeLang={handleChangeLang}
+              onOpenPreferences={handleOpenPreferences}
+              onOpenTutorial={handleOpenTutorial}
+              onOpenReport={() => handleOpenReport(activeRoute)}
+              hasCustomPreferences={customPrefs}
+              variant="home"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Offline status pill (hidden on calm Home screen) */}
+      {isOffline && !isHome && (
         <div
           role="status"
           className="fixed left-1/2 top-[174px] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-warn/30 bg-warn-bg px-3.5 py-1.5 text-[12px] font-semibold text-warn lg:top-4"
@@ -1143,10 +1399,10 @@ export default function App() {
       )}
 
       {/* ==================== DESKTOP (>=1024px) ==================== */}
-      {isDesktop && (
+      {!isHome && isDesktop && (
         <>
           {/* Top-right floating utility bar */}
-          <div className="fixed right-3.5 top-4 z-20">
+          <div className="dip-map-chrome-enter fixed right-3.5 top-4 z-20">
             <TopControls
               lang={lang}
               onChangeLang={handleChangeLang}
@@ -1165,32 +1421,43 @@ export default function App() {
                 key="desktop-panel"
                 id="planner-main"
                 aria-label={t('search.sectionTitle')}
-                initial={{ opacity: 0, x: -16 }}
+                initial={false}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: -16 }}
                 transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 className="fixed left-4 top-4 z-20 flex max-h-[calc(100dvh-32px)] w-[436px] flex-col overflow-hidden rounded-[16px] border border-line bg-card/96 backdrop-blur-md"
                 style={{ boxShadow: 'var(--shadow-panel)' }}
               >
-                {/* Brand Header */}
+                {/* Brand Header — click logo/wordmark to glide back Home */}
                 <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <DipBrandMark size={30} />
+                  <button
+                    type="button"
+                    onClick={handleGoHome}
+                    aria-label={t('nav.backToHome')}
+                    title={t('nav.backToHome')}
+                    className="flex min-w-0 items-center gap-2.5 rounded-[10px] py-0.5 pr-1 text-left transition-opacity hover:opacity-80"
+                  >
+                    <div ref={logoRef} className="inline-flex shrink-0">
+                      <DipBrandMark size={30} />
+                    </div>
                     <div className="min-w-0">
-                      <h1 className="m-0 text-[18px] font-bold leading-none tracking-[-0.025em] text-ink">
+                      <h1
+                        ref={titleRef}
+                        className="m-0 w-fit text-[18px] font-bold leading-none tracking-[-0.025em] text-ink"
+                      >
                         {t('brand.name')}
                       </h1>
-                      <p className="m-0 mt-1 truncate text-[12px] font-medium text-muted">
+                      <p className="dip-map-chrome-enter m-0 mt-1 truncate text-[12px] font-medium text-muted">
                         {t('brand.tagline')}
                       </p>
                     </div>
-                  </div>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPanelOpen(false)}
                     aria-label={t('nav.collapsePanel')}
                     title={t('nav.collapsePanel')}
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-paper text-muted transition-colors hover:bg-surface hover:text-ink"
+                    className="dip-map-chrome-enter inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-paper text-muted transition-colors hover:bg-surface hover:text-ink"
                   >
                     <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
                   </button>
@@ -1200,6 +1467,7 @@ export default function App() {
                 <div className="scroll-subtle min-h-0 flex-1 overflow-y-auto px-4 py-3">
                   <div className="flex flex-col gap-3">
                     <SearchBar
+                      capsuleRef={capsuleRef}
                       origin={origin}
                       destination={destination}
                       recentTrips={recentTrips}
@@ -1228,7 +1496,7 @@ export default function App() {
                       }}
                     />
 
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="dip-map-chrome-enter flex flex-wrap items-center gap-1.5">
                       <DipmlTimePicker
                         dayOfWeek={selectedDayOfWeek}
                         hour={selectedHour}
@@ -1251,21 +1519,25 @@ export default function App() {
                       )}
                     </div>
 
-                    <ConditionChips
-                      active={conditions}
-                      onToggle={handleToggleCondition}
-                      onClear={handleClearConditions}
-                      layout="wrap"
-                      showHeader
-                    />
+                    <div className="dip-map-chrome-enter">
+                      <ConditionChips
+                        active={conditions}
+                        onToggle={handleToggleCondition}
+                        onClear={handleClearConditions}
+                        layout="wrap"
+                        showHeader
+                      />
+                    </div>
 
                     {plannerResultsNode && (
-                      <div className="border-t border-line pt-3">
+                      <div className="dip-map-chrome-enter border-t border-line pt-3">
                         {plannerResultsNode}
                       </div>
                     )}
 
-                    {renderPanelFooter()}
+                    <div className="dip-map-chrome-enter">
+                      {renderPanelFooter()}
+                    </div>
                   </div>
                 </div>
               </motion.aside>
@@ -1280,12 +1552,18 @@ export default function App() {
                 className="fixed left-4 top-4 z-20 flex items-center gap-2 rounded-[14px] border border-line bg-card/95 p-1.5 backdrop-blur-md"
                 style={{ boxShadow: 'var(--shadow-float)' }}
               >
-                <div className="flex items-center gap-2 pl-1.5 pr-1">
+                <button
+                  type="button"
+                  onClick={handleGoHome}
+                  aria-label={t('nav.backToHome')}
+                  title={t('nav.backToHome')}
+                  className="flex items-center gap-2 rounded-[10px] pl-1.5 pr-1 transition-opacity hover:opacity-80"
+                >
                   <DipBrandMark size={26} />
                   <h1 className="m-0 text-[15px] font-bold tracking-[-0.02em] text-ink">
                     {t('brand.name')}
                   </h1>
-                </div>
+                </button>
                 <button
                   type="button"
                   onClick={() => setPanelOpen(true)}
@@ -1302,7 +1580,7 @@ export default function App() {
       )}
 
       {/* ==================== MOBILE (<1024px) ==================== */}
-      {!isDesktop && (
+      {!isHome && !isDesktop && (
         <>
           {/* Unified 2-row single-pill top header: Row 1 logo/options, Row 2 LEFT Current | RIGHT Target */}
           <header
@@ -1327,28 +1605,42 @@ export default function App() {
                     className="rounded-[20px] border border-line bg-card/96 backdrop-blur-md"
                     style={{ boxShadow: 'var(--shadow-float)' }}
                   >
-                    {/* Row 1: Brand left | EN | Prefs | Tutorial right */}
+                    {/* Row 1: Brand left (tap to go Home) | EN | Prefs | Tutorial right */}
                     <div className="flex min-h-[46px] items-center justify-between gap-2 rounded-t-[19px] py-0.5 pl-3 pr-1">
-                      <div className="flex shrink-0 items-center gap-2">
-                        <DipBrandMark size={24} />
-                        <h1 className="text-[15px] font-bold tracking-[-0.02em] text-ink">
+                      <button
+                        type="button"
+                        onClick={handleGoHome}
+                        aria-label={t('nav.backToHome')}
+                        title={t('nav.backToHome')}
+                        className="flex min-h-[44px] shrink-0 items-center gap-2 rounded-[10px] pr-1.5 transition-opacity hover:opacity-80"
+                      >
+                        <div ref={logoRef} className="inline-flex shrink-0">
+                          <DipBrandMark size={24} />
+                        </div>
+                        <h1
+                          ref={titleRef}
+                          className="w-fit text-[15px] font-bold tracking-[-0.02em] text-ink"
+                        >
                           {t('brand.name')}
                         </h1>
-                      </div>
+                      </button>
 
-                      <TopControls
-                        lang={lang}
-                        onChangeLang={handleChangeLang}
-                        onOpenPreferences={handleOpenPreferences}
-                        onOpenTutorial={handleOpenTutorial}
-                        onOpenReport={() => handleOpenReport(activeRoute)}
-                        hasCustomPreferences={customPrefs}
-                        variant="mobile"
-                      />
+                      <div className="dip-map-chrome-enter">
+                        <TopControls
+                          lang={lang}
+                          onChangeLang={handleChangeLang}
+                          onOpenPreferences={handleOpenPreferences}
+                          onOpenTutorial={handleOpenTutorial}
+                          onOpenReport={() => handleOpenReport(activeRoute)}
+                          hasCustomPreferences={customPrefs}
+                          variant="mobile"
+                        />
+                      </div>
                     </div>
 
                     {/* Row 2: Continuous glass aurora pane — NO vertical lines around arrow, full black text */}
                     <div
+                      ref={capsuleRef}
                       data-aurora-state={auroraState}
                       className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch rounded-b-[19px] border-t border-line bg-card/92"
                     >
@@ -1506,7 +1798,7 @@ export default function App() {
 
                   {/* Compact live context & departure time strip while idle on mobile */}
                   {!hasBothEndpoints && (
-                    <div className="flex w-full min-w-0 items-center gap-1.5">
+                    <div className="dip-map-chrome-enter flex w-full min-w-0 items-center gap-1.5">
                       <DipmlTimePicker
                         dayOfWeek={selectedDayOfWeek}
                         hour={selectedHour}

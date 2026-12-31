@@ -72,6 +72,8 @@ export interface TransitMapProps {
   leftInsetPx?: number;
   bottomInsetPx?: number;
   floodZones?: FloodZone[];
+  /** Calm arrival Home mode: hides all symbol/text labels & disables interactions while staying mounted. */
+  homeMode?: boolean;
 }
 
 const FLOOD_SOURCE_ID = 'dipml-floods-src';
@@ -314,6 +316,7 @@ function TransitMapComponent({
   leftInsetPx = 0,
   bottomInsetPx = 0,
   floodZones,
+  homeMode = false,
 }: TransitMapProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -341,10 +344,16 @@ function TransitMapComponent({
   const pinDropTargetRef = useRef(pinDropTarget);
   const stopsByIdRef = useRef<Map<string, Stop>>(new Map());
   const selectedStopRef = useRef<Stop | null>(null);
+  const homeModeRef = useRef(homeMode);
+  const prevHomeModeRef = useRef(homeMode);
+  const savedSymbolVisibilityRef = useRef<Map<string, 'visible' | 'none'>>(new Map());
+  const homeHideTimerRef = useRef<number | null>(null);
+  const symbolsHiddenRef = useRef(homeMode);
 
   onMapPickRef.current = onMapPick;
   pinDropTargetRef.current = pinDropTarget;
   selectedStopRef.current = selectedStop;
+  homeModeRef.current = homeMode;
 
   const stopsById = useMemo(() => {
     const map = new Map<string, Stop>();
@@ -491,6 +500,67 @@ function TransitMapComponent({
     }
   }, [useSchematic]);
 
+  const setMapInteractionsEnabled = useCallback((map: MapLibreMap, enabled: boolean) => {
+    const handlers = [
+      map.dragPan,
+      map.scrollZoom,
+      map.boxZoom,
+      map.keyboard,
+      map.doubleClickZoom,
+      map.touchZoomRotate,
+    ];
+    for (const h of handlers) {
+      if (!h) continue;
+      if (enabled) h.enable();
+      else h.disable();
+    }
+    // Keep rotation disabled (initialized with dragRotate: false)
+    map.dragRotate?.disable();
+  }, []);
+
+  const setSymbolLayersHidden = useCallback(
+    (map: MapLibreMap, hide: boolean) => {
+      const style = map.getStyle();
+      const layers = style?.layers ?? [];
+      if (layers.length === 0) return;
+
+      if (hide) {
+        symbolsHiddenRef.current = true;
+        for (const layer of layers) {
+          if (layer.type !== 'symbol') continue;
+          const current = map.getLayoutProperty(layer.id, 'visibility');
+          const normCurrent: 'visible' | 'none' = current === 'none' ? 'none' : 'visible';
+          if (!savedSymbolVisibilityRef.current.has(layer.id)) {
+            savedSymbolVisibilityRef.current.set(layer.id, normCurrent);
+          }
+          if (normCurrent !== 'none') {
+            map.setLayoutProperty(layer.id, 'visibility', 'none');
+          }
+        }
+      } else {
+        symbolsHiddenRef.current = false;
+        for (const layer of layers) {
+          if (layer.type !== 'symbol') continue;
+          const saved = savedSymbolVisibilityRef.current.get(layer.id);
+          if (saved === undefined) continue;
+          const current = map.getLayoutProperty(layer.id, 'visibility');
+          const normCurrent: 'visible' | 'none' = current === 'none' ? 'none' : 'visible';
+          if (normCurrent !== saved) {
+            map.setLayoutProperty(layer.id, 'visibility', saved);
+          }
+        }
+        savedSymbolVisibilityRef.current.clear();
+        // Re-sync DipJKT mode-driven visibility (e.g. mikroArrows) cleanly
+        const d = latestDataRef.current;
+        applyNetworkFiltersAndOpacity(map, {
+          enabledModes: d.enabledModes,
+          hasActiveRoute: d.hasActiveRoute,
+        });
+      }
+    },
+    [],
+  );
+
   // Apply all transit layers once per style load
   const initLayersNow = useCallback((map: MapLibreMap) => {
     if (!styleReadyRef.current) return;
@@ -509,6 +579,12 @@ function TransitMapComponent({
         hasActiveRoute: d.hasActiveRoute,
       });
       syncFloodZonesLayer(map, d.floodGeoJson);
+      if (homeModeRef.current) {
+        setMapInteractionsEnabled(map, false);
+        setSymbolLayersHidden(map, true);
+      } else {
+        setMapInteractionsEnabled(map, true);
+      }
     } catch (err) {
       if (import.meta.env.DEV) {
         console.warn('[DipJKT map] Failed to upsert transit layers', err);
@@ -516,7 +592,7 @@ function TransitMapComponent({
         console.warn('[DipJKT map] Layer update error:', err instanceof Error ? err.message : err);
       }
     }
-  }, []);
+  }, [setMapInteractionsEnabled, setSymbolLayersHidden]);
 
   // Close stop popup with Escape
   useEffect(() => {
@@ -604,6 +680,18 @@ function TransitMapComponent({
       initLayersNow(map);
     };
 
+    const handleStyleData = () => {
+      if (cancelled) return;
+      // Guarantee newly added vector style layers never flash labels while on Home
+      if (homeModeRef.current && symbolsHiddenRef.current) {
+        try {
+          setSymbolLayersHidden(map, true);
+        } catch {
+          // Safe during mid-swap style transitions
+        }
+      }
+    };
+
     const handleImageMissing = (e: { id: string }) => {
       if (cancelled) return;
       if (
@@ -641,7 +729,7 @@ function TransitMapComponent({
     };
 
     const handleClick = (e: MapLayerMouseEvent) => {
-      if (cancelled) return;
+      if (cancelled || homeModeRef.current) return;
       if (pinDropTargetRef.current !== null) {
         setSelectedStop(null);
         setPopupPoint(null);
@@ -677,6 +765,7 @@ function TransitMapComponent({
     };
 
     const handleMouseMove = (e: MapLayerMouseEvent) => {
+      if (homeModeRef.current) return;
       if (pinDropTargetRef.current !== null) {
         map.getCanvas().style.cursor = 'crosshair';
         return;
@@ -718,6 +807,7 @@ function TransitMapComponent({
     };
 
     map.on('style.load', handleStyleLoad);
+    map.on('styledata', handleStyleData);
     map.on('styleimagemissing', handleImageMissing);
     map.on('error', handleError);
     map.on('click', handleClick);
@@ -732,6 +822,11 @@ function TransitMapComponent({
     return () => {
       cancelled = true;
       clearLoadTimer();
+      if (homeHideTimerRef.current !== null) {
+        window.clearTimeout(homeHideTimerRef.current);
+        homeHideTimerRef.current = null;
+      }
+      savedSymbolVisibilityRef.current.clear();
       canvas.removeEventListener('webglcontextlost', handleContextLost, false);
       originMarkerRef.current?.remove();
       originMarkerRef.current = null;
@@ -741,7 +836,61 @@ function TransitMapComponent({
       mapRef.current = null;
       styleReadyRef.current = false;
     };
-  }, [useSchematic, mapRetryCount, initLayersNow]);
+  }, [useSchematic, mapRetryCount, initLayersNow, setSymbolLayersHidden]);
+
+  // Sync interactions & symbol-layer visibility whenever homeMode toggles (never per-frame)
+  useEffect(() => {
+    const wasHome = prevHomeModeRef.current;
+    prevHomeModeRef.current = homeMode;
+
+    if (homeHideTimerRef.current !== null) {
+      window.clearTimeout(homeHideTimerRef.current);
+      homeHideTimerRef.current = null;
+    }
+
+    if (homeMode) {
+      setSelectedStop(null);
+      setPopupPoint(null);
+    }
+
+    const map = mapRef.current;
+    if (!map || useSchematic) return;
+
+    setMapInteractionsEnabled(map, !homeMode);
+
+    if (!styleReadyRef.current) {
+      symbolsHiddenRef.current = homeMode;
+      return;
+    }
+
+    if (homeMode) {
+      if (!wasHome) {
+        // Transition false -> true: let paper veil cover map (~380ms) before hiding text
+        homeHideTimerRef.current = window.setTimeout(() => {
+          homeHideTimerRef.current = null;
+          if (homeModeRef.current && mapRef.current && styleReadyRef.current) {
+            try {
+              setSymbolLayersHidden(mapRef.current, true);
+            } catch {
+              // Ignore if style is mid-swap
+            }
+          }
+        }, 380);
+      } else {
+        setSymbolLayersHidden(map, true);
+      }
+    } else {
+      // Transition true -> false: restore symbols cleanly right as veil starts lifting
+      setSymbolLayersHidden(map, false);
+    }
+
+    return () => {
+      if (homeHideTimerRef.current !== null) {
+        window.clearTimeout(homeHideTimerRef.current);
+        homeHideTimerRef.current = null;
+      }
+    };
+  }, [homeMode, useSchematic, setMapInteractionsEnabled, setSymbolLayersHidden]);
 
   // Sync cursor state immediately when pin-drop toggles
   useEffect(() => {
@@ -797,10 +946,14 @@ function TransitMapComponent({
         enabledModes,
         hasActiveRoute: hasActiveRouteBool,
       });
+      // Re-hide symbol layers immediately if a filter toggle occurred while in Home mode
+      if (homeModeRef.current && symbolsHiddenRef.current) {
+        setSymbolLayersHidden(map, true);
+      }
     } catch (err) {
       console.warn('[DipJKT map] Filter/opacity update error:', err instanceof Error ? err.message : err);
     }
-  }, [enabledModes, hasActiveRouteBool, useSchematic]);
+  }, [enabledModes, hasActiveRouteBool, useSchematic, setSymbolLayersHidden]);
 
   // Gate marker DOM recreation strictly on primitive coord/label values
   const originLng = origin?.coord[0] ?? null;
@@ -1091,8 +1244,9 @@ function TransitMapComponent({
         isSheetCoveringScreen
           ? 'max-lg:[&_.maplibregl-ctrl-bottom-right]:pointer-events-none max-lg:[&_.maplibregl-ctrl-bottom-right]:opacity-0'
           : ''
-      } ${pinDropTarget ? 'cursor-crosshair' : ''}`}
+      } ${homeMode ? 'pointer-events-none [&_.maplibregl-ctrl]:opacity-0 [&_.maplibregl-ctrl]:pointer-events-none' : pinDropTarget ? 'cursor-crosshair' : ''}`}
       aria-label={t('map.ariaLabel')}
+      aria-hidden={homeMode || undefined}
     >
       {/* WebGL MapLibre GL canvas container */}
       {!useSchematic && (
@@ -1170,7 +1324,8 @@ function TransitMapComponent({
           {/* Subtle Jakarta Bay shoreline at north */}
           <polygon points={bayPolygonPoints} fill="#D9E5EC" stroke="#B7CAD6" strokeWidth="1.2" />
 
-          {/* Quiet Jakarta region labels */}
+          {/* Quiet Jakarta region labels (hidden in calm arrival Home mode) */}
+          {!homeMode && (
           <g
             fill="#8D96A0"
             fontSize="11"
@@ -1196,6 +1351,7 @@ function TransitMapComponent({
               );
             })}
           </g>
+          )}
 
           {/* Optional live PetaBencana flood polygons in schematic fallback */}
           {floodGeoJson.features.length > 0 && (
@@ -1307,7 +1463,7 @@ function TransitMapComponent({
                     stroke={stop.isInterchange ? '#1d2530' : color}
                     strokeWidth={stop.isInterchange ? 2.4 : 1.7}
                   />
-                  {stop.isInterchange && (
+                  {!homeMode && stop.isInterchange && (
                     <text
                       x={x}
                       y={y + 16}
@@ -1474,7 +1630,7 @@ function TransitMapComponent({
       )}
 
       {/* Subtle pin-drop hint pill */}
-      {pinDropTarget && (
+      {!homeMode && pinDropTarget && (
         <div
           role="status"
           aria-live="polite"
@@ -1506,7 +1662,7 @@ function TransitMapComponent({
       )}
 
       {/* Lightweight stop inspector popup (shared across WebGL & schematic fallback) */}
-      {selectedStop && (
+      {!homeMode && selectedStop && (
         <div
           role="dialog"
           aria-label={selectedStop.name}
@@ -1614,6 +1770,7 @@ function TransitMapComponent({
         onRetryTiles={handleRetryTiles}
         lineCount={lines.length}
         stopCount={stops.length}
+        homeMode={homeMode}
       />
     </div>
   );

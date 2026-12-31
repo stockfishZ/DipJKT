@@ -508,6 +508,27 @@
   opacity: 0.72;
 }
 
+/* Pause aurora orbs mid-FLIP so mobile GPUs dedicate 100% frame budget to the glide */
+[data-morphing="true"] .dip-aurora-orb {
+  animation-play-state: paused !important;
+}
+
+/* Staggered entrance for secondary Map UI chrome after Home -> Map FLIP glide */
+@keyframes dipMapChromeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.dip-map-chrome-enter {
+  animation: dipMapChromeIn 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms backwards;
+}
+
 /* Reduced motion respect (taste-skill motion.md) */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -521,6 +542,12 @@
 
   .dip-aurora-orb {
     animation: none !important;
+  }
+
+  .dip-map-chrome-enter {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 
   .dip-aurora-fog-left,

@@ -16,10 +16,12 @@ backend/target/
 .env.*
 !.env.example
 
-# Local QA/tooling caches & backups
+# Local QA/tooling caches, prototypes & backups
 .taste-skill/
 shots/
 _backups/
+_prototypes/
+_scratch/
 __pycache__/
 *.py[cod]
 

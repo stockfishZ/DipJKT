@@ -21,7 +21,12 @@
     "expandPanel": "Tampilkan panel",
     "close": "Tutup",
     "back": "Kembali",
+    "backToHome": "Kembali ke beranda",
     "menu": "Menu"
+  },
+  "home": {
+    "exploreMap": "Jelajahi peta",
+    "exploreMapAria": "Jelajahi peta transum Jakarta interaktif"
   },
   "modes": {
     "walk": "Jalan",

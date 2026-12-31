@@ -39,6 +39,10 @@ export interface SearchBarProps {
   /** When true, queries the Rust backend `/api/places/search` (with automatic local fallback). */
   useServerSearch?: boolean;
   onServerUnreachable?: () => void;
+  /** `home` hides utility buttons and floats dropdown cleanly over hero without layout shift. */
+  variant?: 'default' | 'home';
+  /** Optional ref attached to the aurora capsule for GPU FLIP morphing. */
+  capsuleRef?: React.Ref<HTMLDivElement>;
 }
 
 export function SearchBar({
@@ -59,7 +63,10 @@ export function SearchBar({
   closeSignal = 0,
   useServerSearch = false,
   onServerUnreachable,
+  variant = 'default',
+  capsuleRef,
 }: SearchBarProps) {
+  const isHome = variant === 'home';
   const { t } = useTranslation();
   const originInputId = useId();
   const destInputId = useId();
@@ -254,9 +261,10 @@ export function SearchBar({
           : 'none';
 
   return (
-    <div ref={wrapperRef} className="relative flex flex-col gap-2">
+    <div ref={wrapperRef} className="relative flex flex-col gap-2 overflow-visible">
       {/* Continuous 4-state frosted glass aurora spanning Current (LEFT) -> Target (RIGHT), no inner lines */}
       <div
+        ref={capsuleRef}
         data-aurora-state={auroraState}
         className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch rounded-[14px] border border-line bg-card/95"
       >
@@ -286,7 +294,8 @@ export function SearchBar({
               htmlFor={originInputId}
               className="truncate text-[10px] font-bold uppercase tracking-[0.05em] text-black"
             >
-              {t('search.originLabel')}
+              <span className="max-[360px]:hidden">{t('search.originLabel')}</span>
+              <span className="min-[361px]:hidden">{t('search.originShort')}</span>
             </label>
           </div>
           <div className="flex min-h-[38px] items-center gap-0.5">
@@ -353,7 +362,8 @@ export function SearchBar({
               htmlFor={destInputId}
               className="truncate text-[10px] font-bold uppercase tracking-[0.05em] text-black"
             >
-              {t('search.destinationLabel')}
+              <span className="max-[360px]:hidden">{t('search.destinationLabel')}</span>
+              <span className="min-[361px]:hidden">{t('search.destinationShort')}</span>
             </label>
           </div>
           <div className="flex min-h-[38px] items-center gap-0.5">
@@ -391,65 +401,67 @@ export function SearchBar({
         </div>
       </div>
 
-      {/* Inline quick utility actions: GPS + Drop pin */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          disabled={gpsStatus === 'loading'}
-          onClick={() => onUseGps(activeField ?? (origin ? 'destination' : 'origin'))}
-          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border border-line bg-card px-2.5 text-[12px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/70 disabled:opacity-70 lg:min-h-[32px]"
-        >
-          {gpsStatus === 'loading' ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
-          ) : (
-            <LocateFixed className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-          )}
-          <span>{gpsStatus === 'loading' ? t('search.locating') : t('search.useMyLocation')}</span>
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={pinDropTarget !== null}
-          onClick={() => {
-            if (pinDropTarget) {
-              onStartPinDrop(null);
-            } else {
-              onStartPinDrop(activeField ?? (!origin ? 'origin' : 'destination'));
-              setActiveField(null);
-            }
-          }}
-          className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border px-2.5 text-[12px] font-semibold transition-colors duration-150 lg:min-h-[32px] ${
-            pinDropTarget
-              ? 'border-accent bg-accent text-accent-ink'
-              : 'border-line bg-card text-ink hover:bg-surface/70'
-          }`}
-        >
-          <MapPinned className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            {pinDropTarget
-              ? t('search.cancelPin')
-              : activeField === 'destination' || (origin && !destination)
-                ? t('search.dropPinDestination')
-                : t('search.dropPin')}
-          </span>
-        </button>
-
-        {origin && destination && onFindRoutes && (
+      {/* Inline quick utility actions: GPS + Drop pin (hidden on calm Home screen) */}
+      {!isHome && (
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => {
-              setActiveField(null);
-              onFindRoutes();
-            }}
-            className="ml-auto inline-flex min-h-[44px] items-center rounded-[10px] bg-accent px-3 text-[12px] font-semibold text-accent-ink transition-colors duration-150 hover:bg-accent-hover active:scale-[0.98] lg:min-h-[32px]"
+            disabled={gpsStatus === 'loading'}
+            onClick={() => onUseGps(activeField ?? (origin ? 'destination' : 'origin'))}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border border-line bg-card px-2.5 text-[12px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/70 disabled:opacity-70 lg:min-h-[32px]"
           >
-            {t('search.findRoutes')}
+            {gpsStatus === 'loading' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+            ) : (
+              <LocateFixed className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            )}
+            <span>{gpsStatus === 'loading' ? t('search.locating') : t('search.useMyLocation')}</span>
           </button>
-        )}
-      </div>
+
+          <button
+            type="button"
+            aria-pressed={pinDropTarget !== null}
+            onClick={() => {
+              if (pinDropTarget) {
+                onStartPinDrop(null);
+              } else {
+                onStartPinDrop(activeField ?? (!origin ? 'origin' : 'destination'));
+                setActiveField(null);
+              }
+            }}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[10px] border px-2.5 text-[12px] font-semibold transition-colors duration-150 lg:min-h-[32px] ${
+              pinDropTarget
+                ? 'border-accent bg-accent text-accent-ink'
+                : 'border-line bg-card text-ink hover:bg-surface/70'
+            }`}
+          >
+            <MapPinned className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {pinDropTarget
+                ? t('search.cancelPin')
+                : activeField === 'destination' || (origin && !destination)
+                  ? t('search.dropPinDestination')
+                  : t('search.dropPin')}
+            </span>
+          </button>
+
+          {origin && destination && onFindRoutes && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveField(null);
+                onFindRoutes();
+              }}
+              className="ml-auto inline-flex min-h-[44px] items-center rounded-[10px] bg-accent px-3 text-[12px] font-semibold text-accent-ink transition-colors duration-150 hover:bg-accent-hover active:scale-[0.98] lg:min-h-[32px]"
+            >
+              {t('search.findRoutes')}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Graceful GPS error */}
-      {gpsError && (
+      {!isHome && gpsError && (
         <div
           role="alert"
           className="rounded-[10px] border border-danger/25 bg-danger-bg px-3 py-2 text-[12px] font-medium leading-snug text-danger"
@@ -467,14 +479,17 @@ export function SearchBar({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-            className="overflow-hidden rounded-[14px] border border-line bg-card"
+            className={`overflow-hidden rounded-[14px] border border-line bg-card ${
+              isHome ? 'absolute left-0 right-0 top-[calc(100%+8px)] z-40' : ''
+            }`}
             style={{ boxShadow: 'var(--shadow-panel)' }}
           >
             {/* Active target context & pin actions */}
             <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
-                {activeField === 'origin' ? t('search.originLabel') : t('search.destinationLabel')} ·{' '}
-                {t('search.resultsLabel')}
+              <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
+                {isHome
+                  ? t('search.resultsLabel')
+                  : `${activeField === 'origin' ? t('search.originLabel') : t('search.destinationLabel')} · ${t('search.resultsLabel')}`}
               </span>
               <button
                 type="button"
@@ -482,9 +497,13 @@ export function SearchBar({
                   onStartPinDrop(activeField);
                   setActiveField(null);
                 }}
-                className="text-[11.5px] font-semibold text-accent hover:underline"
+                className="shrink-0 whitespace-nowrap text-[11.5px] font-semibold text-accent hover:underline"
               >
-                {activeField === 'origin' ? t('search.dropPinOrigin') : t('search.dropPinDestination')}
+                {isHome
+                  ? t('search.dropPin')
+                  : activeField === 'origin'
+                    ? t('search.dropPinOrigin')
+                    : t('search.dropPinDestination')}
               </button>
             </div>
 
