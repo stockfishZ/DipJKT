@@ -26,7 +26,9 @@
   },
   "home": {
     "exploreMap": "Explore map",
-    "exploreMapAria": "Explore the interactive Jakarta transit map"
+    "exploreMapAria": "Explore the interactive Jakarta transit map",
+    "letsDip": "Lets Dip!",
+    "letsDipAria": "Open the map and view ranked routes"
   },
   "modes": {
     "walk": "Walk",
@@ -51,6 +53,8 @@
     "destinationLabel": "Target location",
     "originShort": "Current",
     "destinationShort": "Target",
+    "originInputPlaceholder": "Where we at?",
+    "destinationInputPlaceholder": "Where we dippin",
     "originPlaceholder": "Choose current location",
     "destinationPlaceholder": "Choose target location",
     "swapStops": "Swap stops",

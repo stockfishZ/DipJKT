@@ -304,7 +304,7 @@ export function SearchBar({
               id={originInputId}
               type="text"
               value={originQuery}
-              placeholder={t('search.originShort')}
+              placeholder={t('search.originInputPlaceholder')}
               autoComplete="off"
               spellCheck={false}
               onFocus={() => setActiveField('origin')}
@@ -313,7 +313,7 @@ export function SearchBar({
                 setActiveField('origin');
                 if (!e.target.value.trim()) onSelectOrigin(null);
               }}
-              className="dip-bare-input min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
+              className="dip-bare-input min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13px] min-[400px]:text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
             />
             {originQuery && (
               <button
@@ -372,7 +372,7 @@ export function SearchBar({
               id={destInputId}
               type="text"
               value={destQuery}
-              placeholder={t('search.destinationShort')}
+              placeholder={t('search.destinationInputPlaceholder')}
               autoComplete="off"
               spellCheck={false}
               onFocus={() => setActiveField('destination')}
@@ -381,7 +381,7 @@ export function SearchBar({
                 setActiveField('destination');
                 if (!e.target.value.trim()) onSelectDestination(null);
               }}
-              className="dip-bare-input min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
+              className="dip-bare-input min-h-[36px] min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-[7px] bg-transparent px-0.5 text-[13px] min-[400px]:text-[13.5px] font-bold text-black placeholder:font-semibold placeholder:text-black/70 focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
             />
             {destQuery && (
               <button

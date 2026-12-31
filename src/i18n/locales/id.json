@@ -26,7 +26,9 @@
   },
   "home": {
     "exploreMap": "Jelajahi peta",
-    "exploreMapAria": "Jelajahi peta transum Jakarta interaktif"
+    "exploreMapAria": "Jelajahi peta transum Jakarta interaktif",
+    "letsDip": "Yuk Dip!",
+    "letsDipAria": "Buka peta dan lihat pilihan rute"
   },
   "modes": {
     "walk": "Jalan",
@@ -51,6 +53,8 @@
     "destinationLabel": "Lokasi tujuan",
     "originShort": "Awal",
     "destinationShort": "Tujuan",
+    "originInputPlaceholder": "Dari mana?",
+    "destinationInputPlaceholder": "Mau ke mana?",
     "originPlaceholder": "Pilih lokasi saat ini",
     "destinationPlaceholder": "Pilih lokasi tujuan",
     "swapStops": "Tukar titik",

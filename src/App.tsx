@@ -1322,28 +1322,12 @@ export default function App() {
                 gpsStatus={gpsStatus}
                 gpsError={gpsError}
                 onSelectOrigin={(ep) => {
-                  if (ep && destination) {
-                    transitionViewMode('map', () => {
-                      setOrigin(ep);
-                      setDetailRouteId(null);
-                      if (!isDesktop) setSheetSnap('half');
-                    });
-                  } else {
-                    setOrigin(ep);
-                    setDetailRouteId(null);
-                  }
+                  setOrigin(ep);
+                  setDetailRouteId(null);
                 }}
                 onSelectDestination={(ep) => {
-                  if (ep && origin) {
-                    transitionViewMode('map', () => {
-                      setDestination(ep);
-                      setDetailRouteId(null);
-                      if (!isDesktop) setSheetSnap('half');
-                    });
-                  } else {
-                    setDestination(ep);
-                    setDetailRouteId(null);
-                  }
+                  setDestination(ep);
+                  setDetailRouteId(null);
                 }}
                 onSwap={handleSwapEndpoints}
                 onSelectRecentTrip={(trip) => {
@@ -1362,13 +1346,29 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => transitionViewMode('map')}
-              aria-label={t('home.exploreMapAria')}
-              className="relative z-10 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-5 text-[14px] font-semibold text-card transition-all duration-150 hover:bg-ink/90 active:scale-[0.98]"
+              onClick={() =>
+                transitionViewMode('map', () => {
+                  if (hasBothEndpoints) {
+                    setDetailRouteId(null);
+                    if (!isDesktop) setSheetSnap('half');
+                  }
+                })
+              }
+              aria-label={hasBothEndpoints ? t('home.letsDipAria') : t('home.exploreMapAria')}
+              className="relative z-10 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-6 text-[14px] font-semibold text-card transition-all duration-200 hover:bg-ink/90 active:scale-[0.98]"
               style={{ boxShadow: 'var(--shadow-float)' }}
             >
-              <MapIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{t('home.exploreMap')}</span>
+              {hasBothEndpoints ? (
+                <>
+                  <span>{t('home.letsDip')}</span>
+                  <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                </>
+              ) : (
+                <>
+                  <MapIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{t('home.exploreMap')}</span>
+                </>
+              )}
             </button>
           </main>
 
