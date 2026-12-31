@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RouteLeg, RouteOption } from '../../types';
 
@@ -511,7 +511,68 @@ export function RouteConditionsStrip({
       : model.defaultIdx;
 
   const count = model.stretches.length;
-  const needsLift = !model.isAllCalm && count >= 2;
+  const badgeTrackRef = useRef<HTMLDivElement | null>(null);
+  const badgeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [liftedFlags, setLiftedFlags] = useState<boolean[]>([]);
+
+  const measureCollisions = useCallback(() => {
+    if (model.isAllCalm || count < 2) {
+      setLiftedFlags((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const track = badgeTrackRef.current;
+    if (!track) return;
+    const trackWidth = track.getBoundingClientRect().width;
+    if (trackWidth <= 0) return;
+
+    const minGapPx = 8;
+    const nextFlags: boolean[] = new Array(count).fill(false);
+    let lastGroundRight = -Infinity;
+    let lastLiftedRight = -Infinity;
+
+    for (let i = 0; i < count; i++) {
+      const btn = badgeBtnRefs.current[i];
+      const pillEl = btn?.firstElementChild as HTMLElement | null;
+      const pillWidth = pillEl ? pillEl.getBoundingClientRect().width : 28;
+      const pct = ((i + 0.5) / count) * 100;
+      const clampedPct = Math.min(86, Math.max(14, pct));
+      const cx = (clampedPct / 100) * trackWidth;
+      const left = cx - pillWidth / 2;
+      const right = cx + pillWidth / 2;
+
+      if (left < lastGroundRight + minGapPx && left >= lastLiftedRight + minGapPx) {
+        nextFlags[i] = true;
+        lastLiftedRight = right;
+      } else if (left < lastGroundRight + minGapPx && lastLiftedRight < lastGroundRight) {
+        nextFlags[i] = true;
+        lastLiftedRight = right;
+      } else {
+        nextFlags[i] = false;
+        lastGroundRight = right;
+      }
+    }
+
+    setLiftedFlags((prev) => {
+      if (prev.length === nextFlags.length && prev.every((v, idx) => v === nextFlags[idx])) {
+        return prev;
+      }
+      return nextFlags;
+    });
+  }, [model.isAllCalm, count]);
+
+  useLayoutEffect(() => {
+    measureCollisions();
+  }, [measureCollisions, model.stretches]);
+
+  useEffect(() => {
+    const track = badgeTrackRef.current;
+    if (!track || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => measureCollisions());
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [measureCollisions]);
+
+  const needsLift = !model.isAllCalm && liftedFlags.some(Boolean);
   const statusStyle = model.statusBadge ? TONE_STYLE[model.statusBadge.tone] : null;
 
   const segBgClass = (kind: StretchInfo['segKind']) => {
@@ -592,9 +653,12 @@ export function RouteConditionsStrip({
         )}
       </div>
 
-      {/* Floating badge tier + stems */}
+      {/* Floating badge tier + stems (uniform height unless adjacent badges genuinely collide) */}
       <div className="flex flex-col">
-        <div className={`relative mx-3 ${needsLift ? 'h-[58px]' : 'h-[34px]'}`}>
+        <div
+          ref={badgeTrackRef}
+          className={`relative mx-3 ${needsLift ? 'h-[68px]' : 'h-[36px]'}`}
+        >
           {model.isAllCalm ? (
             <button
               type="button"
@@ -603,7 +667,7 @@ export function RouteConditionsStrip({
               aria-label={t('strip.status.clearDry')}
             >
               <span
-                className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold leading-none whitespace-nowrap shadow-[0_1px_5px_rgba(15,23,42,0.14)]"
+                className="inline-flex h-[26px] items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-bold leading-none whitespace-nowrap shadow-[0_1px_5px_rgba(15,23,42,0.14)]"
                 style={{
                   backgroundColor: TONE_STYLE.ok.bg,
                   color: TONE_STYLE.ok.fg,
@@ -625,14 +689,17 @@ export function RouteConditionsStrip({
               const pct = ((i + 0.5) / count) * 100;
               // Clamp outer badge anchors slightly inward so labels never clip card edges
               const clampedPct = count === 1 ? 50 : Math.min(86, Math.max(14, pct));
-              // Alternate tiers cleanly when >= 2 stretches so horizontal badges never collide
-              const lift = count >= 2 && i % 2 === 1;
-              const stemPx = lift ? 30 : 9;
+              // Stay on one level baseline unless collision detection bumped this badge higher
+              const lift = Boolean(liftedFlags[i]);
+              const stemPx = lift ? 40 : 9;
               const isSelected = selectedKind.kind === 'stretch' && safeStretchIdx === i;
 
               return (
                 <button
                   key={`${s.leg.id}-badge`}
+                  ref={(el) => {
+                    badgeBtnRefs.current[i] = el;
+                  }}
                   type="button"
                   onClick={() => setSelectedKind({ kind: 'stretch', idx: i })}
                   aria-pressed={isSelected}
@@ -643,11 +710,13 @@ export function RouteConditionsStrip({
                   style={{ left: `${clampedPct}%` }}
                 >
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full border p-1 ${
-                      s.shortLabel ? '@[350px]:px-2 @[350px]:py-0.5' : 'p-1.5'
-                    } text-[11px] font-bold leading-none whitespace-nowrap shadow-[0_1px_5px_rgba(15,23,42,0.14)] ${
-                      s.tone === 'danger' ? 'rc-flood-pulse' : ''
-                    } ${isSelected ? 'ring-2 ring-offset-1 ring-accent/50' : ''}`}
+                    className={`inline-flex h-[26px] items-center justify-center rounded-full border text-[11px] font-bold leading-none whitespace-nowrap shadow-[0_1px_5px_rgba(15,23,42,0.14)] ${
+                      s.shortLabel
+                        ? 'min-w-[26px] gap-0 px-1 @[350px]:gap-1 @[350px]:px-2'
+                        : 'w-[26px]'
+                    } ${s.tone === 'danger' ? 'rc-flood-pulse' : ''} ${
+                      isSelected ? 'ring-2 ring-offset-1 ring-accent/50' : ''
+                    }`}
                     style={{
                       backgroundColor: style.bg,
                       color: style.fg,

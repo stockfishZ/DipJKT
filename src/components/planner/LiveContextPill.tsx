@@ -615,32 +615,22 @@ export function LiveWeatherCard({
               </div>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div className="inline-flex min-w-0 items-center gap-1.5 rounded-[12px] border border-white/22 bg-black/20 px-2.5 py-1 text-[11.5px] font-bold text-white backdrop-blur-md">
-                {floods ? (
-                  <>
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full bg-[#34d399] ring-2 ring-[#34d399]/35 shadow-[0_0_9px_rgba(52,211,153,0.95)]"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{t('dipml.live.allDry')}</span>
-                  </>
-                ) : (
-                  <>
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full bg-white/45"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate font-medium text-white/85">
-                      {t('dipml.live.floodUnavailableShort')}
-                    </span>
-                  </>
-                )}
-              </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!floods && (
+                <div className="inline-flex min-w-0 items-center gap-1.5 rounded-[12px] border border-white/22 bg-black/20 px-2.5 py-1 text-[11.5px] font-medium text-white/85 backdrop-blur-md">
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full bg-white/45"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {t('dipml.live.floodUnavailableShort')}
+                  </span>
+                </div>
+              )}
 
               <div
                 title={t('dipml.live.autoRainBoostHint')}
-                className="inline-flex w-fit max-w-full shrink-0 items-center gap-3 rounded-[12px] border border-white/22 bg-black/20 py-0.5 pl-2.5 pr-1 text-[11.5px] font-semibold text-white backdrop-blur-md"
+                className="inline-flex w-fit max-w-full shrink-0 self-start items-center gap-3 rounded-[12px] border border-white/22 bg-black/20 py-0.5 pl-2.5 pr-1 text-[11.5px] font-semibold text-white backdrop-blur-md"
               >
                 <span className="whitespace-nowrap">{t('dipml.live.autoRainBoost')}</span>
                 {renderToggle()}
@@ -730,83 +720,72 @@ export function LiveWeatherCard({
             )}
           </div>
 
-          <div
-            className={`flex flex-col gap-1.5 rounded-[14px] border px-3 py-2.5 backdrop-blur-md ${
-              anyHazard
-                ? 'border-[#fca5a5]/45 bg-[#9f2222]/45'
-                : 'border-white/24 bg-black/18'
-            }`}
-          >
-            {anyHazard ? (
-              <>
-                {floodCount > 0 && (
-                  <div className="flex flex-col gap-0.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2 text-[12.5px] font-bold text-white">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#fb7185] ring-2 ring-[#fb7185]/35 shadow-[0_0_9px_rgba(251,113,133,0.9)]"
-                          aria-hidden="true"
-                        />
-                        <span className="tabular-nums">
-                          {t('dipml.live.floodActiveShort', { count: floodCount })}
+          {(anyHazard || !floods) && (
+            <div
+              className={`flex flex-col gap-1.5 rounded-[14px] border px-3 py-2.5 backdrop-blur-md ${
+                anyHazard
+                  ? 'border-[#fca5a5]/45 bg-[#9f2222]/45'
+                  : 'border-white/24 bg-black/18'
+              }`}
+            >
+              {anyHazard ? (
+                <>
+                  {floodCount > 0 && (
+                    <div className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 text-[12.5px] font-bold text-white">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#fb7185] ring-2 ring-[#fb7185]/35 shadow-[0_0_9px_rgba(251,113,133,0.9)]"
+                            aria-hidden="true"
+                          />
+                          <span className="tabular-nums">
+                            {t('dipml.live.floodActiveShort', { count: floodCount })}
+                          </span>
                         </span>
-                      </span>
+                        {floods && (
+                          <span className="rounded-full bg-white/18 px-2 py-0.5 text-[10.5px] font-bold text-white">
+                            {t(`dipml.severity.${floods.maxSeverity}`)}
+                          </span>
+                        )}
+                      </div>
                       {floods && (
-                        <span className="rounded-full bg-white/18 px-2 py-0.5 text-[10.5px] font-bold text-white">
-                          {t(`dipml.severity.${floods.maxSeverity}`)}
-                        </span>
+                        <p className="truncate pl-4 text-[11.5px] font-medium text-white/88">
+                          {floods.zones
+                            .slice(0, 2)
+                            .map((z) => z.name)
+                            .join(' · ')}
+                        </p>
                       )}
                     </div>
-                    {floods && (
-                      <p className="truncate pl-4 text-[11.5px] font-medium text-white/88">
-                        {floods.zones
-                          .slice(0, 2)
-                          .map((z) => z.name)
-                          .join(' · ')}
-                      </p>
-                    )}
-                  </div>
-                )}
+                  )}
 
-                {alertCount > 0 && (
-                  <div className="flex flex-col gap-0.5">
-                    <span className="inline-flex items-center gap-2 text-[12px] font-bold text-white">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.85)]"
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">
-                        {alerts[0].event || alerts[0].title}
+                  {alertCount > 0 && (
+                    <div className="flex flex-col gap-0.5">
+                      <span className="inline-flex items-center gap-2 text-[12px] font-bold text-white">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.85)]"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">
+                          {alerts[0].event || alerts[0].title}
+                        </span>
                       </span>
-                    </span>
-                    {alerts[0].kecamatan.length > 0 && (
-                      <p className="truncate pl-4 text-[11px] font-medium text-white/86">
-                        {alerts[0].kecamatan.slice(0, 3).join(', ')}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : floods ? (
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 text-[12.5px] font-bold text-white">
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#34d399] ring-2 ring-[#34d399]/35 shadow-[0_0_10px_rgba(52,211,153,0.95)]"
-                    aria-hidden="true"
-                  />
-                  <span>{t('dipml.live.allDry')}</span>
-                </span>
-                <span className="text-[11px] font-medium text-white/88">
-                  {t('dipml.live.noFloods24h')}
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 text-[12px] font-medium text-white/85">
-                <span className="h-2 w-2 shrink-0 rounded-full bg-white/45" aria-hidden="true" />
-                <span>{t('dipml.live.floodUnavailableShort')}</span>
-              </div>
-            )}
-          </div>
+                      {alerts[0].kecamatan.length > 0 && (
+                        <p className="truncate pl-4 text-[11px] font-medium text-white/86">
+                          {alerts[0].kecamatan.slice(0, 3).join(', ')}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-center gap-2 text-[12px] font-medium text-white/85">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-white/45" aria-hidden="true" />
+                  <span>{t('dipml.live.floodUnavailableShort')}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           <div
             title={t('dipml.live.autoRainBoostHint')}

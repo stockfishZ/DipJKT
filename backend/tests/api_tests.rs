@@ -1063,3 +1063,129 @@ async fn context_query_reuses_kecamatan_cache_and_route_uses_exact_weather() {
     assert_eq!(top["legs"][0]["dipml"]["regionLabel"], "Jagakarsa");
     assert_eq!(top["legs"][0]["dipml"]["legRaining"], true);
 }
+
+#[tokio::test]
+async fn live_rain_api_picks_ojol_car_over_moto_on_sman49_to_ancol() {
+    use dipjkt_backend::models::{
+        JakartaRegionId, LiveContext, LiveContextSource, RegionWeather, WeatherAlert,
+        WeatherAlertSeverity,
+    };
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, places) = test_state(&dir.path().join("dipjkt.db"), None);
+    let ancol = place_endpoint(&places, "place-ancol");
+
+    let mut regions = BTreeMap::new();
+    for id in JakartaRegionId::ALL {
+        let (lat, lng) = id.lat_lng();
+        regions.insert(
+            id,
+            RegionWeather {
+                id,
+                area_name: id.area_name().to_string(),
+                lat,
+                lng,
+                condition: "Partly Cloudy".to_string(),
+                weather_code: Some(2),
+                temp_c: Some(30.0),
+                humidity_pct: Some(72.0),
+                is_raining: false,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-31 17:00:00".to_string()),
+                slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(id),
+                adm4: None,
+            },
+        );
+    }
+    let mut kec_weather = BTreeMap::new();
+    kec_weather.insert(
+        "jaksel-jagakarsa".to_string(),
+        RegionWeather {
+            id: JakartaRegionId::Selatan,
+            area_name: "Jagakarsa".to_string(),
+            lat: -6.32537,
+            lng: 106.81925,
+            condition: "Thunderstorm".to_string(),
+            weather_code: Some(95),
+            temp_c: Some(26.0),
+            humidity_pct: Some(94.0),
+            is_raining: true,
+            is_heavy_rain: true,
+            observed_at: Some("2026-12-31 17:00:00".to_string()),
+            slots: None,
+            kecamatan_id: Some("jaksel-jagakarsa".to_string()),
+            kecamatan_name: Some("Jagakarsa".to_string()),
+            kota: Some(JakartaRegionId::Selatan),
+            adm4: Some("31.74.09.1001".to_string()),
+        },
+    );
+    state
+        .live_context
+        .set_cached(LiveContext {
+            source: LiveContextSource::Backend,
+            fetched_at: Some("2026-12-31T10:00:00Z".to_string()),
+            weather: None,
+            floods: None,
+            regions: Some(regions),
+            kecamatan_weather: Some(kec_weather),
+            alerts: Some(vec![WeatherAlert {
+                id: "cap-jagakarsa-thunderstorm".to_string(),
+                title: "Thunderstorm".to_string(),
+                severity: WeatherAlertSeverity::Moderate,
+                event: "Hujan Lebat dan Petir".to_string(),
+                kecamatan: vec!["JAGAKARSA".to_string()],
+                primary_kecamatan: Some(vec!["JAGAKARSA".to_string()]),
+                spread_kecamatan: None,
+                affected_kota: Some(vec![JakartaRegionId::Selatan]),
+                expires_at: None,
+                polygons: None,
+            }]),
+            errors: None,
+        })
+        .await;
+
+    let app = build_app(state);
+    let req = json!({
+        "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+        "destination": ancol,
+        "preferences": default_prefs(),
+        "conditions": [],
+        "dayOfWeek": 3,
+        "departureHour": 17,
+        "useLiveContext": true
+    });
+    let (status, _, body) = send_json(app, Method::POST, "/api/route", Some(req.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    let routes = body["routes"].as_array().expect("routes");
+    let top = &routes[0];
+    assert!(
+        top["legs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["mode"] == "ojol_car"),
+        "expected #1 route on stormy SMAN 49 -> Ancol to use ojol_car, got {} ({:?})",
+        top["id"],
+        top["violations"]
+    );
+    for r in routes {
+        let moto_wet = r["legs"].as_array().unwrap().iter().any(|l| {
+            l["mode"] == "ojol_moto"
+                && (l["dipml"]["legRaining"] == true || !l["dipml"]["stormAlert"].is_null())
+        });
+        let has_hard_cc = r["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule"] == "conditionConflict" && v["severity"] == "hard");
+        assert_eq!(
+            has_hard_cc, moto_wet,
+            "route {} ConditionConflict mismatch (moto_wet={moto_wet}, violations={:?})",
+            r["id"], r["violations"]
+        );
+    }
+}

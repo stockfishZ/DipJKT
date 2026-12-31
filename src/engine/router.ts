@@ -1016,6 +1016,22 @@ function signatureOfLegs(legs: RouteLeg[]): string {
     .join('>');
 }
 
+function legLiveWet(leg: RouteLeg, dipmlCtx: DipmlContext): boolean {
+  if (dipmlCtx.userRaining) return false;
+  if (dipmlCtx.hasPerLocationWeather) {
+    return leg.dipml?.legRaining === true || Boolean(leg.dipml?.stormAlert);
+  }
+  return dipmlCtx.rainTier !== 'none' || Boolean(leg.dipml?.stormAlert);
+}
+
+function legLiveHeavy(leg: RouteLeg, dipmlCtx: DipmlContext): boolean {
+  if (dipmlCtx.userRaining) return false;
+  if (dipmlCtx.hasPerLocationWeather) {
+    return leg.dipml?.legHeavyRain === true || Boolean(leg.dipml?.stormAlert);
+  }
+  return dipmlCtx.rainTier === 'heavy' || Boolean(leg.dipml?.stormAlert);
+}
+
 function evaluateCandidate(
   id: string,
   legs: RouteLeg[],
@@ -1102,8 +1118,25 @@ function evaluateCandidate(
     });
   }
 
-  // 6. Trip condition checks
-  if (conditions.has('raining')) {
+  // 6. Trip condition checks (manual chips + live BMKG rain/storm exposure on route legs)
+  const manualRaining = conditions.has('raining');
+  const coarseLiveRain =
+    !manualRaining && !dipmlCtx.hasPerLocationWeather && dipmlCtx.rainTier !== 'none';
+  const coarseLiveHeavy =
+    !manualRaining && !dipmlCtx.hasPerLocationWeather && dipmlCtx.rainTier === 'heavy';
+  const liveMotoExposed =
+    !manualRaining && legs.some((l) => l.mode === 'ojol_moto' && legLiveWet(l, dipmlCtx));
+  const liveMotoStorm =
+    liveMotoExposed &&
+    legs.some((l) => l.mode === 'ojol_moto' && Boolean(l.dipml?.stormAlert));
+  const liveMikroExposed =
+    !manualRaining && legs.some((l) => l.mode === 'mikrotrans' && legLiveWet(l, dipmlCtx));
+  const liveRouteWet =
+    !manualRaining && (legs.some((l) => legLiveWet(l, dipmlCtx)) || coarseLiveRain);
+  const liveRouteHeavy =
+    !manualRaining && (legs.some((l) => legLiveHeavy(l, dipmlCtx)) || coarseLiveHeavy);
+
+  if (manualRaining) {
     if (usesMoto) {
       violations.push({
         rule: 'conditionConflict',
@@ -1123,6 +1156,29 @@ function evaluateCandidate(
         },
       });
     }
+  } else if (liveMotoExposed) {
+    violations.push({
+      rule: 'conditionConflict',
+      severity: 'hard',
+      summary: liveMotoStorm
+        ? {
+            en: 'Motorcycle ojol passes through an active storm alert',
+            id: 'Ojol motor melewati peringatan badai aktif',
+          }
+        : {
+            en: 'Motorcycle ojol exposed to live BMKG rain on this route',
+            id: 'Ojol motor berisiko kehujanan (BMKG) di rute ini',
+          },
+    });
+  } else if (liveMikroExposed) {
+    violations.push({
+      rule: 'conditionConflict',
+      severity: 'soft',
+      summary: {
+        en: 'Open-air curb wait for Mikrotrans in live rain',
+        id: 'Menunggu Mikrotrans di pinggir jalan saat hujan (BMKG)',
+      },
+    });
   }
 
   if (conditions.has('heavyBags') && usesMoto) {
@@ -1180,15 +1236,23 @@ function evaluateCandidate(
   if (conditions.has('inHurry')) {
     score += avgDur * 1.9 + (usesMikro ? 18 : 0);
   }
-  const liveHeavyRainActive = dipmlCtx.hasPerLocationWeather
-    ? legs.some((l) => l.dipml?.legHeavyRain)
-    : dipmlCtx.rainTier === 'heavy';
 
-  if (conditions.has('raining')) {
+  if (manualRaining) {
     score += stats.totalWalkMeters / 70 + (usesMoto ? 80 : 0) + (usesMikro ? 18 : 0) + (usesCar ? -12 : 0);
-  } else if (liveHeavyRainActive) {
-    // Gentle ranking bias for live BMKG heavy rain without adding false hard violations to user rules.
-    score += stats.totalWalkMeters / 120 + (usesMoto ? 35 : 0) + (usesMikro ? 10 : 0) + (usesCar ? -6 : 0);
+  } else if (liveRouteWet) {
+    if (liveRouteHeavy) {
+      score +=
+        stats.totalWalkMeters / 85 +
+        (liveMotoExposed ? 70 : 0) +
+        (liveMikroExposed ? 16 : 0) +
+        (usesCar ? -12 : 0);
+    } else {
+      score +=
+        stats.totalWalkMeters / 110 +
+        (liveMotoExposed ? 55 : 0) +
+        (liveMikroExposed ? 12 : 0) +
+        (usesCar ? -10 : 0);
+    }
   }
   if (conditions.has('heavyBags')) {
     score += stats.totalWalkMeters / 60 + stats.transfers * 18 + (usesMoto ? 75 : 0) + (usesCar ? -14 : 0);
@@ -1580,9 +1644,28 @@ export function routeTrip(request: RouteRequest): RouteResponse {
   }
 
   const hasConditions = conditions.size > 0;
-  const allRoutes = Array.from(dedup.values()).sort((a, b) =>
-    compareRoutes(a, b, hasConditions),
-  );
+  const unsortedRoutes = Array.from(dedup.values());
+  const hasLiveRainExposure =
+    !hasConditions &&
+    unsortedRoutes.some((r) => r.violations.some((v) => v.rule === 'conditionConflict'));
+  const prioritizeConditions = hasConditions || hasLiveRainExposure;
+
+  if (
+    !conditions.has('raining') &&
+    !request.preferences.allowOjolCar &&
+    unsortedRoutes.some(
+      (r) =>
+        r.violations.some((v) => v.rule === 'conditionConflict' && v.severity === 'hard') &&
+        r.legs.some((l) => l.mode === 'ojol_moto'),
+    )
+  ) {
+    conflictNotes.push({
+      en: 'Live rain or storm alert affects motorcycle routes and cars are turned off, so covered transit leads with trade-offs noted.',
+      id: 'Hujan atau peringatan badai langsung mengenai rute ojol motor sementara mobil dimatikan, jadi transit tertutup diprioritaskan dengan selisih tertulis jelas.',
+    });
+  }
+
+  const allRoutes = unsortedRoutes.sort((a, b) => compareRoutes(a, b, prioritizeConditions));
 
   // Pick a diverse set of up to MAX_RETURNED_ROUTES: keep best transit, best ojol-bridge, and up to 1 direct ojol
   const selected: RouteOption[] = [];
@@ -1591,12 +1674,12 @@ export function routeTrip(request: RouteRequest): RouteResponse {
     selected.push(opt);
   };
 
-  if (hasConditions) {
+  if (prioritizeConditions) {
     // Condition-first: always preserve the top 5 condition-ranked routes even if they bend saved preferences.
     for (const r of allRoutes.slice(0, 5)) {
       addUnique(r);
     }
-    if (conditions.has('raining') || conditions.has('heavyBags')) {
+    if (conditions.has('raining') || conditions.has('heavyBags') || hasLiveRainExposure) {
       addUnique(allRoutes.find((r) => r.id === 'route-ojol-car-direct'));
     }
   } else {
@@ -1627,7 +1710,7 @@ export function routeTrip(request: RouteRequest): RouteResponse {
     addUnique(r);
   }
 
-  selected.sort((a, b) => compareRoutes(a, b, hasConditions));
+  selected.sort((a, b) => compareRoutes(a, b, prioritizeConditions));
   assignTags(selected);
 
   return {

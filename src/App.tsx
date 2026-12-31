@@ -9,8 +9,6 @@ import {
   Clock,
   Map as MapIcon,
   MapPinned,
-  PanelLeftClose,
-  PanelLeftOpen,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -225,7 +223,6 @@ export default function App() {
     capsule?: DOMRect;
   } | null>(null);
   const morphTimerRef = useRef<number | null>(null);
-  const [panelOpen, setPanelOpen] = useState(true);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileSearchFocus, setMobileSearchFocus] = useState<'origin' | 'destination' | null>(null);
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed');
@@ -347,9 +344,8 @@ export default function App() {
       setPinDropTarget(null);
       setMobileSearchOpen(false);
       setSearchCloseSignal((n) => n + 1);
-      if (isDesktop && !panelOpen) setPanelOpen(true);
     });
-  }, [transitionViewMode, isDesktop, panelOpen]);
+  }, [transitionViewMode]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -892,9 +888,8 @@ export default function App() {
       setMobileSearchOpen(false);
       setSearchCloseSignal((n) => n + 1);
       if (!isDesktop) setSheetSnap('half');
-      if (isDesktop && !panelOpen) setPanelOpen(true);
     },
-    [isDesktop, panelOpen],
+    [isDesktop],
   );
 
   const handleSwapEndpoints = useCallback(() => {
@@ -962,12 +957,11 @@ export default function App() {
       setSelectedRouteId(null);
       setPinDropTarget(null);
       setSearchCloseSignal((n) => n + 1);
-      if (isDesktop && !panelOpen) setPanelOpen(true);
       if (!isDesktop && ((target === 'origin' && destination) || (target === 'destination' && origin))) {
         setSheetSnap('half');
       }
     },
-    [isDesktop, panelOpen, origin, destination],
+    [isDesktop, origin, destination],
   );
 
   const handleUseGps = useCallback(
@@ -996,7 +990,6 @@ export default function App() {
           else setDestination(endpoint);
           setDetailRouteId(null);
           setSelectedRouteId(null);
-          if (isDesktop && !panelOpen) setPanelOpen(true);
           if (!isDesktop && ((target === 'origin' && destination) || (target === 'destination' && origin))) {
             setSheetSnap('half');
           }
@@ -1015,7 +1008,7 @@ export default function App() {
         { enableHighAccuracy: true, timeout: 9000, maximumAge: 30000 },
       );
     },
-    [t, showToast, isDesktop, panelOpen, origin, destination],
+    [t, showToast, isDesktop, origin, destination],
   );
 
   const handleOpenReport = useCallback((route: RouteOption | null) => {
@@ -1268,7 +1261,7 @@ export default function App() {
           onSelectStopEndpoint={handleSelectStopEndpoint}
           onGpsLocate={() => handleUseGps(origin ? 'destination' : 'origin')}
           gpsStatus={gpsStatus}
-          leftInsetPx={isDesktop && panelOpen && !isHome ? 452 : 0}
+          leftInsetPx={isDesktop && !isHome ? 452 : 0}
           bottomInsetPx={isDesktop || !hasBothEndpoints || isHome ? 0 : currentSheetHeight}
           floodZones={activeFloodZones}
           homeMode={isHome}
@@ -1414,168 +1407,121 @@ export default function App() {
             />
           </div>
 
-          {/* Left floating planner panel OR collapsed pill */}
-          <AnimatePresence mode="wait">
-            {panelOpen ? (
-              <motion.aside
-                key="desktop-panel"
-                id="planner-main"
-                aria-label={t('search.sectionTitle')}
-                initial={false}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -16 }}
-                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                className="fixed left-4 top-4 z-20 flex max-h-[calc(100dvh-32px)] w-[436px] flex-col overflow-hidden rounded-[16px] border border-line bg-card/96 backdrop-blur-md"
-                style={{ boxShadow: 'var(--shadow-panel)' }}
+          {/* Left floating planner panel */}
+          <motion.aside
+            key="desktop-panel"
+            id="planner-main"
+            aria-label={t('search.sectionTitle')}
+            initial={false}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed left-4 top-4 z-20 flex max-h-[calc(100dvh-32px)] w-[436px] flex-col overflow-hidden rounded-[16px] border border-line bg-card/96 backdrop-blur-md"
+            style={{ boxShadow: 'var(--shadow-panel)' }}
+          >
+            {/* Brand Header — click logo/wordmark to glide back Home */}
+            <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-3">
+              <button
+                type="button"
+                onClick={handleGoHome}
+                aria-label={t('nav.backToHome')}
+                title={t('nav.backToHome')}
+                className="flex min-w-0 items-center gap-2.5 rounded-[10px] py-0.5 pr-1 text-left transition-opacity hover:opacity-80"
               >
-                {/* Brand Header — click logo/wordmark to glide back Home */}
-                <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
-                  <button
-                    type="button"
-                    onClick={handleGoHome}
-                    aria-label={t('nav.backToHome')}
-                    title={t('nav.backToHome')}
-                    className="flex min-w-0 items-center gap-2.5 rounded-[10px] py-0.5 pr-1 text-left transition-opacity hover:opacity-80"
-                  >
-                    <div ref={logoRef} className="inline-flex shrink-0">
-                      <DipBrandMark size={30} />
-                    </div>
-                    <div className="min-w-0">
-                      <h1
-                        ref={titleRef}
-                        className="m-0 w-fit text-[18px] font-bold leading-none tracking-[-0.025em] text-ink"
-                      >
-                        {t('brand.name')}
-                      </h1>
-                      <p className="dip-map-chrome-enter m-0 mt-1 truncate text-[12px] font-medium text-muted">
-                        {t('brand.tagline')}
-                      </p>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPanelOpen(false)}
-                    aria-label={t('nav.collapsePanel')}
-                    title={t('nav.collapsePanel')}
-                    className="dip-map-chrome-enter inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-line bg-paper text-muted transition-colors hover:bg-surface hover:text-ink"
-                  >
-                    <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </header>
-
-                {/* Scrollable planner interior */}
-                <div className="scroll-subtle min-h-0 flex-1 overflow-y-auto px-4 py-3">
-                  <div className="flex flex-col gap-3">
-                    <SearchBar
-                      capsuleRef={capsuleRef}
-                      origin={origin}
-                      destination={destination}
-                      recentTrips={recentTrips}
-                      pinDropTarget={pinDropTarget}
-                      gpsStatus={gpsStatus}
-                      gpsError={gpsError}
-                      onSelectOrigin={(ep) => {
-                        setOrigin(ep);
-                        setDetailRouteId(null);
-                      }}
-                      onSelectDestination={(ep) => {
-                        setDestination(ep);
-                        setDetailRouteId(null);
-                      }}
-                      onSwap={handleSwapEndpoints}
-                      onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
-                      onClearRecentTrips={handleClearRecent}
-                      onUseGps={handleUseGps}
-                      onStartPinDrop={handleStartPinDrop}
-                      closeSignal={searchCloseSignal}
-                      useServerSearch={backendStatus === 'connected'}
-                      onServerUnreachable={handleServerUnreachable}
-                      onFindRoutes={() => {
-                        setSearchCloseSignal((n) => n + 1);
-                        if (origin && destination && !sameEndpoint) setDetailRouteId(null);
-                      }}
-                    />
-
-                    <div className="dip-map-chrome-enter flex flex-wrap items-center gap-1.5">
-                      <DipmlTimePicker
-                        dayOfWeek={selectedDayOfWeek}
-                        hour={selectedHour}
-                        serverTimeIso={liveContext?.fetchedAt ?? null}
-                        onChange={handleChangeDepartureSlot}
-                      />
-                      {!detailRoute && (
-                        <LiveContextPill
-                          context={liveContext}
-                          loading={liveContextLoading}
-                          autoLiveRain={autoLiveRain}
-                          onToggleAutoLiveRain={handleToggleAutoLiveRain}
-                          onRefresh={handleRefreshLiveContext}
-                          origin={origin}
-                          destination={destination}
-                          origPreferredKota={origPreferredKota}
-                          destPreferredKota={destPreferredKota}
-                          departureHour={selectedHour}
-                        />
-                      )}
-                    </div>
-
-                    <div className="dip-map-chrome-enter">
-                      <ConditionChips
-                        active={conditions}
-                        onToggle={handleToggleCondition}
-                        onClear={handleClearConditions}
-                        layout="wrap"
-                        showHeader
-                      />
-                    </div>
-
-                    {plannerResultsNode && (
-                      <div className="dip-map-chrome-enter border-t border-line pt-3">
-                        {plannerResultsNode}
-                      </div>
-                    )}
-
-                    <div className="dip-map-chrome-enter">
-                      {renderPanelFooter()}
-                    </div>
-                  </div>
+                <div ref={logoRef} className="inline-flex shrink-0">
+                  <DipBrandMark size={30} />
                 </div>
-              </motion.aside>
-            ) : (
-              <motion.div
-                key="desktop-panel-collapsed"
-                id="planner-main"
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -10 }}
-                transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-                className="fixed left-4 top-4 z-20 flex items-center gap-2 rounded-[14px] border border-line bg-card/95 p-1.5 backdrop-blur-md"
-                style={{ boxShadow: 'var(--shadow-float)' }}
-              >
-                <button
-                  type="button"
-                  onClick={handleGoHome}
-                  aria-label={t('nav.backToHome')}
-                  title={t('nav.backToHome')}
-                  className="flex items-center gap-2 rounded-[10px] pl-1.5 pr-1 transition-opacity hover:opacity-80"
-                >
-                  <DipBrandMark size={26} />
-                  <h1 className="m-0 text-[15px] font-bold tracking-[-0.02em] text-ink">
+                <div className="min-w-0">
+                  <h1
+                    ref={titleRef}
+                    className="m-0 w-fit text-[18px] font-bold leading-none tracking-[-0.025em] text-ink"
+                  >
                     {t('brand.name')}
                   </h1>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPanelOpen(true)}
-                  aria-label={t('nav.expandPanel')}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-accent px-3 text-[12.5px] font-semibold text-accent-ink transition-colors hover:bg-accent-hover"
-                >
-                  <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                  <span>{t('nav.expandPanel')}</span>
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
+                  <p className="dip-map-chrome-enter m-0 mt-1 truncate text-[12px] font-medium text-muted">
+                    {t('brand.tagline')}
+                  </p>
+                </div>
+              </button>
+            </header>
+
+            {/* Scrollable planner interior */}
+            <div className="scroll-subtle min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              <div className="flex flex-col gap-3">
+                <SearchBar
+                  capsuleRef={capsuleRef}
+                  origin={origin}
+                  destination={destination}
+                  recentTrips={recentTrips}
+                  pinDropTarget={pinDropTarget}
+                  gpsStatus={gpsStatus}
+                  gpsError={gpsError}
+                  onSelectOrigin={(ep) => {
+                    setOrigin(ep);
+                    setDetailRouteId(null);
+                  }}
+                  onSelectDestination={(ep) => {
+                    setDestination(ep);
+                    setDetailRouteId(null);
+                  }}
+                  onSwap={handleSwapEndpoints}
+                  onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
+                  onClearRecentTrips={handleClearRecent}
+                  onUseGps={handleUseGps}
+                  onStartPinDrop={handleStartPinDrop}
+                  closeSignal={searchCloseSignal}
+                  useServerSearch={backendStatus === 'connected'}
+                  onServerUnreachable={handleServerUnreachable}
+                  onFindRoutes={() => {
+                    setSearchCloseSignal((n) => n + 1);
+                    if (origin && destination && !sameEndpoint) setDetailRouteId(null);
+                  }}
+                />
+
+                <div className="dip-map-chrome-enter flex flex-wrap items-center gap-1.5">
+                  <DipmlTimePicker
+                    dayOfWeek={selectedDayOfWeek}
+                    hour={selectedHour}
+                    serverTimeIso={liveContext?.fetchedAt ?? null}
+                    onChange={handleChangeDepartureSlot}
+                  />
+                  {!detailRoute && (
+                    <LiveContextPill
+                      context={liveContext}
+                      loading={liveContextLoading}
+                      autoLiveRain={autoLiveRain}
+                      onToggleAutoLiveRain={handleToggleAutoLiveRain}
+                      onRefresh={handleRefreshLiveContext}
+                      origin={origin}
+                      destination={destination}
+                      origPreferredKota={origPreferredKota}
+                      destPreferredKota={destPreferredKota}
+                      departureHour={selectedHour}
+                    />
+                  )}
+                </div>
+
+                <div className="dip-map-chrome-enter">
+                  <ConditionChips
+                    active={conditions}
+                    onToggle={handleToggleCondition}
+                    onClear={handleClearConditions}
+                    layout="wrap"
+                    showHeader
+                  />
+                </div>
+
+                {plannerResultsNode && (
+                  <div className="dip-map-chrome-enter border-t border-line pt-3">
+                    {plannerResultsNode}
+                  </div>
+                )}
+
+                <div className="dip-map-chrome-enter">
+                  {renderPanelFooter()}
+                </div>
+              </div>
+            </div>
+          </motion.aside>
         </>
       )}
 

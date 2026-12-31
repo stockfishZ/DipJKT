@@ -11,7 +11,6 @@ import {
   CloudRain,
   Compass,
   Copy,
-  ExternalLink,
   Flag,
   Footprints,
   Hand,
@@ -81,6 +80,54 @@ async function copyTextSafe(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function GojekMark() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <path
+        d="M7.57 17.67A7.2 7.2 0 1 1 16.43 17.67"
+        stroke="currentColor"
+        strokeWidth="3.6"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="12" r="2.9" fill="currentColor" />
+    </svg>
+  );
+}
+
+function GrabMark() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <path
+        d="M18.2 7.2A8 8 0 1 0 19.8 12H13"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15.32 9.36A4.4 4.4 0 1 0 15.32 14.64"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }
 
 function formatDurationRange(dur: [number, number], exactText: (min: number) => string, rangeText: (min: number, max: number) => string): string {
@@ -520,18 +567,18 @@ export function RouteDetail({
                               <button
                                 type="button"
                                 onClick={() => void handleOpenRideApp(leg, leg.deepLink!.gojek)}
-                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#15803d] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[#116932] active:scale-[0.98] lg:min-h-[34px]"
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#00AA13] px-3 text-[12px] font-bold text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-[#008F10] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:scale-[0.98] lg:min-h-[34px]"
                               >
-                                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <GojekMark />
                                 <span>{t('routeDetail.openInGojek')}</span>
                               </button>
 
                               <button
                                 type="button"
                                 onClick={() => void handleOpenRideApp(leg, leg.deepLink!.grab)}
-                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#0f766e] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[#0c5e58] active:scale-[0.98] lg:min-h-[34px]"
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#00B14F] px-3 text-[12px] font-bold text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-[#009944] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:scale-[0.98] lg:min-h-[34px]"
                               >
-                                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <GrabMark />
                                 <span>{t('routeDetail.openInGrab')}</span>
                               </button>
 

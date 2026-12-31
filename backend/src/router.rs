@@ -1471,6 +1471,36 @@ fn signature_of_legs(legs: &[RouteLeg]) -> String {
     }
 }
 
+fn leg_live_wet(leg: &RouteLeg, dipml_ctx: &DipmlContext) -> bool {
+    if dipml_ctx.user_raining {
+        return false;
+    }
+    let has_alert = leg.dipml.as_ref().is_some_and(|d| d.storm_alert.is_some());
+    if dipml_ctx.has_per_location_weather {
+        leg.dipml
+            .as_ref()
+            .is_some_and(|d| d.leg_raining == Some(true))
+            || has_alert
+    } else {
+        dipml_ctx.rain_tier != RainTier::None || has_alert
+    }
+}
+
+fn leg_live_heavy(leg: &RouteLeg, dipml_ctx: &DipmlContext) -> bool {
+    if dipml_ctx.user_raining {
+        return false;
+    }
+    let has_alert = leg.dipml.as_ref().is_some_and(|d| d.storm_alert.is_some());
+    if dipml_ctx.has_per_location_weather {
+        leg.dipml
+            .as_ref()
+            .is_some_and(|d| d.leg_heavy_rain == Some(true))
+            || has_alert
+    } else {
+        dipml_ctx.rain_tier == RainTier::Heavy || has_alert
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_candidate(
     network: &TransitNetwork,
@@ -1604,8 +1634,33 @@ fn evaluate_candidate(
         }
     }
 
-    // 6. Trip condition checks
-    if conditions.contains(&ConditionId::Raining) {
+    // 6. Trip condition checks (manual conditions + confirmed live BMKG rain/storm exposure)
+    let manual_raining = conditions.contains(&ConditionId::Raining);
+    let coarse_live_rain = !dipml_ctx.user_raining
+        && !dipml_ctx.has_per_location_weather
+        && dipml_ctx.rain_tier != RainTier::None;
+    let coarse_live_heavy = !dipml_ctx.user_raining
+        && !dipml_ctx.has_per_location_weather
+        && dipml_ctx.rain_tier == RainTier::Heavy;
+    let live_moto_exposed = !manual_raining
+        && legs
+            .iter()
+            .any(|l| l.mode == TransitMode::OjolMoto && leg_live_wet(l, dipml_ctx));
+    let live_moto_storm = !manual_raining
+        && legs.iter().any(|l| {
+            l.mode == TransitMode::OjolMoto
+                && l.dipml.as_ref().is_some_and(|d| d.storm_alert.is_some())
+        });
+    let live_mikro_exposed = !manual_raining
+        && legs
+            .iter()
+            .any(|l| l.mode == TransitMode::Mikrotrans && leg_live_wet(l, dipml_ctx));
+    let live_route_wet =
+        !manual_raining && (legs.iter().any(|l| leg_live_wet(l, dipml_ctx)) || coarse_live_rain);
+    let live_route_heavy =
+        !manual_raining && (legs.iter().any(|l| leg_live_heavy(l, dipml_ctx)) || coarse_live_heavy);
+
+    if manual_raining {
         if uses_moto {
             violations.push(RuleViolation {
                 rule: RuleKey::ConditionConflict,
@@ -1627,6 +1682,33 @@ fn evaluate_candidate(
                 ),
             });
         }
+    } else if live_moto_exposed {
+        violations.push(RuleViolation {
+            rule: RuleKey::ConditionConflict,
+            severity: RuleSeverity::Hard,
+            delta_value: None,
+            summary: if live_moto_storm {
+                LocalizedText::new(
+                    "Motorcycle ojol passes through an active storm alert",
+                    "Ojol motor melewati peringatan badai aktif",
+                )
+            } else {
+                LocalizedText::new(
+                    "Motorcycle ojol exposed to live BMKG rain on this route",
+                    "Ojol motor berisiko kehujanan (BMKG) di rute ini",
+                )
+            },
+        });
+    } else if live_mikro_exposed {
+        violations.push(RuleViolation {
+            rule: RuleKey::ConditionConflict,
+            severity: RuleSeverity::Soft,
+            delta_value: None,
+            summary: LocalizedText::new(
+                "Open-air curb wait for Mikrotrans in live rain",
+                "Menunggu Mikrotrans di pinggir jalan saat hujan (BMKG)",
+            ),
+        });
     }
 
     if conditions.contains(&ConditionId::HeavyBags) && uses_moto {
@@ -1695,27 +1777,23 @@ fn evaluate_candidate(
     if conditions.contains(&ConditionId::InHurry) {
         score += avg_dur * 1.9 + if uses_mikro { 18.0 } else { 0.0 };
     }
-    let live_heavy_rain_active = if dipml_ctx.has_per_location_weather {
-        legs.iter().any(|l| {
-            l.dipml
-                .as_ref()
-                .is_some_and(|d| d.leg_heavy_rain == Some(true))
-        })
-    } else {
-        dipml_ctx.rain_tier == RainTier::Heavy
-    };
-
-    if conditions.contains(&ConditionId::Raining) {
+    if manual_raining {
         score += (stats.total_walk_meters as f64) / 70.0
             + if uses_moto { 80.0 } else { 0.0 }
             + if uses_mikro { 18.0 } else { 0.0 }
             + if uses_car { -12.0 } else { 0.0 };
-    } else if live_heavy_rain_active {
-        // Gentle ranking bias for live BMKG heavy rain without adding false hard violations to user rules.
-        score += (stats.total_walk_meters as f64) / 120.0
-            + if uses_moto { 35.0 } else { 0.0 }
-            + if uses_mikro { 10.0 } else { 0.0 }
-            + if uses_car { -6.0 } else { 0.0 };
+    } else if live_route_wet {
+        if live_route_heavy {
+            score += (stats.total_walk_meters as f64) / 85.0
+                + if live_moto_exposed { 70.0 } else { 0.0 }
+                + if live_mikro_exposed { 16.0 } else { 0.0 }
+                + if uses_car { -12.0 } else { 0.0 };
+        } else {
+            score += (stats.total_walk_meters as f64) / 110.0
+                + if live_moto_exposed { 55.0 } else { 0.0 }
+                + if live_mikro_exposed { 12.0 } else { 0.0 }
+                + if uses_car { -10.0 } else { 0.0 };
+        }
     }
     if conditions.contains(&ConditionId::HeavyBags) {
         score += (stats.total_walk_meters as f64) / 60.0
@@ -1984,7 +2062,7 @@ pub fn route_trip_with_dipml_and_kecamatan(
     let dipml_ctx = build_dipml_context_with_kecamatan(request, &conditions, Arc::clone(kecamatan));
     let hour = dipml_ctx.hour;
     let after_hours = is_after_hours_jakarta(hour);
-    let conflict_notes = build_conflict_notes(&request.preferences, &conditions);
+    let mut conflict_notes = build_conflict_notes(&request.preferences, &conditions);
 
     let straight_dist = round_meters_u32(haversine_meters(
         request.origin.coord,
@@ -2357,7 +2435,28 @@ pub fn route_trip_with_dipml_and_kecamatan(
         .into_iter()
         .filter_map(|sig| dedup.remove(&sig))
         .collect();
-    sort_routes(&mut all_routes, has_conditions);
+    let has_live_rain_exposure = !has_conditions
+        && all_routes.iter().any(|r| {
+            r.violations
+                .iter()
+                .any(|v| v.rule == RuleKey::ConditionConflict)
+        });
+    let prioritize_conditions = has_conditions || has_live_rain_exposure;
+    if !conditions.contains(&ConditionId::Raining)
+        && !request.preferences.allow_ojol_car
+        && all_routes.iter().any(|r| {
+            r.violations
+                .iter()
+                .any(|v| v.rule == RuleKey::ConditionConflict && v.severity == RuleSeverity::Hard)
+                && r.legs.iter().any(|l| l.mode == TransitMode::OjolMoto)
+        })
+    {
+        conflict_notes.push(LocalizedText::new(
+            "Live rain or storm alert affects motorcycle routes and cars are turned off, so covered transit leads with trade-offs noted.",
+            "Hujan atau peringatan badai langsung mengenai rute ojol motor sementara mobil dimatikan, jadi transit tertutup diprioritaskan dengan selisih tertulis jelas.",
+        ));
+    }
+    sort_routes(&mut all_routes, prioritize_conditions);
 
     // Select diverse top routes up to MAX_RETURNED_ROUTES
     let mut selected: Vec<RouteOption> = Vec::new();
@@ -2367,13 +2466,14 @@ pub fn route_trip_with_dipml_and_kecamatan(
         }
     };
 
-    if has_conditions {
+    if prioritize_conditions {
         // Condition-first: always preserve the top 5 condition-ranked routes even if they bend saved preferences.
         for r in all_routes.iter().take(5) {
             push_unique(&mut selected, r);
         }
         if conditions.contains(&ConditionId::Raining)
             || conditions.contains(&ConditionId::HeavyBags)
+            || has_live_rain_exposure
         {
             if let Some(direct_car) = all_routes.iter().find(|r| r.id == "route-ojol-car-direct") {
                 push_unique(&mut selected, direct_car);
@@ -2415,7 +2515,7 @@ pub fn route_trip_with_dipml_and_kecamatan(
         push_unique(&mut selected, r);
     }
 
-    sort_routes(&mut selected, has_conditions);
+    sort_routes(&mut selected, prioritize_conditions);
     assign_tags(&mut selected);
 
     Ok(RouteResponse {
@@ -3656,5 +3756,258 @@ mod tests {
                 .as_deref(),
             Some("Hujan Lebat (JAGAKARSA)")
         );
+    }
+
+    #[test]
+    fn live_rain_or_storm_prefers_ojol_car_over_ojol_moto_and_respects_dry_and_no_car() {
+        use crate::models::{JakartaRegionId, RegionWeather, WeatherAlert, WeatherAlertSeverity};
+        use std::collections::BTreeMap;
+
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
+        let graph = RoutingGraph::build(&net);
+        let dipml = DipmlTraffic::load_from_dir(&data_dir).expect("load dipml traffic");
+        let kec = Arc::new(KecamatanData::load_from_dir(&data_dir).expect("load kecamatan"));
+
+        let sman49 = [106.81981, -6.32474];
+        let ancol = [106.8451, -6.1256];
+
+        let mut dry_regions = BTreeMap::new();
+        for id in JakartaRegionId::ALL {
+            let (lat, lng) = id.lat_lng();
+            dry_regions.insert(
+                id,
+                RegionWeather {
+                    id,
+                    area_name: id.area_name().to_string(),
+                    lat,
+                    lng,
+                    condition: "Partly Cloudy".to_string(),
+                    weather_code: Some(2),
+                    temp_c: Some(30.0),
+                    humidity_pct: Some(72.0),
+                    is_raining: false,
+                    is_heavy_rain: false,
+                    observed_at: Some("2026-12-31 17:00:00".to_string()),
+                    slots: None,
+                    kecamatan_id: None,
+                    kecamatan_name: None,
+                    kota: Some(id),
+                    adm4: None,
+                },
+            );
+        }
+
+        let mut rainy_jagakarsa = BTreeMap::new();
+        rainy_jagakarsa.insert(
+            "jaksel-jagakarsa".to_string(),
+            RegionWeather {
+                id: JakartaRegionId::Selatan,
+                area_name: "Jagakarsa".to_string(),
+                lat: -6.32537,
+                lng: 106.81925,
+                condition: "Thunderstorm".to_string(),
+                weather_code: Some(95),
+                temp_c: Some(26.0),
+                humidity_pct: Some(94.0),
+                is_raining: true,
+                is_heavy_rain: true,
+                observed_at: Some("2026-12-31 17:00:00".to_string()),
+                slots: None,
+                kecamatan_id: Some("jaksel-jagakarsa".to_string()),
+                kecamatan_name: Some("Jagakarsa".to_string()),
+                kota: Some(JakartaRegionId::Selatan),
+                adm4: Some("31.74.09.1001".to_string()),
+            },
+        );
+
+        let storm_alert = WeatherAlert {
+            id: "dki-jagakarsa-storm".to_string(),
+            title: "Thunderstorm".to_string(),
+            severity: WeatherAlertSeverity::Moderate,
+            event: "Hujan Lebat dan Petir".to_string(),
+            kecamatan: vec!["JAGAKARSA".to_string()],
+            primary_kecamatan: Some(vec!["JAGAKARSA".to_string()]),
+            spread_kecamatan: None,
+            affected_kota: Some(vec![JakartaRegionId::Selatan]),
+            expires_at: Some("2026-12-31T20:00:00+07:00".to_string()),
+            polygons: None,
+        };
+
+        let make_req = |prefs: Preferences,
+                        kec_weather: Option<BTreeMap<String, RegionWeather>>,
+                        alerts: Option<Vec<WeatherAlert>>| RouteRequest {
+            origin: RouteEndpoint {
+                label: "SMAN 49".to_string(),
+                coord: sman49,
+                place_id: None,
+                is_pin_drop: Some(true),
+            },
+            destination: RouteEndpoint {
+                label: "Ancol".to_string(),
+                coord: ancol,
+                place_id: Some("place-ancol".to_string()),
+                is_pin_drop: None,
+            },
+            preferences: prefs,
+            conditions: vec![],
+            day_of_week: Some(3),
+            departure_hour: Some(17.0),
+            use_live_context: Some(true),
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: None,
+            regions: Some(dry_regions.clone()),
+            kecamatan_weather: kec_weather,
+            alerts,
+        };
+
+        // 1. Rainy/stormy Jagakarsa (manual raining OFF, useLiveContext ON) -> ojol_car leads over ojol_moto
+        let wet_resp = route_trip_with_dipml_and_kecamatan(
+            &net,
+            &graph,
+            &dipml,
+            &kec,
+            &make_req(
+                DEFAULT_PREFERENCES,
+                Some(rainy_jagakarsa.clone()),
+                Some(vec![storm_alert.clone()]),
+            ),
+        )
+        .expect("wet route ok");
+        let first_car = wet_resp
+            .routes
+            .iter()
+            .position(|r| r.legs.iter().any(|l| l.mode == TransitMode::OjolCar))
+            .expect("wet route includes ojol_car");
+        let first_moto = wet_resp
+            .routes
+            .iter()
+            .position(|r| r.legs.iter().any(|l| l.mode == TransitMode::OjolMoto));
+        assert_eq!(
+            first_car, 0,
+            "expected ojol_car route #1 on rainy/stormy SMAN 49 -> Ancol, got {} ({:?})",
+            wet_resp.routes[0].id, wet_resp.routes[0].violations
+        );
+        if let Some(moto_i) = first_moto {
+            assert!(first_car < moto_i);
+        }
+        // Any route whose ojol_moto leg actually hits live rain or storm alert must carry ConditionConflict (Hard)
+        for r in &wet_resp.routes {
+            let moto_wet = r.legs.iter().any(|l| {
+                l.mode == TransitMode::OjolMoto
+                    && l.dipml
+                        .as_ref()
+                        .is_some_and(|d| d.leg_raining == Some(true) || d.storm_alert.is_some())
+            });
+            let has_hard_cc = r
+                .violations
+                .iter()
+                .any(|v| v.rule == RuleKey::ConditionConflict && v.severity == RuleSeverity::Hard);
+            assert_eq!(
+                has_hard_cc, moto_wet,
+                "route {} ConditionConflict mismatch (moto_wet={moto_wet}, violations={:?})",
+                r.id, r.violations
+            );
+        }
+
+        // 2. Light-rain test (BMKG code 61, NO storm alert) -> still picks ojol_car ahead of ojol_moto
+        let mut light_rain_jagakarsa = rainy_jagakarsa.clone();
+        if let Some(rw) = light_rain_jagakarsa.get_mut("jaksel-jagakarsa") {
+            rw.condition = "Light Rain".to_string();
+            rw.weather_code = Some(61);
+            rw.is_heavy_rain = false;
+        }
+        let light_resp = route_trip_with_dipml_and_kecamatan(
+            &net,
+            &graph,
+            &dipml,
+            &kec,
+            &make_req(DEFAULT_PREFERENCES, Some(light_rain_jagakarsa), None),
+        )
+        .expect("light rain route ok");
+        let light_car = light_resp
+            .routes
+            .iter()
+            .position(|r| r.legs.iter().any(|l| l.mode == TransitMode::OjolCar))
+            .expect("light rain includes ojol_car");
+        let light_moto = light_resp
+            .routes
+            .iter()
+            .position(|r| r.legs.iter().any(|l| l.mode == TransitMode::OjolMoto));
+        if let Some(moto_i) = light_moto {
+            assert!(
+                light_car < moto_i,
+                "expected ojol_car ({light_car}) ahead of ojol_moto ({moto_i}) in live light rain"
+            );
+        }
+        for r in &light_resp.routes {
+            let moto_wet = r.legs.iter().any(|l| {
+                l.mode == TransitMode::OjolMoto
+                    && l.dipml
+                        .as_ref()
+                        .is_some_and(|d| d.leg_raining == Some(true) || d.storm_alert.is_some())
+            });
+            if moto_wet {
+                assert!(r.violations.iter().any(|v| {
+                    v.rule == RuleKey::ConditionConflict && v.severity == RuleSeverity::Hard
+                }));
+            }
+        }
+
+        // 3. Dry Jagakarsa -> ojol_moto still preferred normally ahead of ojol_car
+        let dry_resp = route_trip_with_dipml_and_kecamatan(
+            &net,
+            &graph,
+            &dipml,
+            &kec,
+            &make_req(DEFAULT_PREFERENCES, None, None),
+        )
+        .expect("dry route ok");
+        let dry_moto = dry_resp
+            .routes
+            .iter()
+            .position(|r| r.legs.iter().any(|l| l.mode == TransitMode::OjolMoto))
+            .expect("dry route includes ojol_moto");
+        let dry_car = dry_resp
+            .routes
+            .iter()
+            .position(|r| r.legs.iter().any(|l| l.mode == TransitMode::OjolCar));
+        if let Some(car_i) = dry_car {
+            assert!(
+                dry_moto < car_i,
+                "expected dry route to prefer ojol_moto ({dry_moto}) ahead of ojol_car ({car_i})"
+            );
+        }
+        assert!(dry_resp.routes.iter().all(|r| !r
+            .violations
+            .iter()
+            .any(|v| v.rule == RuleKey::ConditionConflict)));
+
+        // 4. allowOjolCar = false respected transparently (car NEVER labeled best_match; conflict note emitted)
+        let mut no_car_prefs = DEFAULT_PREFERENCES;
+        no_car_prefs.allow_ojol_car = false;
+        let no_car_resp = route_trip_with_dipml_and_kecamatan(
+            &net,
+            &graph,
+            &dipml,
+            &kec,
+            &make_req(no_car_prefs, Some(rainy_jagakarsa), Some(vec![storm_alert])),
+        )
+        .expect("no car route ok");
+        assert!(!no_car_resp.conflict_notes.is_empty());
+        for r in &no_car_resp.routes {
+            if r.legs.iter().any(|l| l.mode == TransitMode::OjolCar) {
+                assert_ne!(
+                    r.tier,
+                    RouteTier::BestMatch,
+                    "ojol_car route {} must never be best_match when allowOjolCar=false",
+                    r.id
+                );
+                assert!(r.violations.iter().any(|v| v.rule == RuleKey::OjolCar));
+            }
+        }
     }
 }
