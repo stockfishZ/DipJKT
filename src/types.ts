@@ -108,6 +108,7 @@ export interface RouteRequest {
   liveHeavyRain?: boolean;
   floodZones?: FloodZone[];
   regions?: Record<JakartaRegionId, RegionWeather>;
+  kecamatanWeather?: Record<string, RegionWeather>;
   alerts?: WeatherAlert[];
 }
 
@@ -137,6 +138,10 @@ export interface RegionWeather {
   isHeavyRain: boolean;
   observedAt: string | null;
   slots?: RegionForecastSlot[];
+  kecamatanId?: string;
+  kecamatanName?: string;
+  kota?: JakartaRegionId;
+  adm4?: string;
 }
 
 export interface WeatherAlert {
@@ -148,6 +153,9 @@ export interface WeatherAlert {
   expiresAt: string | null;
   /** Polygon rings in [lng, lat] order. */
   polygons?: [number, number][][];
+  primaryKecamatan?: string[];
+  spreadKecamatan?: string[];
+  affectedKota?: JakartaRegionId[];
 }
 
 export type TrafficLevel = 'clear' | 'moderate' | 'heavy' | 'severe';
@@ -200,6 +208,7 @@ export interface LiveContext {
   weather: LiveWeather | null;
   floods: LiveFloods | null;
   regions?: Record<JakartaRegionId, RegionWeather>;
+  kecamatanWeather?: Record<string, RegionWeather>;
   alerts?: WeatherAlert[];
   errors?: string[];
 }
@@ -217,6 +226,8 @@ export interface DipmlLegInfo {
   notes: string[];
   regionId?: JakartaRegionId;
   regionLabel?: string;
+  kecamatanId?: string;
+  kecamatanName?: string;
   weatherCondition?: string;
   weatherCode?: number | null;
   tempC?: number | null;
@@ -241,6 +252,10 @@ export interface DipmlRouteSummary {
   highlights: string[];
   startRegionId?: JakartaRegionId;
   endRegionId?: JakartaRegionId;
+  startKecamatanId?: string;
+  startKecamatanName?: string;
+  endKecamatanId?: string;
+  endKecamatanName?: string;
   weatherSplit?: boolean;
   stormAlert?: string | null;
 }

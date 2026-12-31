@@ -28,6 +28,8 @@ import { RouteDetail } from './components/planner/RouteDetail';
 import { RouteList } from './components/planner/RouteList';
 import { SearchBar } from './components/planner/SearchBar';
 import { TopControls } from './components/planner/TopControls';
+import { PLACES } from './data/places';
+import { nearestKecamatan, preferredKotaFromDistrict } from './data/kecamatan';
 import { STOPS, TRANSIT_LINES } from './data/transitNetwork';
 import { formatIdrShort, haversineMeters } from './engine/geo';
 import { DEFAULT_PREFERENCES, routeTrip } from './engine/router';
@@ -42,6 +44,7 @@ import {
 import {
   LIVE_CONTEXT_TTL_MS,
   fetchLiveContext,
+  filterDkiAlerts,
   loadCachedLiveContext,
 } from './lib/liveContext';
 import {
@@ -58,6 +61,7 @@ import {
 import type {
   ConditionId,
   Coord,
+  JakartaRegionId,
   Lang,
   LiveContext,
   Preferences,
@@ -70,6 +74,23 @@ import type {
 } from './types';
 
 const AUTO_LIVE_RAIN_STORAGE_KEY = 'dipjkt_auto_live_rain_v1';
+const PLACE_DISTRICT_BY_ID = new Map(PLACES.map((p) => [p.id, p.district]));
+
+function resolvePreferredKota(
+  endpoint: RouteEndpoint | null,
+  stops: Stop[],
+): JakartaRegionId | undefined {
+  if (!endpoint) return undefined;
+  if (endpoint.placeId) {
+    const placeDistrict = PLACE_DISTRICT_BY_ID.get(endpoint.placeId);
+    const fromPlace = preferredKotaFromDistrict(placeDistrict);
+    if (fromPlace) return fromPlace;
+  }
+  const matchedStop = stops.find(
+    (s) => s.name === endpoint.label || `stop-${s.id}` === endpoint.placeId,
+  );
+  return preferredKotaFromDistrict(matchedStop?.district);
+}
 
 function loadAutoLiveRain(): boolean {
   try {
@@ -313,17 +334,50 @@ export default function App() {
 
   const isBackendOffline = backendStatus === 'offline';
 
+  const origPreferredKota = useMemo(
+    () => resolvePreferredKota(origin, networkStops),
+    [origin, networkStops],
+  );
+  const destPreferredKota = useMemo(
+    () => resolvePreferredKota(destination, networkStops),
+    [destination, networkStops],
+  );
+  const routeKecamatanIds = useMemo(() => {
+    if (!origin || !destination) return undefined;
+    const ids: string[] = [];
+    const pushUnique = (id: string) => {
+      if (!ids.includes(id)) ids.push(id);
+    };
+    pushUnique(nearestKecamatan(origin.coord[1], origin.coord[0], origPreferredKota).id);
+    const midLat = (origin.coord[1] + destination.coord[1]) / 2;
+    const midLng = (origin.coord[0] + destination.coord[0]) / 2;
+    pushUnique(nearestKecamatan(midLat, midLng).id);
+    pushUnique(nearestKecamatan(destination.coord[1], destination.coord[0], destPreferredKota).id);
+    return ids;
+  }, [origin, destination, origPreferredKota, destPreferredKota]);
+
   // Fetch free live BMKG weather + PetaBencana flood context on mount & every 15 min
   const handleRefreshLiveContext = useCallback(() => {
     setLiveContextLoading(true);
-    void fetchLiveContext({ force: true })
+    void fetchLiveContext({
+      force: true,
+      ...(origin && destination
+        ? {
+            origLat: origin.coord[1],
+            origLng: origin.coord[0],
+            destLat: destination.coord[1],
+            destLng: destination.coord[0],
+            kecamatanIds: routeKecamatanIds,
+          }
+        : {}),
+    })
       .then((ctx) => {
         setLiveContext(ctx);
       })
       .finally(() => {
         setLiveContextLoading(false);
       });
-  }, []);
+  }, [origin, destination, routeKecamatanIds]);
 
   useEffect(() => {
     if (isOffline) return;
@@ -350,6 +404,43 @@ export default function App() {
       window.clearInterval(interval);
     };
   }, [isOffline]);
+
+  // On-demand exact kecamatan weather refresh when origin & destination pins change (cached per ADM4)
+  useEffect(() => {
+    if (isOffline || !origin || !destination) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setLiveContextLoading(true);
+      void fetchLiveContext({
+        signal: controller.signal,
+        origLat: origin.coord[1],
+        origLng: origin.coord[0],
+        destLat: destination.coord[1],
+        destLng: destination.coord[0],
+        kecamatanIds: routeKecamatanIds,
+      })
+        .then((ctx) => {
+          if (!cancelled) setLiveContext(ctx);
+        })
+        .finally(() => {
+          if (!cancelled) setLiveContextLoading(false);
+        });
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    isOffline,
+    origin?.coord?.[0],
+    origin?.coord?.[1],
+    destination?.coord?.[0],
+    destination?.coord?.[1],
+    routeKecamatanIds,
+  ]);
 
   const handleToggleAutoLiveRain = useCallback((next: boolean) => {
     setAutoLiveRain(next);
@@ -406,8 +497,9 @@ export default function App() {
     [activeFloodZones],
   );
   const activeRegions = liveContext?.regions;
+  const activeKecamatanWeather = liveContext?.kecamatanWeather;
   const activeAlerts = useMemo(
-    () => (Array.isArray(liveContext?.alerts) ? liveContext.alerts : []),
+    () => (Array.isArray(liveContext?.alerts) ? filterDkiAlerts(liveContext.alerts) : []),
     [liveContext],
   );
   const regionsKey = useMemo(() => {
@@ -420,8 +512,18 @@ export default function App() {
       )
       .join('|');
   }, [activeRegions]);
+  const kecamatanWeatherKey = useMemo(() => {
+    if (!activeKecamatanWeather) return '';
+    return Object.entries(activeKecamatanWeather)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(
+        ([id, r]) =>
+          `${id}:${r.isRaining ? 1 : 0}:${r.isHeavyRain ? 1 : 0}:${r.weatherCode ?? ''}:${r.observedAt ?? ''}`,
+      )
+      .join('|');
+  }, [activeKecamatanWeather]);
   const alertsKey = useMemo(
-    () => activeAlerts.map((a) => `${a.id}:${a.severity}`).join('|'),
+    () => activeAlerts.map((a) => `${a.id}:${a.severity}:${a.kecamatan.join(',')}`).join('|'),
     [activeAlerts],
   );
 
@@ -449,6 +551,9 @@ export default function App() {
       ...(activeFloodZones.length > 0 ? { floodZones: activeFloodZones } : {}),
       ...(activeRegions && Object.keys(activeRegions).length > 0
         ? { regions: activeRegions }
+        : {}),
+      ...(activeKecamatanWeather && Object.keys(activeKecamatanWeather).length > 0
+        ? { kecamatanWeather: activeKecamatanWeather }
         : {}),
       ...(activeAlerts.length > 0 ? { alerts: activeAlerts } : {}),
     };
@@ -536,6 +641,8 @@ export default function App() {
     activeFloodZones,
     regionsKey,
     activeRegions,
+    kecamatanWeatherKey,
+    activeKecamatanWeather,
     alertsKey,
     activeAlerts,
     isOffline,
@@ -875,7 +982,10 @@ export default function App() {
           onRefreshLiveContext={handleRefreshLiveContext}
           origin={origin}
           destination={destination}
+          origPreferredKota={origPreferredKota}
+          destPreferredKota={destPreferredKota}
           departureHour={selectedHour}
+          weatherPaused={!isDesktop && sheetSnap === 'collapsed'}
         />
       );
     }
@@ -1125,16 +1235,20 @@ export default function App() {
                         serverTimeIso={liveContext?.fetchedAt ?? null}
                         onChange={handleChangeDepartureSlot}
                       />
-                      <LiveContextPill
-                        context={liveContext}
-                        loading={liveContextLoading}
-                        autoLiveRain={autoLiveRain}
-                        onToggleAutoLiveRain={handleToggleAutoLiveRain}
-                        onRefresh={handleRefreshLiveContext}
-                        origin={origin}
-                        destination={destination}
-                        departureHour={selectedHour}
-                      />
+                      {!detailRoute && (
+                        <LiveContextPill
+                          context={liveContext}
+                          loading={liveContextLoading}
+                          autoLiveRain={autoLiveRain}
+                          onToggleAutoLiveRain={handleToggleAutoLiveRain}
+                          onRefresh={handleRefreshLiveContext}
+                          origin={origin}
+                          destination={destination}
+                          origPreferredKota={origPreferredKota}
+                          destPreferredKota={destPreferredKota}
+                          departureHour={selectedHour}
+                        />
+                      )}
                     </div>
 
                     <ConditionChips
@@ -1192,7 +1306,7 @@ export default function App() {
         <>
           {/* Unified 2-row single-pill top header: Row 1 logo/options, Row 2 LEFT Current | RIGHT Target */}
           <header
-            className="pointer-events-none fixed left-0 right-0 top-0 z-20 px-3"
+            className="pointer-events-none fixed left-0 right-0 top-0 z-[15] px-3"
             style={{ paddingTop: 'max(10px, var(--safe-top))' }}
           >
             {(() => {
@@ -1409,6 +1523,8 @@ export default function App() {
                           onRefresh={handleRefreshLiveContext}
                           origin={origin}
                           destination={destination}
+                          origPreferredKota={origPreferredKota}
+                          destPreferredKota={destPreferredKota}
                           departureHour={selectedHour}
                           compact
                         />
@@ -1502,19 +1618,41 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          {/* Mobile Framer Motion bottom sheet — ONLY appears once both endpoints are picked */}
+          {/* Blurred focus scrim behind expanded mobile sheet (GPU opacity-only animation) */}
+          <AnimatePresence>
+            {hasBothEndpoints && sheetSnap !== 'collapsed' && (
+              <motion.button
+                key="mobile-sheet-backdrop"
+                type="button"
+                aria-label={t('common.sheetCollapse')}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                onClick={() => setSheetSnap('collapsed')}
+                className="fixed inset-0 z-[18] cursor-pointer border-0 bg-paper/45 p-0 backdrop-blur-[6px]"
+              />
+            )}
+          </AnimatePresence>
+
+          {/* Mobile Framer Motion bottom sheet — fixed height + GPU-only translateY (zero layout thrash!) */}
           <AnimatePresence>
             {hasBothEndpoints && (
               <motion.section
                 key="mobile-route-sheet"
                 id="planner-main"
                 aria-label={t('search.sectionTitle')}
-                initial={{ y: '100%', opacity: 0.92 }}
-                animate={{ y: 0, opacity: 1, height: currentSheetHeight }}
-                exit={{ y: '100%', opacity: 0 }}
+                initial={{ y: sheetHeights.expanded, opacity: 0.96 }}
+                animate={{
+                  y: Math.max(0, sheetHeights.expanded - currentSheetHeight),
+                  opacity: 1,
+                }}
+                exit={{ y: sheetHeights.expanded, opacity: 0 }}
                 transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                 className="fixed bottom-0 left-0 right-0 z-20 flex flex-col overflow-hidden rounded-t-[20px] border-t border-line bg-card"
                 style={{
+                  height: `${sheetHeights.expanded}px`,
+                  willChange: 'transform',
                   boxShadow: '0 -4px 20px rgba(29,37,48,0.10)',
                   paddingBottom: 'var(--safe-bottom)',
                 }}
@@ -1570,17 +1708,21 @@ export default function App() {
                       onChange={handleChangeDepartureSlot}
                       compact
                     />
-                    <LiveContextPill
-                      context={liveContext}
-                      loading={liveContextLoading}
-                      autoLiveRain={autoLiveRain}
-                      onToggleAutoLiveRain={handleToggleAutoLiveRain}
-                      onRefresh={handleRefreshLiveContext}
-                      origin={origin}
-                      destination={destination}
-                      departureHour={selectedHour}
-                      compact
-                    />
+                    {!detailRoute && (
+                      <LiveContextPill
+                        context={liveContext}
+                        loading={liveContextLoading}
+                        autoLiveRain={autoLiveRain}
+                        onToggleAutoLiveRain={handleToggleAutoLiveRain}
+                        onRefresh={handleRefreshLiveContext}
+                        origin={origin}
+                        destination={destination}
+                        origPreferredKota={origPreferredKota}
+                        destPreferredKota={destPreferredKota}
+                        departureHour={selectedHour}
+                        compact
+                      />
+                    )}
                   </div>
                   <ConditionChips
                     active={conditions}
@@ -1594,6 +1736,12 @@ export default function App() {
                   className={`scroll-subtle flex-1 overflow-y-auto px-3 py-3 transition-opacity duration-150 ${
                     sheetSnap === 'collapsed' ? 'pointer-events-none opacity-0' : 'opacity-100'
                   }`}
+                  style={{
+                    paddingBottom:
+                      sheetSnap === 'half'
+                        ? `${Math.max(24, sheetHeights.expanded - sheetHeights.half + 24)}px`
+                        : '24px',
+                  }}
                   aria-hidden={sheetSnap === 'collapsed'}
                 >
                   {plannerResultsNode}

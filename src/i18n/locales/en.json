@@ -416,7 +416,8 @@
       "floodActiveShort_one": "{{count}} active flood",
       "floodActiveShort_other": "{{count}} active floods",
       "floodUnavailableShort": "Flood status unavailable",
-      "autoRainBoost": "Auto rain boost",
+      "autoRainBoost": "Include live rain delays",
+      "autoRainBoostHint": "Adds wet-road delays when BMKG reports rain.",
       "regionSwitcherAria": "Switch between start and end weather",
       "startTab": "Start",
       "endTab": "End"
@@ -486,7 +487,6 @@
       "floodNearby": "Flood nearby",
       "stormAlert": "Storm alert",
       "cfd": "Car Free Day",
-      "weatherSplit": "Weather split",
       "traffic": "Traffic delay",
       "rain": "Rain zone",
       "hazy": "Hazy"

@@ -469,25 +469,22 @@ export function RouteConditionsStrip({
       }
     }
 
-    // Header summary pill
-    let statusBadge: { label: string; tone: BadgeTone } = {
-      label: t('strip.status.clearDry'),
-      tone: 'ok',
-    };
+    // Header summary pill (Weather split pill removed per user request)
+    let statusBadge: { label: string; tone: BadgeTone } | null = null;
     if (stretches.some((s) => s.tone === 'danger')) {
       statusBadge = { label: t('strip.status.floodNearby'), tone: 'danger' };
     } else if (stretches.some((s) => s.tone === 'storm')) {
       statusBadge = { label: t('strip.status.stormAlert'), tone: 'storm' };
     } else if (stretches.some((s) => s.tone === 'cfd')) {
       statusBadge = { label: t('strip.status.cfd'), tone: 'cfd' };
-    } else if (route.dipml?.weatherSplit) {
-      statusBadge = { label: t('strip.status.weatherSplit'), tone: 'rain' };
     } else if (stretches.some((s) => s.tone === 'warn')) {
       statusBadge = { label: t('strip.status.traffic'), tone: 'warn' };
     } else if (stretches.some((s) => s.tone === 'rain')) {
       statusBadge = { label: t('strip.status.rain'), tone: 'rain' };
     } else if (stretches.some((s) => s.tone === 'mist')) {
       statusBadge = { label: t('strip.status.hazy'), tone: 'mist' };
+    } else if (isAllCalm) {
+      statusBadge = { label: t('strip.status.clearDry'), tone: 'ok' };
     }
 
     // Default active index: highest-priority stretch
@@ -512,22 +509,10 @@ export function RouteConditionsStrip({
     selectedKind.kind === 'stretch' && selectedKind.idx < model.stretches.length
       ? selectedKind.idx
       : model.defaultIdx;
-  const activeDetail =
-    selectedKind.kind === 'node' && model.nodes[selectedKind.idx]
-      ? {
-          title: model.nodes[selectedKind.idx].label,
-          text: model.nodes[selectedKind.idx].detailText,
-          dot: model.nodes[selectedKind.idx].dotColor,
-        }
-      : {
-          title: model.stretches[safeStretchIdx]?.titleLabel || originLabel,
-          text: model.stretches[safeStretchIdx]?.detailText || t('strip.details.clear'),
-          dot: TONE_STYLE[model.stretches[safeStretchIdx]?.tone || 'ok'].dot,
-        };
 
   const count = model.stretches.length;
   const needsLift = !model.isAllCalm && count >= 2;
-  const statusStyle = TONE_STYLE[model.statusBadge.tone];
+  const statusStyle = model.statusBadge ? TONE_STYLE[model.statusBadge.tone] : null;
 
   const segBgClass = (kind: StretchInfo['segKind']) => {
     switch (kind) {
@@ -588,21 +573,23 @@ export function RouteConditionsStrip({
         >
           {t('strip.title')}
         </h3>
-        <span
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold leading-none whitespace-nowrap"
-          style={{
-            backgroundColor: statusStyle.bg,
-            color: statusStyle.fg,
-            borderColor: statusStyle.border,
-          }}
-        >
+        {model.statusBadge && statusStyle && (
           <span
-            className="h-1.5 w-1.5 shrink-0 rounded-full"
-            style={{ backgroundColor: statusStyle.dot }}
-            aria-hidden="true"
-          />
-          <span>{model.statusBadge.label}</span>
-        </span>
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold leading-none whitespace-nowrap"
+            style={{
+              backgroundColor: statusStyle.bg,
+              color: statusStyle.fg,
+              borderColor: statusStyle.border,
+            }}
+          >
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: statusStyle.dot }}
+              aria-hidden="true"
+            />
+            <span>{model.statusBadge.label}</span>
+          </span>
+        )}
       </div>
 
       {/* Floating badge tier + stems */}
@@ -769,17 +756,49 @@ export function RouteConditionsStrip({
         </div>
       </div>
 
-      {/* Compact plain-English tap detail bar */}
-      <p className="flex min-w-0 items-center gap-1.5 border-t border-line pt-1.5 text-[11.5px] leading-snug text-ink">
-        <span
-          className="h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: activeDetail.dot }}
-          aria-hidden="true"
-        />
-        <span className="min-w-0 truncate">
-          <strong className="font-bold">{activeDetail.title}</strong> — {activeDetail.text}
-        </span>
-      </p>
+      {/* Visible scannable descriptions for every stretch (zero tap required!) */}
+      {model.isAllCalm ? (
+        <p className="flex min-w-0 items-center gap-1.5 border-t border-line pt-1.5 text-[11.5px] leading-snug text-ink">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: TONE_STYLE.ok.dot }}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 truncate">{t('strip.details.clear')}</span>
+        </p>
+      ) : (
+        <ul className="flex list-none flex-col gap-1 border-t border-line p-0 pt-1.5">
+          {model.stretches.map((s, i) => {
+            const stStyle = TONE_STYLE[s.tone];
+            const isHighlighted =
+              (selectedKind.kind === 'stretch' && safeStretchIdx === i) ||
+              (selectedKind.kind === 'node' &&
+                (selectedKind.idx === i || selectedKind.idx === i + 1));
+            return (
+              <li key={`${s.leg.id}-desc`}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedKind({ kind: 'stretch', idx: i })}
+                  className={`flex w-full min-w-0 items-start gap-2 rounded-[8px] px-1.5 py-1 text-left text-[11.5px] leading-snug transition-colors ${
+                    isHighlighted ? 'bg-card/90 text-ink' : 'text-ink/85 hover:bg-card/60'
+                  }`}
+                >
+                  <span
+                    className="mt-[5px] h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: stStyle.dot }}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1 break-words">
+                    <strong className="font-bold text-ink">{s.titleLabel}</strong>{' '}
+                    <span className="text-muted">·</span>{' '}
+                    <span>{s.detailText}</span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }

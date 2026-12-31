@@ -185,6 +185,41 @@ export function fetchContextApi(signal?: AbortSignal): Promise<LiveContext> {
   return fetchJson<LiveContext>('/context', { signal, timeoutMs: 6000 });
 }
 
+export function fetchContextWithRouteApi(
+  opts: {
+    refresh?: boolean;
+    origLat?: number;
+    origLng?: number;
+    destLat?: number;
+    destLng?: number;
+    kecamatan?: string[];
+  },
+  signal?: AbortSignal,
+): Promise<LiveContext> {
+  const params = new URLSearchParams();
+  if (opts.refresh) params.set('refresh', 'true');
+  if (opts.origLat !== undefined && Number.isFinite(opts.origLat)) {
+    params.set('origLat', opts.origLat.toFixed(5));
+  }
+  if (opts.origLng !== undefined && Number.isFinite(opts.origLng)) {
+    params.set('origLng', opts.origLng.toFixed(5));
+  }
+  if (opts.destLat !== undefined && Number.isFinite(opts.destLat)) {
+    params.set('destLat', opts.destLat.toFixed(5));
+  }
+  if (opts.destLng !== undefined && Number.isFinite(opts.destLng)) {
+    params.set('destLng', opts.destLng.toFixed(5));
+  }
+  if (Array.isArray(opts.kecamatan) && opts.kecamatan.length > 0) {
+    params.set('kecamatan', opts.kecamatan.slice(0, 5).join(','));
+  }
+  const qs = params.toString();
+  return fetchJson<LiveContext>(qs ? `/context?${qs}` : '/context', {
+    signal,
+    timeoutMs: 6000,
+  });
+}
+
 function buildRouteRequestBody(request: RouteRequest): RouteRequest {
   const body: RouteRequest = {
     origin: request.origin,
@@ -212,6 +247,9 @@ function buildRouteRequestBody(request: RouteRequest): RouteRequest {
   }
   if (request.regions && Object.keys(request.regions).length > 0) {
     body.regions = request.regions;
+  }
+  if (request.kecamatanWeather && Object.keys(request.kecamatanWeather).length > 0) {
+    body.kecamatanWeather = request.kecamatanWeather;
   }
   if (Array.isArray(request.alerts) && request.alerts.length > 0) {
     body.alerts = request.alerts;

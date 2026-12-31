@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
 import type {
+  JakartaRegionId,
   Lang,
   LiveContext,
   LocalizedText,
@@ -50,7 +51,11 @@ export interface RouteDetailProps {
   onRefreshLiveContext?: () => void;
   origin?: RouteEndpoint | null;
   destination?: RouteEndpoint | null;
+  origPreferredKota?: JakartaRegionId;
+  destPreferredKota?: JakartaRegionId;
   departureHour?: number | null;
+  /** Pause embedded weather canvas when parent sheet is collapsed. */
+  weatherPaused?: boolean;
 }
 
 async function copyTextSafe(text: string): Promise<boolean> {
@@ -108,7 +113,10 @@ export function RouteDetail({
   onRefreshLiveContext,
   origin = null,
   destination = null,
+  origPreferredKota,
+  destPreferredKota,
   departureHour = null,
+  weatherPaused = false,
 }: RouteDetailProps) {
   const { t } = useTranslation();
   const [copiedLegId, setCopiedLegId] = useState<string | null>(null);
@@ -259,7 +267,10 @@ export function RouteDetail({
           onRefresh={onRefreshLiveContext}
           origin={origin}
           destination={destination}
+          origPreferredKota={origPreferredKota}
+          destPreferredKota={destPreferredKota}
           departureHour={departureHour}
+          paused={weatherPaused}
           inline
         />
       )}

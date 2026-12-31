@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Compass,
@@ -35,7 +35,7 @@ export interface MapControlsProps {
   stopCount?: number;
 }
 
-export function MapControls({
+function MapControlsComponent({
   enabledModes,
   onToggleMode,
   onZoomIn,
@@ -147,7 +147,7 @@ export function MapControls({
                 className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold tracking-tight transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] min-h-[44px] sm:gap-1.5 sm:px-3 sm:text-xs lg:min-h-[34px] ${
                   active
                     ? 'border-[#1d2530]/15 bg-[#fcfbf9] text-[#1d2530] shadow-[0_1px_4px_rgba(29,37,48,0.10)] hover:bg-[#f3f1ec]'
-                    : 'border-[#1d2530]/10 bg-[#fcfbf9]/80 text-[#5a6270] backdrop-blur-sm hover:bg-[#fcfbf9] hover:text-[#1d2530]'
+                    : 'border-[#1d2530]/10 bg-[#fcfbf9]/90 text-[#5a6270] hover:bg-[#fcfbf9] hover:text-[#1d2530] lg:backdrop-blur-sm'
                 }`}
               >
                 <span
@@ -181,7 +181,7 @@ export function MapControls({
           ref={legendRef}
           role="dialog"
           aria-label={t('map.legendTitle')}
-          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9]/98 p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] backdrop-blur-sm max-lg:inset-x-3 max-lg:top-[164px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-232px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-5 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto"
+          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9] p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] max-lg:inset-x-3 max-lg:top-[164px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-232px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-5 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto lg:bg-[#fcfbf9]/98 lg:backdrop-blur-sm"
         >
           <div className="mb-2.5 flex items-center justify-between border-b border-[#1d2530]/10 pb-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#3F4752]">
@@ -397,7 +397,7 @@ export function MapControls({
             <div
               ref={infoRef}
               role="status"
-              className="absolute right-full mr-2 whitespace-nowrap rounded-full border border-[#1d2530]/12 bg-[#fcfbf9]/96 px-2.5 py-1 text-[11px] font-medium text-[#5a6270] shadow-[0_4px_14px_rgba(29,37,48,0.12)] backdrop-blur-sm"
+              className="absolute right-full mr-2 whitespace-nowrap rounded-full border border-[#1d2530]/12 bg-[#fcfbf9] px-2.5 py-1 text-[11px] font-medium text-[#5a6270] shadow-[0_4px_14px_rgba(29,37,48,0.12)] lg:bg-[#fcfbf9]/96 lg:backdrop-blur-sm"
             >
               <a
                 href="https://openfreemap.org"
@@ -419,7 +419,7 @@ export function MapControls({
               setLegendOpen(false);
               setInfoOpen((open) => !open);
             }}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-full border bg-[#fcfbf9]/90 text-[#5a6270] shadow-[0_1px_4px_rgba(29,37,48,0.08)] backdrop-blur-sm transition hover:bg-[#e6e2d9]/70 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] ${
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-full border bg-[#fcfbf9]/95 text-[#5a6270] shadow-[0_1px_4px_rgba(29,37,48,0.08)] transition hover:bg-[#e6e2d9]/70 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] lg:backdrop-blur-sm ${
               infoOpen ? 'border-[#1d2530]/40 text-[#1d2530]' : 'border-[#1d2530]/10'
             }`}
           >
@@ -533,3 +533,5 @@ export function MapControls({
     </div>
   );
 }
+
+export const MapControls = memo(MapControlsComponent);

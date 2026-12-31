@@ -1180,7 +1180,7 @@ function evaluateCandidate(
   if (conditions.has('inHurry')) {
     score += avgDur * 1.9 + (usesMikro ? 18 : 0);
   }
-  const liveHeavyRainActive = dipmlCtx.regions
+  const liveHeavyRainActive = dipmlCtx.hasPerLocationWeather
     ? legs.some((l) => l.dipml?.legHeavyRain)
     : dipmlCtx.rainTier === 'heavy';
 

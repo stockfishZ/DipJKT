@@ -12,12 +12,23 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import { nearestJakartaRegionId, pickRegionSlot } from '../../lib/liveContext';
+import {
+  KECAMATAN_BY_ID,
+  kotaToRegionId,
+  nearestKecamatan,
+  resolveDkiKecamatanName,
+} from '../../data/kecamatan';
+import {
+  filterDkiAlerts,
+  nearestJakartaRegionId,
+  pickRegionSlot,
+} from '../../lib/liveContext';
 import type {
   JakartaRegionId,
   LiveContext,
   RegionWeather,
   RouteEndpoint,
+  WeatherAlert,
 } from '../../types';
 import {
   WeatherAtmosphere,
@@ -34,6 +45,8 @@ export interface LiveContextPillProps {
   onRefresh: () => void;
   origin?: RouteEndpoint | null;
   destination?: RouteEndpoint | null;
+  origPreferredKota?: JakartaRegionId;
+  destPreferredKota?: JakartaRegionId;
   /** Explicit custom departure hour (0..23.99 WIB), or null when live Now. */
   departureHour?: number | null;
   compact?: boolean;
@@ -47,15 +60,23 @@ export interface LiveWeatherCardProps {
   onRefresh: () => void;
   origin?: RouteEndpoint | null;
   destination?: RouteEndpoint | null;
+  origPreferredKota?: JakartaRegionId;
+  destPreferredKota?: JakartaRegionId;
   departureHour?: number | null;
   /** Compact inline mode embeds full-width inside RouteDetail (no close X button). */
   inline?: boolean;
+  /** Pause the atmospheric canvas animation (e.g., when mobile sheet is collapsed). */
+  paused?: boolean;
   onClose?: () => void;
 }
 
 interface DisplayWeather {
   available: boolean;
   areaName: string;
+  kotaLabel?: string;
+  kota?: JakartaRegionId;
+  kecamatanId?: string;
+  kecamatanName?: string;
   condition: string;
   weatherCode: number | null;
   tempC: number | null;
@@ -116,10 +137,19 @@ function shortenCondition(condition: string, isId: boolean): string {
   return localized.slice(0, 12).trim();
 }
 
-function toDisplayFromRegion(region: RegionWeather): DisplayWeather {
+function toDisplayFromRegion(
+  region: RegionWeather,
+  fallbackKotaLabel?: string,
+  fallbackKecName?: string,
+): DisplayWeather {
+  const kecName = region.kecamatanName || fallbackKecName;
   return {
     available: true,
-    areaName: region.areaName,
+    areaName: kecName || region.areaName,
+    kotaLabel: kecName ? fallbackKotaLabel : undefined,
+    kota: region.kota,
+    kecamatanId: region.kecamatanId,
+    kecamatanName: kecName,
     condition: region.condition,
     weatherCode: region.weatherCode,
     tempC: region.tempC,
@@ -128,6 +158,26 @@ function toDisplayFromRegion(region: RegionWeather): DisplayWeather {
     isHeavyRain: region.isHeavyRain,
     observedAt: region.observedAt,
   };
+}
+
+function alertsMatchingDisplay(
+  rawAlerts: WeatherAlert[] | undefined,
+  shown: DisplayWeather | null,
+  isRouteView: boolean,
+): WeatherAlert[] {
+  const dkiAlerts = filterDkiAlerts(rawAlerts ?? []);
+  if (dkiAlerts.length === 0 || !isRouteView || !shown) return dkiAlerts;
+  const shownKec = shown.kecamatanName ? resolveDkiKecamatanName(shown.kecamatanName) : null;
+  const shownKota = shown.kota;
+  return dkiAlerts.filter((alert) => {
+    if (shownKec && alert.kecamatan.some((k) => resolveDkiKecamatanName(k) === shownKec)) {
+      return true;
+    }
+    if (shownKota && Array.isArray(alert.affectedKota) && alert.affectedKota.includes(shownKota)) {
+      return true;
+    }
+    return false;
+  });
 }
 
 function rainShortWord(w: DisplayWeather, isId: boolean): string {
@@ -141,9 +191,12 @@ function useLiveWeatherEndpoints(
   origin: RouteEndpoint | null | undefined,
   destination: RouteEndpoint | null | undefined,
   departureHour: number | null | undefined,
+  origPreferredKota?: JakartaRegionId,
+  destPreferredKota?: JakartaRegionId,
 ) {
   const hasBothEndpoints = Boolean(origin && destination);
   const regions = context?.regions;
+  const kecamatanWeather = context?.kecamatanWeather;
 
   return useMemo(() => {
     const defaultWeather: DisplayWeather | null = context?.weather?.available
@@ -160,19 +213,21 @@ function useLiveWeatherEndpoints(
         }
       : null;
 
-    if (hasBothEndpoints && origin && destination && regions) {
-      const sId: JakartaRegionId = nearestJakartaRegionId(
-        origin.coord[1],
-        origin.coord[0],
-        regions,
-      );
-      const eId: JakartaRegionId = nearestJakartaRegionId(
-        destination.coord[1],
-        destination.coord[0],
-        regions,
-      );
-      const rawStart = regions[sId];
-      const rawEnd = regions[eId];
+    if (hasBothEndpoints && origin && destination && (regions || kecamatanWeather)) {
+      const startKec = nearestKecamatan(origin.coord[1], origin.coord[0], origPreferredKota);
+      const endKec = nearestKecamatan(destination.coord[1], destination.coord[0], destPreferredKota);
+      const sKotaId: JakartaRegionId =
+        kotaToRegionId(startKec.kota) ??
+        nearestJakartaRegionId(origin.coord[1], origin.coord[0], regions);
+      const eKotaId: JakartaRegionId =
+        kotaToRegionId(endKec.kota) ??
+        nearestJakartaRegionId(destination.coord[1], destination.coord[0], regions);
+
+      const rawStartKec = kecamatanWeather?.[startKec.id];
+      const rawEndKec = kecamatanWeather?.[endKec.id];
+      const rawStart = rawStartKec ?? regions?.[sKotaId];
+      const rawEnd = rawEndKec ?? regions?.[eKotaId];
+
       if (rawStart && rawEnd) {
         const pickedStart =
           departureHour !== null && departureHour !== undefined
@@ -182,8 +237,14 @@ function useLiveWeatherEndpoints(
           departureHour !== null && departureHour !== undefined
             ? pickRegionSlot(rawEnd, departureHour)
             : rawEnd;
-        const sd = toDisplayFromRegion(pickedStart);
-        const ed = toDisplayFromRegion(pickedEnd);
+        const sEntry = rawStartKec ? KECAMATAN_BY_ID.get(startKec.id) : undefined;
+        const eEntry = rawEndKec ? KECAMATAN_BY_ID.get(endKec.id) : undefined;
+        const sd = toDisplayFromRegion(pickedStart, sEntry?.kotaLabel, sEntry?.name);
+        const ed = toDisplayFromRegion(pickedEnd, eEntry?.kotaLabel, eEntry?.name);
+        if (!sd.kota) sd.kota = sKotaId;
+        if (!ed.kota) ed.kota = eKotaId;
+        if (!sd.kecamatanName) sd.kecamatanName = startKec.name;
+        if (!ed.kecamatanName) ed.kecamatanName = endKec.name;
         const split =
           sd.isRaining !== ed.isRaining || sd.isHeavyRain !== ed.isHeavyRain;
         return {
@@ -201,7 +262,17 @@ function useLiveWeatherEndpoints(
       hasRegionsPair: false,
       isWeatherSplit: false,
     };
-  }, [context, hasBothEndpoints, origin, destination, regions, departureHour]);
+  }, [
+    context,
+    hasBothEndpoints,
+    origin,
+    destination,
+    regions,
+    kecamatanWeather,
+    departureHour,
+    origPreferredKota,
+    destPreferredKota,
+  ]);
 }
 
 /**
@@ -217,8 +288,11 @@ export function LiveWeatherCard({
   onRefresh,
   origin = null,
   destination = null,
+  origPreferredKota,
+  destPreferredKota,
   departureHour = null,
   inline = false,
+  paused = false,
   onClose,
 }: LiveWeatherCardProps) {
   const { t, i18n } = useTranslation();
@@ -237,6 +311,8 @@ export function LiveWeatherCard({
     origin,
     destination,
     departureHour,
+    origPreferredKota,
+    destPreferredKota,
   );
 
   useEffect(() => {
@@ -252,8 +328,8 @@ export function LiveWeatherCard({
   const floods = context?.floods?.available ? context.floods : null;
   const floodCount = floods?.activeCount ?? 0;
   const alerts = useMemo(
-    () => (Array.isArray(context?.alerts) ? context.alerts : []),
-    [context?.alerts],
+    () => alertsMatchingDisplay(context?.alerts, shownWeather, hasRegionsPair),
+    [context?.alerts, shownWeather, hasRegionsPair],
   );
   const alertCount = alerts.length;
   const anyHazard = floodCount > 0 || alertCount > 0;
@@ -352,6 +428,7 @@ export function LiveWeatherCard({
       role="switch"
       aria-checked={autoLiveRain}
       aria-label={t('dipml.live.autoRainBoost')}
+      title={t('dipml.live.autoRainBoostHint')}
       onClick={() => onToggleAutoLiveRain(!autoLiveRain)}
       className="relative inline-flex h-7 w-12 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white before:absolute before:-inset-y-2 before:-inset-x-1 before:content-['']"
     >
@@ -391,13 +468,13 @@ export function LiveWeatherCard({
           className="absolute inset-0 transition-opacity duration-[420ms] ease-out motion-reduce:transition-none"
           style={{ opacity: frontSlot === 'a' ? 1 : 0 }}
         >
-          <WeatherAtmosphere mood={slotMoods.a} />
+          <WeatherAtmosphere mood={slotMoods.a} paused={paused || frontSlot !== 'a'} />
         </div>
         <div
           className="absolute inset-0 transition-opacity duration-[420ms] ease-out motion-reduce:transition-none"
           style={{ opacity: frontSlot === 'b' ? 1 : 0 }}
         >
-          <WeatherAtmosphere mood={slotMoods.b} />
+          <WeatherAtmosphere mood={slotMoods.b} paused={paused || frontSlot !== 'b'} />
         </div>
       </div>
 
@@ -413,9 +490,16 @@ export function LiveWeatherCard({
           {/* Top bar: Location [↻] | Start | End (or time) */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <h3 className="truncate text-[13px] font-bold tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
-                {shownWeather?.areaName || t('dipml.live.defaultCity')}
-              </h3>
+              <div className="min-w-0">
+                <h3 className="truncate text-[13px] font-bold leading-tight tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
+                  {shownWeather?.areaName || t('dipml.live.defaultCity')}
+                </h3>
+                {shownWeather?.kotaLabel && (
+                  <p className="truncate text-[10.5px] font-medium leading-none text-white/78">
+                    {shownWeather.kotaLabel}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={onRefresh}
@@ -520,8 +604,11 @@ export function LiveWeatherCard({
                 )}
               </div>
 
-              <div className="flex items-center justify-between gap-2 rounded-[12px] border border-white/22 bg-black/22 px-2.5 py-1 backdrop-blur-md">
-                <span className="text-[11.5px] font-semibold text-white/95">
+              <div
+                title={t('dipml.live.autoRainBoostHint')}
+                className="inline-flex w-fit max-w-full self-start items-center gap-3 rounded-[12px] border border-white/22 bg-black/22 py-1 pl-2.5 pr-1 backdrop-blur-md"
+              >
+                <span className="whitespace-nowrap text-[11.5px] font-semibold text-white/95">
                   {t('dipml.live.autoRainBoost')}
                 </span>
                 {renderToggle()}
@@ -551,7 +638,10 @@ export function LiveWeatherCard({
                 )}
               </div>
 
-              <div className="inline-flex shrink-0 items-center gap-2 rounded-[12px] border border-white/22 bg-black/20 py-0.5 pl-2.5 pr-1 text-[11.5px] font-semibold text-white backdrop-blur-md">
+              <div
+                title={t('dipml.live.autoRainBoostHint')}
+                className="inline-flex w-fit max-w-full shrink-0 items-center gap-3 rounded-[12px] border border-white/22 bg-black/20 py-0.5 pl-2.5 pr-1 text-[11.5px] font-semibold text-white backdrop-blur-md"
+              >
                 <span className="whitespace-nowrap">{t('dipml.live.autoRainBoost')}</span>
                 {renderToggle()}
               </div>
@@ -563,9 +653,16 @@ export function LiveWeatherCard({
         <div className="relative z-10 flex flex-col gap-3 p-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              <h3 className="truncate text-[14px] font-bold tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
-                {shownWeather?.areaName || t('dipml.live.defaultCity')}
-              </h3>
+              <div className="min-w-0">
+                <h3 className="truncate text-[14px] font-bold leading-tight tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
+                  {shownWeather?.areaName || t('dipml.live.defaultCity')}
+                </h3>
+                {shownWeather?.kotaLabel && (
+                  <p className="truncate text-[11px] font-medium leading-none text-white/78">
+                    {shownWeather.kotaLabel}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={onRefresh}
@@ -711,8 +808,11 @@ export function LiveWeatherCard({
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-3 rounded-[14px] border border-white/24 bg-black/18 px-3 py-2 backdrop-blur-md">
-            <span className="text-[12.5px] font-semibold text-white">
+          <div
+            title={t('dipml.live.autoRainBoostHint')}
+            className="inline-flex w-fit max-w-full self-start items-center gap-3 rounded-[14px] border border-white/24 bg-black/18 py-1.5 pl-3 pr-1 backdrop-blur-md"
+          >
+            <span className="whitespace-nowrap text-[12.5px] font-semibold text-white">
               {t('dipml.live.autoRainBoost')}
             </span>
             {renderToggle()}
@@ -731,6 +831,8 @@ export function LiveContextPill({
   onRefresh,
   origin = null,
   destination = null,
+  origPreferredKota,
+  destPreferredKota,
   departureHour = null,
   compact = false,
 }: LiveContextPillProps) {
@@ -750,11 +852,16 @@ export function LiveContextPill({
     origin,
     destination,
     departureHour,
+    origPreferredKota,
+    destPreferredKota,
   );
 
   const floods = context?.floods?.available ? context.floods : null;
   const floodCount = floods?.activeCount ?? 0;
-  const alertCount = Array.isArray(context?.alerts) ? context.alerts.length : 0;
+  const alertCount = useMemo(
+    () => alertsMatchingDisplay(context?.alerts, startDisplay, hasRegionsPair).length,
+    [context?.alerts, startDisplay, hasRegionsPair],
+  );
   const anyHazard = floodCount > 0 || alertCount > 0;
 
   const pillWeather = startDisplay;
@@ -941,6 +1048,8 @@ export function LiveContextPill({
               onRefresh={onRefresh}
               origin={origin}
               destination={destination}
+              origPreferredKota={origPreferredKota}
+              destPreferredKota={destPreferredKota}
               departureHour={departureHour}
               onClose={() => setOpen(false)}
             />

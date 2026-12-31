@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::data::DataError;
+use crate::data::{normalize_kecamatan_name, DataError, KecamatanData};
 use crate::geo::haversine_meters;
 use crate::live_context::{nearest_jakarta_region_id, pick_region_slot};
 use crate::models::{
@@ -187,6 +188,9 @@ pub struct DipmlContext {
     pub live_weather_used: bool,
     pub flood_zones: Vec<FloodZone>,
     pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
+    pub kecamatan_weather: Option<BTreeMap<String, RegionWeather>>,
+    pub kecamatan_data: Arc<KecamatanData>,
+    pub has_per_location_weather: bool,
     pub alerts: Vec<WeatherAlert>,
 }
 
@@ -390,11 +394,10 @@ impl DipmlTraffic {
         };
 
         let mut effective_rain_tier = ctx.rain_tier;
-        if !ctx.user_raining {
-            if let (Some(regions), Some(mid)) = (ctx.regions.as_ref(), edge_mid_coord) {
-                let region_id = nearest_jakarta_region_id(mid[1], mid[0], Some(regions));
-                effective_rain_tier = resolve_region_weather(region_id, ctx)
-                    .map(|rw| region_rain_tier(&rw))
+        if !ctx.user_raining && ctx.has_per_location_weather {
+            if let Some(mid) = edge_mid_coord {
+                effective_rain_tier = resolve_point_weather(mid[1], mid[0], ctx)
+                    .map(|pw| region_rain_tier(&pw.weather))
                     .unwrap_or(RainTier::None);
             }
         }
@@ -442,6 +445,8 @@ impl DipmlTraffic {
                 notes: Vec::new(),
                 region_id: None,
                 region_label: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
                 weather_condition: None,
                 weather_code: None,
                 temp_c: None,
@@ -470,6 +475,8 @@ impl DipmlTraffic {
                 notes: vec!["Rail avoids surface traffic".to_string()],
                 region_id: None,
                 region_label: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
                 weather_condition: None,
                 weather_code: None,
                 temp_c: None,
@@ -686,6 +693,8 @@ impl DipmlTraffic {
             notes,
             region_id: None,
             region_label: None,
+            kecamatan_id: None,
+            kecamatan_name: None,
             weather_condition: None,
             weather_code: None,
             temp_c: None,
@@ -752,7 +761,7 @@ impl DipmlTraffic {
                 if matches!(leg.mode, TransitMode::Walk | TransitMode::OjolMoto) {
                     storm_score_penalty += STORM_ALERT_EXPOSED_PENALTY;
                 }
-                let rank = detect_storm_alert(&leg.geometry, &ctx.alerts)
+                let rank = detect_storm_alert(&leg.geometry, &ctx.alerts, &ctx.kecamatan_data)
                     .map(|(_, r)| r)
                     .unwrap_or(1);
                 if rank > route_storm_rank {
@@ -836,41 +845,84 @@ impl DipmlTraffic {
         };
 
         let has_road_leg = has_non_walk && !all_rail;
-        let rain_adjusted = if ctx.regions.is_some() {
+        let rain_adjusted = if ctx.has_per_location_weather {
             (ctx.user_raining && has_road_leg) || any_road_leg_region_rain
         } else {
             ctx.rain_tier != RainTier::None && has_road_leg
         };
-        let live_weather_used = if ctx.regions.is_some() {
+        let live_weather_used = if ctx.has_per_location_weather {
             !ctx.user_raining && any_road_leg_region_rain
         } else {
             ctx.live_weather_used && has_road_leg
         };
 
-        let (start_region_id, end_region_id, weather_split) =
-            if let Some(regions) = ctx.regions.as_ref() {
-                let s_id = origin_coord
-                    .map(|c| nearest_jakarta_region_id(c[1], c[0], Some(regions)))
-                    .or_else(|| legs.iter().find_map(|l| l.dipml.as_ref()?.region_id));
-                let e_id = dest_coord
-                    .map(|c| nearest_jakarta_region_id(c[1], c[0], Some(regions)))
-                    .or_else(|| legs.iter().rev().find_map(|l| l.dipml.as_ref()?.region_id));
-                let start_rank = s_id
-                    .and_then(|id| resolve_region_weather(id, ctx))
-                    .map(|rw| rain_tier_rank(region_rain_tier(&rw)))
-                    .unwrap_or(-1);
-                let end_rank = e_id
-                    .and_then(|id| resolve_region_weather(id, ctx))
-                    .map(|rw| rain_tier_rank(region_rain_tier(&rw)))
-                    .unwrap_or(-1);
-                let endpoint_diff = start_rank >= 0 && end_rank >= 0 && start_rank != end_rank;
-                let leg_diff = max_leg_rain_rank >= 0
-                    && min_leg_rain_rank <= 2
-                    && max_leg_rain_rank != min_leg_rain_rank;
-                (s_id, e_id, Some(endpoint_diff || leg_diff))
-            } else {
-                (None, None, None)
-            };
+        let (
+            start_region_id,
+            end_region_id,
+            start_kecamatan_id,
+            start_kecamatan_name,
+            end_kecamatan_id,
+            end_kecamatan_name,
+            weather_split,
+        ) = if ctx.has_per_location_weather {
+            let start_pw = origin_coord.and_then(|c| resolve_point_weather(c[1], c[0], ctx));
+            let end_pw = dest_coord.and_then(|c| resolve_point_weather(c[1], c[0], ctx));
+            let first_leg = legs.iter().find_map(|l| {
+                let d = l.dipml.as_ref()?;
+                d.region_id.map(|_| d)
+            });
+            let last_leg = legs.iter().rev().find_map(|l| {
+                let d = l.dipml.as_ref()?;
+                d.region_id.map(|_| d)
+            });
+            let s_id = start_pw
+                .as_ref()
+                .map(|p| p.kota_id)
+                .or_else(|| first_leg.and_then(|d| d.region_id));
+            let e_id = end_pw
+                .as_ref()
+                .map(|p| p.kota_id)
+                .or_else(|| last_leg.and_then(|d| d.region_id));
+            let s_kec_id = start_pw
+                .as_ref()
+                .and_then(|p| p.kecamatan_id.clone())
+                .or_else(|| first_leg.and_then(|d| d.kecamatan_id.clone()));
+            let s_kec_name = start_pw
+                .as_ref()
+                .and_then(|p| p.kecamatan_name.clone())
+                .or_else(|| first_leg.and_then(|d| d.kecamatan_name.clone()));
+            let e_kec_id = end_pw
+                .as_ref()
+                .and_then(|p| p.kecamatan_id.clone())
+                .or_else(|| last_leg.and_then(|d| d.kecamatan_id.clone()));
+            let e_kec_name = end_pw
+                .as_ref()
+                .and_then(|p| p.kecamatan_name.clone())
+                .or_else(|| last_leg.and_then(|d| d.kecamatan_name.clone()));
+            let start_rank = start_pw
+                .as_ref()
+                .map(|p| rain_tier_rank(region_rain_tier(&p.weather)))
+                .unwrap_or(-1);
+            let end_rank = end_pw
+                .as_ref()
+                .map(|p| rain_tier_rank(region_rain_tier(&p.weather)))
+                .unwrap_or(-1);
+            let endpoint_diff = start_rank >= 0 && end_rank >= 0 && start_rank != end_rank;
+            let leg_diff = max_leg_rain_rank >= 0
+                && min_leg_rain_rank <= 2
+                && max_leg_rain_rank != min_leg_rain_rank;
+            (
+                s_id,
+                e_id,
+                s_kec_id,
+                s_kec_name,
+                e_kec_id,
+                e_kec_name,
+                Some(endpoint_diff || leg_diff),
+            )
+        } else {
+            (None, None, None, None, None, None, None)
+        };
 
         let city_base = self.city_baseline_delay(DipmlZone::Center, ctx);
         let day_label = DAY_SHORT_NAMES[ctx.day_of_week];
@@ -938,6 +990,10 @@ impl DipmlTraffic {
                 highlights,
                 start_region_id,
                 end_region_id,
+                start_kecamatan_id,
+                start_kecamatan_name,
+                end_kecamatan_id,
+                end_kecamatan_name,
                 weather_split,
                 storm_alert: route_storm_alert,
             },
@@ -1093,6 +1149,14 @@ pub fn build_dipml_context(
     request: &RouteRequest,
     conditions: &HashSet<ConditionId>,
 ) -> DipmlContext {
+    build_dipml_context_with_kecamatan(request, conditions, Arc::new(KecamatanData::empty()))
+}
+
+pub fn build_dipml_context_with_kecamatan(
+    request: &RouteRequest,
+    conditions: &HashSet<ConditionId>,
+    kecamatan_data: Arc<KecamatanData>,
+) -> DipmlContext {
     let (now_dow, now_hour) = wib_now();
     let day_of_week = match request.day_of_week {
         Some(raw) => raw.rem_euclid(7) as usize,
@@ -1116,6 +1180,12 @@ pub fn build_dipml_context(
     } else {
         None
     };
+    let kecamatan_weather = if use_live {
+        request.kecamatan_weather.clone().filter(|m| !m.is_empty())
+    } else {
+        None
+    };
+    let has_per_location_weather = regions.is_some() || kecamatan_weather.is_some();
     let alerts = if use_live {
         request.alerts.clone().unwrap_or_default()
     } else {
@@ -1126,7 +1196,7 @@ pub fn build_dipml_context(
 
     let (rain_tier, live_weather_used) = if user_raining {
         (RainTier::Heavy, false)
-    } else if regions.is_none() {
+    } else if !has_per_location_weather {
         if live_heavy_rain {
             (RainTier::Heavy, true)
         } else if live_rain {
@@ -1155,13 +1225,26 @@ pub fn build_dipml_context(
         live_weather_used,
         flood_zones,
         regions,
+        kecamatan_weather,
+        kecamatan_data,
+        has_per_location_weather,
         alerts,
     }
+}
+
+struct ResolvedPointWeather {
+    kecamatan_id: Option<String>,
+    kecamatan_name: Option<String>,
+    kota_id: JakartaRegionId,
+    from_exact_kecamatan: bool,
+    weather: RegionWeather,
 }
 
 struct LegWeatherMeta {
     region_id: JakartaRegionId,
     region_label: String,
+    kecamatan_id: Option<String>,
+    kecamatan_name: Option<String>,
     weather_condition: String,
     weather_code: Option<i32>,
     temp_c: Option<f64>,
@@ -1196,12 +1279,44 @@ fn region_rain_tier(region: &RegionWeather) -> RainTier {
     }
 }
 
-fn resolve_region_weather(region_id: JakartaRegionId, ctx: &DipmlContext) -> Option<RegionWeather> {
-    let base = ctx.regions.as_ref()?.get(&region_id)?;
-    Some(if ctx.has_custom_departure_hour {
-        pick_region_slot(base, ctx.hour)
+fn resolve_point_weather(lat: f64, lng: f64, ctx: &DipmlContext) -> Option<ResolvedPointWeather> {
+    if !ctx.has_per_location_weather {
+        return None;
+    }
+    let kec = ctx.kecamatan_data.nearest_kecamatan(lat, lng, None);
+    let kota_from_kec = kec.and_then(|k| k.kota_region_id());
+
+    if let (Some(k), Some(map)) = (kec, ctx.kecamatan_weather.as_ref()) {
+        if let Some(exact_base) = map.get(&k.id) {
+            let weather = if ctx.has_custom_departure_hour {
+                pick_region_slot(exact_base, ctx.hour)
+            } else {
+                exact_base.clone()
+            };
+            return Some(ResolvedPointWeather {
+                kecamatan_id: Some(k.id.clone()),
+                kecamatan_name: Some(k.name.clone()),
+                kota_id: kota_from_kec.unwrap_or(exact_base.kota.unwrap_or(exact_base.id)),
+                from_exact_kecamatan: true,
+                weather,
+            });
+        }
+    }
+
+    let regions = ctx.regions.as_ref()?;
+    let kota_id = nearest_jakarta_region_id(lat, lng, Some(regions));
+    let kota_base = regions.get(&kota_id)?;
+    let weather = if ctx.has_custom_departure_hour {
+        pick_region_slot(kota_base, ctx.hour)
     } else {
-        base.clone()
+        kota_base.clone()
+    };
+    Some(ResolvedPointWeather {
+        kecamatan_id: kec.map(|k| k.id.clone()),
+        kecamatan_name: kec.map(|k| k.name.clone()),
+        kota_id,
+        from_exact_kecamatan: false,
+        weather,
     })
 }
 
@@ -1226,8 +1341,7 @@ fn sample_start_mid_end(geometry: &[Coord]) -> Vec<Coord> {
 }
 
 fn resolve_leg_weather(geometry: &[Coord], ctx: &DipmlContext) -> Option<LegWeatherMeta> {
-    let regions = ctx.regions.as_ref()?;
-    if geometry.is_empty() {
+    if !ctx.has_per_location_weather || geometry.is_empty() {
         return None;
     }
     let pts = sample_start_mid_end(geometry);
@@ -1235,12 +1349,15 @@ fn resolve_leg_weather(geometry: &[Coord], ctx: &DipmlContext) -> Option<LegWeat
     let mut resolved = Vec::new();
 
     for pt in pts {
-        let id = nearest_jakarta_region_id(pt[1], pt[0], Some(regions));
-        if !seen.insert(id) {
-            continue;
-        }
-        if let Some(rw) = resolve_region_weather(id, ctx) {
-            resolved.push(rw);
+        if let Some(entry) = resolve_point_weather(pt[1], pt[0], ctx) {
+            let dedupe_key = format!(
+                "{}|{}",
+                entry.kecamatan_id.as_deref().unwrap_or(""),
+                entry.kota_id.as_str()
+            );
+            if seen.insert(dedupe_key) {
+                resolved.push(entry);
+            }
         }
     }
     if resolved.is_empty() {
@@ -1249,8 +1366,8 @@ fn resolve_leg_weather(geometry: &[Coord], ctx: &DipmlContext) -> Option<LegWeat
 
     let mut max_rank = -1;
     let mut worst_tier = RainTier::None;
-    for rw in &resolved {
-        let tier = region_rain_tier(rw);
+    for entry in &resolved {
+        let tier = region_rain_tier(&entry.weather);
         let r = rain_tier_rank(tier);
         if r > max_rank {
             max_rank = r;
@@ -1260,22 +1377,56 @@ fn resolve_leg_weather(geometry: &[Coord], ctx: &DipmlContext) -> Option<LegWeat
 
     let display = resolved
         .iter()
-        .find(|rw| rain_tier_rank(region_rain_tier(rw)) == max_rank)
+        .find(|entry| rain_tier_rank(region_rain_tier(&entry.weather)) == max_rank)
         .unwrap_or(&resolved[resolved.len() / 2]);
 
+    let region_label = if display.from_exact_kecamatan {
+        display
+            .kecamatan_name
+            .clone()
+            .unwrap_or_else(|| display.kota_id.short_label().to_string())
+    } else {
+        display.kota_id.short_label().to_string()
+    };
+
     Some(LegWeatherMeta {
-        region_id: display.id,
-        region_label: display.id.short_label().to_string(),
-        weather_condition: display.condition.clone(),
-        weather_code: display.weather_code,
-        temp_c: display.temp_c,
+        region_id: display.kota_id,
+        region_label,
+        kecamatan_id: display.kecamatan_id.clone(),
+        kecamatan_name: display.kecamatan_name.clone(),
+        weather_condition: display.weather.condition.clone(),
+        weather_code: display.weather.weather_code,
+        temp_c: display.weather.temp_c,
         rain_tier: worst_tier,
         leg_raining: max_rank >= 1,
         leg_heavy_rain: max_rank >= 2,
     })
 }
 
-fn format_alert_label(alert: &WeatherAlert) -> String {
+fn filter_alert_kecamatan_names(raw: &[String], kecamatan_data: &KecamatanData) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let canon = if !kecamatan_data.is_empty() {
+            match kecamatan_data.match_dki_kecamatan(item) {
+                Some((c, _)) => c,
+                None => continue,
+            }
+        } else {
+            let n = normalize_kecamatan_name(item);
+            if n.is_empty() {
+                continue;
+            }
+            n
+        };
+        if seen.insert(canon.clone()) {
+            out.push(canon);
+        }
+    }
+    out
+}
+
+fn format_alert_label(alert: &WeatherAlert, dki_kecamatan: &[String]) -> String {
     let base = if !alert.event.trim().is_empty() {
         alert.event.trim()
     } else if !alert.title.trim().is_empty() {
@@ -1283,43 +1434,66 @@ fn format_alert_label(alert: &WeatherAlert) -> String {
     } else {
         "Storm alert"
     };
-    if !alert.kecamatan.is_empty() {
-        let top: Vec<&str> = alert.kecamatan.iter().take(2).map(String::as_str).collect();
+    if !dki_kecamatan.is_empty() {
+        let top: Vec<&str> = dki_kecamatan.iter().take(2).map(String::as_str).collect();
         format!("{base} ({})", top.join(", "))
     } else {
         base.to_string()
     }
 }
 
-fn detect_storm_alert(geometry: &[Coord], alerts: &[WeatherAlert]) -> Option<(String, i32)> {
+fn detect_storm_alert(
+    geometry: &[Coord],
+    alerts: &[WeatherAlert],
+    kecamatan_data: &KecamatanData,
+) -> Option<(String, i32)> {
     if alerts.is_empty() || geometry.is_empty() {
         return None;
     }
     let samples = sample_geometry_points(geometry, 16);
+    let mut leg_kec_set: HashSet<String> = HashSet::new();
+    if !kecamatan_data.is_empty() {
+        for pt in sample_start_mid_end(geometry) {
+            if let Some(k) = kecamatan_data.nearest_kecamatan(pt[1], pt[0], None) {
+                leg_kec_set.insert(normalize_kecamatan_name(&k.name));
+            }
+        }
+    }
+
     let mut best_label: Option<String> = None;
     let mut best_rank: i32 = -1;
 
     for alert in alerts {
-        let Some(polygons) = alert.polygons.as_ref().filter(|p| !p.is_empty()) else {
-            continue;
-        };
+        let dki_kec = filter_alert_kecamatan_names(&alert.kecamatan, kecamatan_data);
         let mut hit = false;
-        for ring in polygons {
-            if ring.len() < 3 {
-                continue;
-            }
-            if samples.iter().any(|&pt| point_in_ring(pt, ring)) {
-                hit = true;
-                break;
+
+        if let Some(polygons) = alert.polygons.as_ref().filter(|p| !p.is_empty()) {
+            for ring in polygons {
+                if ring.len() < 3 {
+                    continue;
+                }
+                if samples.iter().any(|&pt| point_in_ring(pt, ring)) {
+                    hit = true;
+                    break;
+                }
             }
         }
+
+        if !hit
+            && !kecamatan_data.is_empty()
+            && !dki_kec.is_empty()
+            && dki_kec.iter().any(|k| leg_kec_set.contains(k))
+        {
+            hit = true;
+        }
+
         if !hit {
             continue;
         }
         let rank = alert_severity_rank(alert.severity);
         if rank > best_rank {
             best_rank = rank;
-            best_label = Some(format_alert_label(alert));
+            best_label = Some(format_alert_label(alert, &dki_kec));
         }
     }
 
@@ -1335,6 +1509,8 @@ fn apply_leg_weather_and_alert(
     if let Some(lw) = weather {
         dipml.region_id = Some(lw.region_id);
         dipml.region_label = Some(lw.region_label.clone());
+        dipml.kecamatan_id = lw.kecamatan_id.clone();
+        dipml.kecamatan_name = lw.kecamatan_name.clone();
         dipml.weather_condition = Some(lw.weather_condition.clone());
         dipml.weather_code = lw.weather_code;
         dipml.temp_c = lw.temp_c;
@@ -1342,7 +1518,7 @@ fn apply_leg_weather_and_alert(
         dipml.leg_heavy_rain = Some(lw.leg_heavy_rain);
     }
     if !ctx.alerts.is_empty() {
-        if let Some((label, _)) = detect_storm_alert(geometry, &ctx.alerts) {
+        if let Some((label, _)) = detect_storm_alert(geometry, &ctx.alerts, &ctx.kecamatan_data) {
             dipml.notes.push(format!("Storm alert: {label}"));
             dipml.storm_alert = Some(label);
         }
@@ -1685,6 +1861,9 @@ mod tests {
             live_weather_used: false,
             flood_zones: Vec::new(),
             regions: None,
+            kecamatan_weather: None,
+            kecamatan_data: Arc::new(KecamatanData::empty()),
+            has_per_location_weather: false,
             alerts: Vec::new(),
         };
 
@@ -1741,6 +1920,9 @@ mod tests {
                 polygon: None,
             }],
             regions: None,
+            kecamatan_weather: None,
+            kecamatan_data: Arc::new(KecamatanData::empty()),
+            has_per_location_weather: false,
             alerts: Vec::new(),
         };
         let mrt = dipml.evaluate_leg_dipml(

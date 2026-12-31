@@ -1,14 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
-use crate::geo::haversine_meters;
+use crate::data::KecamatanData;
+use crate::geo::{
+    haversine_meters, JAKARTA_MAX_LAT, JAKARTA_MAX_LNG, JAKARTA_MIN_LAT, JAKARTA_MIN_LNG,
+};
 use crate::models::{
-    Coord, FloodSeverity, FloodZone, JakartaRegionId, LiveContext, LiveContextSource, LiveFloods,
-    LiveWeather, RegionForecastSlot, RegionWeather, WeatherAlert, WeatherAlertSeverity,
+    Coord, FloodSeverity, FloodZone, JakartaRegionId, KecamatanEntry, LiveContext,
+    LiveContextSource, LiveFloods, LiveWeather, RegionForecastSlot, RegionWeather, WeatherAlert,
+    WeatherAlertSeverity,
 };
 use crate::router::now_iso_utc;
 
@@ -24,6 +28,7 @@ pub const OFFLINE_CACHE_TTL_SECS: u64 = 2 * 60;
 pub const MAX_FLOOD_AGE_SECS: u64 = 24 * 60 * 60;
 pub const MAX_FLOOD_FUTURE_SKEW_SECS: i64 = 60 * 60;
 pub const SLOT_MATCH_MAX_HOURS: f64 = 1.5;
+pub const MAX_KECAMATAN_PER_REQUEST: usize = 5;
 const MAX_FORECAST_SLOTS: usize = 6;
 const MAX_NOWCAST_CAP_FETCHES: usize = 2;
 
@@ -120,33 +125,52 @@ struct CacheEntry {
     context: LiveContext,
 }
 
+#[derive(Debug, Clone)]
+struct KecamatanCacheEntry {
+    stored_at: Instant,
+    ttl: Duration,
+    weather: Option<RegionWeather>,
+}
+
 #[derive(Clone)]
 pub struct LiveContextService {
     client: reqwest::Client,
+    bmkg_base_url: String,
     region_urls: Vec<(JakartaRegionId, String)>,
     petabencana_url: String,
     nowcast_rss_url: Option<String>,
+    pub kecamatan_data: Arc<KecamatanData>,
     cache: Arc<RwLock<Option<CacheEntry>>>,
+    kecamatan_cache: Arc<RwLock<HashMap<String, KecamatanCacheEntry>>>,
+    in_flight_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl LiveContextService {
     pub fn new() -> Self {
+        Self::with_kecamatan(Arc::new(KecamatanData::empty()))
+    }
+
+    pub fn with_kecamatan(kecamatan_data: Arc<KecamatanData>) -> Self {
         let region_urls = JakartaRegionId::ALL
             .into_iter()
             .map(|id| (id, format!("{BMKG_BASE_URL}?adm4={}", id.adm4())))
             .collect();
-        Self::with_all_urls(
+        Self::with_all_urls_and_kecamatan(
+            BMKG_BASE_URL.to_string(),
             region_urls,
             PETABENCANA_FLOODS_URL.to_string(),
             Some(BMKG_NOWCAST_RSS_URL.to_string()),
+            kecamatan_data,
         )
     }
 
     pub fn with_urls(bmkg_url: String, petabencana_url: String) -> Self {
-        Self::with_all_urls(
+        Self::with_all_urls_and_kecamatan(
+            bmkg_url.clone(),
             vec![(JakartaRegionId::Pusat, bmkg_url)],
             petabencana_url,
             None,
+            Arc::new(KecamatanData::empty()),
         )
     }
 
@@ -154,6 +178,22 @@ impl LiveContextService {
         region_urls: Vec<(JakartaRegionId, String)>,
         petabencana_url: String,
         nowcast_rss_url: Option<String>,
+    ) -> Self {
+        Self::with_all_urls_and_kecamatan(
+            BMKG_BASE_URL.to_string(),
+            region_urls,
+            petabencana_url,
+            nowcast_rss_url,
+            Arc::new(KecamatanData::empty()),
+        )
+    }
+
+    pub fn with_all_urls_and_kecamatan(
+        bmkg_base_url: String,
+        region_urls: Vec<(JakartaRegionId, String)>,
+        petabencana_url: String,
+        nowcast_rss_url: Option<String>,
+        kecamatan_data: Arc<KecamatanData>,
     ) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(LIVE_TIMEOUT_SECS))
@@ -165,10 +205,14 @@ impl LiveContextService {
             });
         Self {
             client,
+            bmkg_base_url,
             region_urls,
             petabencana_url,
             nowcast_rss_url,
+            kecamatan_data,
             cache: Arc::new(RwLock::new(None)),
+            kecamatan_cache: Arc::new(RwLock::new(HashMap::new())),
+            in_flight_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -183,8 +227,49 @@ impl LiveContextService {
         }
     }
 
+    /// Non-blocking lookup of already-cached per-kecamatan weather entries (never blocks on BMKG).
+    pub async fn get_cached_kecamatan_only(
+        &self,
+        ids: &[String],
+    ) -> BTreeMap<String, RegionWeather> {
+        let guard = self.kecamatan_cache.read().await;
+        let mut out = BTreeMap::new();
+        for id in ids {
+            let Some(entry_meta) = self.kecamatan_data.get_mainland(id) else {
+                continue;
+            };
+            if let Some(cached) = guard.get(&entry_meta.adm4) {
+                if cached.stored_at.elapsed() < cached.ttl {
+                    if let Some(rw) = cached.weather.as_ref() {
+                        out.insert(entry_meta.id.clone(), rw.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Seed the in-memory cache (used by tests to verify cache-only routing enrichment).
     pub async fn set_cached(&self, context: LiveContext) {
+        if let Some(kec_map) = context.kecamatan_weather.as_ref() {
+            let mut kguard = self.kecamatan_cache.write().await;
+            for (kid, rw) in kec_map {
+                let adm4 = rw
+                    .adm4
+                    .clone()
+                    .or_else(|| self.kecamatan_data.get(kid).map(|e| e.adm4.clone()));
+                if let Some(code) = adm4 {
+                    kguard.insert(
+                        code,
+                        KecamatanCacheEntry {
+                            stored_at: Instant::now(),
+                            ttl: Duration::from_secs(LIVE_CACHE_TTL_SECS),
+                            weather: Some(rw.clone()),
+                        },
+                    );
+                }
+            }
+        }
         let mut guard = self.cache.write().await;
         *guard = Some(CacheEntry {
             stored_at: Instant::now(),
@@ -192,7 +277,130 @@ impl LiveContextService {
         });
     }
 
-    /// Return fresh cached live context or fetch 5 BMKG regions + PetaBencana + Nowcast RSS/CAP concurrently (6s timeout).
+    /// Fetch live context (5 kota anchors + 24h floods + DKI-only alerts) plus up to 5 on-demand kecamatan.
+    pub async fn get_or_fetch_with_kecamatan(
+        &self,
+        force: bool,
+        requested_ids: &[String],
+    ) -> LiveContext {
+        let mut ctx = self.get_or_fetch(force).await;
+        if !requested_ids.is_empty() && !self.kecamatan_data.is_empty() {
+            let kec_map = self.fetch_kecamatan_on_demand(requested_ids, force).await;
+            if !kec_map.is_empty() {
+                ctx.kecamatan_weather = Some(kec_map);
+            }
+        }
+        ctx
+    }
+
+    /// On-demand per-kecamatan weather fetch with 15-min per-ADM4 TTL cache, in-flight dedupe,
+    /// HTTP 429 backoff, and strict `MAX_KECAMATAN_PER_REQUEST = 5` cap.
+    pub async fn fetch_kecamatan_on_demand(
+        &self,
+        requested_ids: &[String],
+        force: bool,
+    ) -> BTreeMap<String, RegionWeather> {
+        let mut unique_entries: Vec<KecamatanEntry> = Vec::new();
+        for raw_id in requested_ids {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some(entry) = self.kecamatan_data.get_mainland(trimmed) else {
+                continue;
+            };
+            if unique_entries.iter().any(|e| e.adm4 == entry.adm4) {
+                continue;
+            }
+            unique_entries.push(entry.clone());
+            if unique_entries.len() >= MAX_KECAMATAN_PER_REQUEST {
+                break;
+            }
+        }
+
+        if unique_entries.is_empty() {
+            return BTreeMap::new();
+        }
+
+        let mut handles = Vec::with_capacity(unique_entries.len());
+        for entry in unique_entries {
+            let svc = self.clone();
+            handles.push(tokio::spawn(async move {
+                let rw = svc.fetch_single_kecamatan(&entry, force).await;
+                (entry.id, rw)
+            }));
+        }
+
+        let mut out = BTreeMap::new();
+        for handle in handles {
+            if let Ok((id, Some(rw))) = handle.await {
+                out.insert(id, rw);
+            }
+        }
+        out
+    }
+
+    async fn fetch_single_kecamatan(
+        &self,
+        entry: &KecamatanEntry,
+        force: bool,
+    ) -> Option<RegionWeather> {
+        if !force {
+            let guard = self.kecamatan_cache.read().await;
+            if let Some(cached) = guard.get(&entry.adm4) {
+                if cached.stored_at.elapsed() < cached.ttl {
+                    return cached.weather.clone();
+                }
+            }
+        }
+
+        // Per-ADM4 async mutex deduplicates concurrent fetches for the same kecamatan without blocking others.
+        let lock = {
+            let mut map = self.in_flight_locks.lock().await;
+            map.entry(entry.adm4.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _inflight_guard = lock.lock().await;
+
+        if !force {
+            let guard = self.kecamatan_cache.read().await;
+            if let Some(cached) = guard.get(&entry.adm4) {
+                if cached.stored_at.elapsed() < cached.ttl {
+                    return cached.weather.clone();
+                }
+            }
+        }
+
+        let url = if self.bmkg_base_url.contains('?') {
+            format!("{}&adm4={}", self.bmkg_base_url, entry.adm4)
+        } else {
+            format!("{}?adm4={}", self.bmkg_base_url, entry.adm4)
+        };
+        let kota = entry.kota_region_id().unwrap_or(JakartaRegionId::Pusat);
+
+        let (weather, ttl) = match fetch_bmkg_kecamatan(&self.client, entry, kota, &url).await {
+            Ok(rw) => (Some(rw), Duration::from_secs(LIVE_CACHE_TTL_SECS)),
+            Err((err, retry_after)) => {
+                tracing::debug!(adm4 = %entry.adm4, error = %err, "kecamatan BMKG fetch skipped");
+                let backoff = retry_after.unwrap_or(OFFLINE_CACHE_TTL_SECS).clamp(30, 180);
+                (None, Duration::from_secs(backoff))
+            }
+        };
+
+        let mut guard = self.kecamatan_cache.write().await;
+        guard.insert(
+            entry.adm4.clone(),
+            KecamatanCacheEntry {
+                stored_at: Instant::now(),
+                ttl,
+                weather: weather.clone(),
+            },
+        );
+        weather
+    }
+
+    /// Return fresh cached live context or fetch 5 BMKG regions + PetaBencana + DKI-only Nowcast RSS/CAP concurrently (6s timeout).
     /// Never panics and never fabricates rain, floods, or storm alerts when offline.
     pub async fn get_or_fetch(&self, force: bool) -> LiveContext {
         if !force {
@@ -249,6 +457,7 @@ impl LiveContextService {
             weather,
             floods,
             regions,
+            kecamatan_weather: None,
             alerts,
             errors: if errors.is_empty() {
                 None
@@ -347,17 +556,19 @@ impl LiveContextService {
                 continue;
             }
             let client = self.client.clone();
+            let kec_data = Arc::clone(&self.kecamatan_data);
             cap_handles.push(tokio::spawn(async move {
                 let resp = client.get(&item.link).send().await.ok()?;
                 if !resp.status().is_success() {
                     return None;
                 }
                 let cap_xml = resp.text().await.ok()?;
-                parse_cap_alert(
+                parse_cap_alert_with_allowlist(
                     &cap_xml,
                     &format!("bmkg-nowcast-{idx}"),
                     &item.title,
                     now_secs,
+                    &kec_data,
                 )
             }));
         }
@@ -370,6 +581,40 @@ impl LiveContextService {
         }
         Ok(Some(alerts))
     }
+}
+
+async fn fetch_bmkg_kecamatan(
+    client: &reqwest::Client,
+    entry: &KecamatanEntry,
+    kota: JakartaRegionId,
+    url: &str,
+) -> Result<RegionWeather, (String, Option<u64>)> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| (concise_reqwest_err(e), None))?;
+    if !resp.status().is_success() {
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        return Err((format!("HTTP {}", resp.status().as_u16()), retry_after));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| ("invalid JSON".to_string(), None))?;
+    let mut rw = parse_bmkg_region_weather(&body, kota).map_err(|e| (e, None))?;
+    rw.area_name = entry.name.clone();
+    rw.lat = entry.lat;
+    rw.lng = entry.lng;
+    rw.kecamatan_id = Some(entry.id.clone());
+    rw.kecamatan_name = Some(entry.name.clone());
+    rw.kota = Some(kota);
+    rw.adm4 = Some(entry.adm4.clone());
+    Ok(rw)
 }
 
 async fn fetch_bmkg_region(
@@ -604,6 +849,10 @@ pub fn parse_bmkg_region_weather(
             .clone()
             .or_else(|| chosen.datetime.clone()),
         slots: (!forecast_slots.is_empty()).then_some(forecast_slots),
+        kecamatan_id: None,
+        kecamatan_name: None,
+        kota: Some(region_id),
+        adm4: None,
     })
 }
 
@@ -685,14 +934,15 @@ fn extract_all_xml_tags(block: &str, tag: &str) -> Vec<String> {
     out
 }
 
+/// Match only RSS items whose `<title>` explicitly targets Jakarta (never Jabar/Banten alerts
+/// that merely mention "dapat meluas ke ... Jakarta" inside `<description>`).
 pub fn parse_jakarta_nowcast_rss_items(rss_xml: &str) -> Vec<NowcastRssItem> {
     let mut matched = Vec::new();
     for item_xml in extract_all_xml_tags(rss_xml, "item") {
         let title = extract_xml_tag(&item_xml, "title").unwrap_or_default();
         let description = extract_xml_tag(&item_xml, "description").unwrap_or_default();
         let link = extract_xml_tag(&item_xml, "link").unwrap_or_default();
-        let combined = format!("{title} {description}").to_ascii_lowercase();
-        if combined.contains("jakarta") && !link.is_empty() {
+        if title.to_ascii_lowercase().contains("jakarta") && !link.is_empty() {
             matched.push(NowcastRssItem {
                 title,
                 description,
@@ -729,32 +979,27 @@ fn parse_cap_polygon(raw: &str) -> Option<Vec<Coord>> {
     (ring.len() >= 3).then_some(ring)
 }
 
-/// Extract kecamatan names appearing after `"khususnya di "` in BMKG CAP description text.
-pub fn extract_kecamatan_from_description(description: &str) -> Vec<String> {
-    let lower = description.to_ascii_lowercase();
-    let needle = "khususnya di ";
-    let Some(pos) = lower.find(needle) else {
-        return Vec::new();
-    };
-    let tail = &description[pos + needle.len()..];
-    let tail_lower = tail.to_ascii_lowercase();
-    let mut end = tail.len();
-    for stopper in [
-        " dan dapat",
-        " kondisi ini",
-        " berlaku",
-        ". ",
-        ".\n",
-        ".\r",
-        "(",
-    ] {
-        if let Some(s_pos) = tail_lower.find(stopper) {
-            end = end.min(s_pos);
-        }
+fn ring_overlaps_dki_bounds(ring: &[Coord]) -> bool {
+    let mut min_lng = f64::INFINITY;
+    let mut max_lng = f64::NEG_INFINITY;
+    let mut min_lat = f64::INFINITY;
+    let mut max_lat = f64::NEG_INFINITY;
+    for &[lng, lat] in ring {
+        min_lng = min_lng.min(lng);
+        max_lng = max_lng.max(lng);
+        min_lat = min_lat.min(lat);
+        max_lat = max_lat.max(lat);
     }
-    let slice = tail[..end].trim().trim_end_matches('.');
+    max_lng >= JAKARTA_MIN_LNG
+        && min_lng <= JAKARTA_MAX_LNG
+        && max_lat >= JAKARTA_MIN_LAT
+        && min_lat <= JAKARTA_MAX_LAT
+}
+
+fn parse_kecamatan_list_slice(slice: &str) -> Vec<String> {
+    let trimmed = slice.trim().trim_end_matches('.');
     let mut out = Vec::new();
-    for chunk in slice.split([',', ';', ':']) {
+    for chunk in trimmed.split([',', ';', ':']) {
         let piece = chunk.trim();
         for sub in piece.split(" dan ") {
             let sub = sub
@@ -769,7 +1014,6 @@ pub fn extract_kecamatan_from_description(description: &str) -> Vec<String> {
             if cleaned.len() < 3 {
                 continue;
             }
-            // Keep short uppercase-ish kecamatan names (e.g. "KEMAYORAN", "TEBET", "SERANG").
             let normalized = cleaned.to_string();
             if !out
                 .iter()
@@ -782,11 +1026,89 @@ pub fn extract_kecamatan_from_description(description: &str) -> Vec<String> {
     out
 }
 
+fn split_cap_kecamatan_sections(description: &str) -> (Vec<String>, Vec<String>) {
+    let lower = description.to_ascii_lowercase();
+    let extract_after = |needle: &str, extra_stoppers: &[&str]| -> Vec<String> {
+        let Some(pos) = lower.find(needle) else {
+            return Vec::new();
+        };
+        let tail = &description[pos + needle.len()..];
+        let tail_lower = tail.to_ascii_lowercase();
+        let mut end = tail.len();
+        for stopper in extra_stoppers.iter().copied().chain([
+            " kondisi ini",
+            " berlaku",
+            ". ",
+            ".\n",
+            ".\r",
+            "(",
+        ]) {
+            if let Some(s_pos) = tail_lower.find(stopper) {
+                end = end.min(s_pos);
+            }
+        }
+        parse_kecamatan_list_slice(&tail[..end])
+    };
+
+    let primary = extract_after(
+        "khususnya di ",
+        &[" dan dapat meluas", "dapat meluas ke ", " dan dapat"],
+    );
+    let spread = extract_after("dapat meluas ke ", &[" dan dapat"]);
+    (primary, spread)
+}
+
+/// Extract primary kecamatan names appearing after `"khususnya di "` in BMKG CAP description text.
+pub fn extract_kecamatan_from_description(description: &str) -> Vec<String> {
+    split_cap_kecamatan_sections(description).0
+}
+
+fn filter_to_dki_allowlist(
+    raw_list: &[String],
+    kecamatan_data: &KecamatanData,
+    affected_kota: &mut Vec<JakartaRegionId>,
+) -> Vec<String> {
+    if kecamatan_data.is_empty() {
+        return raw_list.to_vec();
+    }
+    let mut out = Vec::new();
+    for raw in raw_list {
+        let Some((canonical, kota_opt)) = kecamatan_data.match_dki_kecamatan(raw) else {
+            continue;
+        };
+        if !out.iter().any(|existing: &String| existing == &canonical) {
+            out.push(canonical);
+        }
+        if let Some(kota) = kota_opt {
+            if !affected_kota.contains(&kota) {
+                affected_kota.push(kota);
+            }
+        }
+    }
+    out
+}
+
 pub fn parse_cap_alert(
     cap_xml: &str,
     fallback_id: &str,
     fallback_title: &str,
     now_secs: i64,
+) -> Option<WeatherAlert> {
+    parse_cap_alert_with_allowlist(
+        cap_xml,
+        fallback_id,
+        fallback_title,
+        now_secs,
+        &KecamatanData::empty(),
+    )
+}
+
+pub fn parse_cap_alert_with_allowlist(
+    cap_xml: &str,
+    fallback_id: &str,
+    fallback_title: &str,
+    now_secs: i64,
+    kecamatan_data: &KecamatanData,
 ) -> Option<WeatherAlert> {
     let expires_at = extract_xml_tag(cap_xml, "expires").filter(|s| !s.trim().is_empty());
     if let Some(exp_secs) = expires_at.as_deref().and_then(parse_iso_utc_secs) {
@@ -806,12 +1128,34 @@ pub fn parse_cap_alert(
         .unwrap_or_else(|| title.clone());
     let severity = parse_cap_severity(extract_xml_tag(cap_xml, "severity").as_deref());
     let description = extract_xml_tag(cap_xml, "description").unwrap_or_default();
-    let kecamatan = extract_kecamatan_from_description(&description);
 
-    let polygons: Vec<Vec<Coord>> = extract_all_xml_tags(cap_xml, "polygon")
+    let (raw_primary, raw_spread) = split_cap_kecamatan_sections(&description);
+    let mut affected_kota = Vec::new();
+    let primary = filter_to_dki_allowlist(&raw_primary, kecamatan_data, &mut affected_kota);
+    let spread = filter_to_dki_allowlist(&raw_spread, kecamatan_data, &mut affected_kota);
+    let kecamatan = if !primary.is_empty() {
+        primary.clone()
+    } else {
+        spread.clone()
+    };
+
+    let all_polygons: Vec<Vec<Coord>> = extract_all_xml_tags(cap_xml, "polygon")
         .into_iter()
         .filter_map(|p| parse_cap_polygon(&p))
         .collect();
+    let polygons: Vec<Vec<Coord>> = if kecamatan_data.is_empty() {
+        all_polygons
+    } else {
+        all_polygons
+            .into_iter()
+            .filter(|ring| ring_overlaps_dki_bounds(ring))
+            .collect()
+    };
+
+    // Strict DKI filter: never leak Bogor/Depok/Tangerang/Bekasi alerts onto Jakarta routes.
+    if !kecamatan_data.is_empty() && kecamatan.is_empty() && polygons.is_empty() {
+        return None;
+    }
 
     Some(WeatherAlert {
         id,
@@ -819,6 +1163,9 @@ pub fn parse_cap_alert(
         severity,
         event,
         kecamatan,
+        primary_kecamatan: (!primary.is_empty()).then_some(primary),
+        spread_kecamatan: (!spread.is_empty()).then_some(spread),
+        affected_kota: (!affected_kota.is_empty()).then_some(affected_kota),
         expires_at,
         polygons: (!polygons.is_empty()).then_some(polygons),
     })
@@ -1472,6 +1819,10 @@ mod tests {
                 is_heavy_rain: false,
                 observed_at: None,
                 slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(JakartaRegionId::Utara),
+                adm4: None,
             },
         );
         assert_eq!(
@@ -1486,5 +1837,125 @@ mod tests {
             nearest_jakarta_region_id(-6.1950, 106.8208, None),
             JakartaRegionId::Pusat
         );
+    }
+
+    #[test]
+    fn bogor_alert_is_rejected_and_dki_kecamatan_allowlist_works() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+        let kec = KecamatanData::load_from_dir(&data_dir).expect("load jakarta_kecamatan.json");
+        assert_eq!(kec.entries().len(), 44);
+        assert_eq!(kec.mainland_count(), 42);
+
+        // SMAN 49 -> Jagakarsa (93m)
+        let sman49 = kec
+            .nearest_kecamatan(-6.32474, 106.81981, None)
+            .expect("sman49");
+        assert_eq!(sman49.id, "jaksel-jagakarsa");
+        // GI with preferredKota=pusat -> Menteng; pure haversine -> Setiabudi
+        let gi_pure = kec
+            .nearest_kecamatan(-6.1950, 106.8208, None)
+            .expect("gi pure");
+        assert_eq!(gi_pure.id, "jaksel-setiabudi");
+        let gi_pref = kec
+            .nearest_kecamatan(-6.1950, 106.8208, Some(JakartaRegionId::Pusat))
+            .expect("gi pusat");
+        assert_eq!(gi_pref.id, "jakpus-menteng");
+
+        // Neighboring Jawa Barat RSS item mentioning "Jakarta" only in description is ignored
+        let jabar_rss = r#"<rss><channel><item>
+            <title>Peringatan Dini Cuaca Jawa Barat</title>
+            <description>Hujan lebat di Bogor dan dapat meluas ke wilayah DKI Jakarta.</description>
+            <link>https://www.bmkg.go.id/alerts/nowcast/id/CJB20261230001_alert.xml</link>
+        </item></channel></rss>"#;
+        assert!(parse_jakarta_nowcast_rss_items(jabar_rss).is_empty());
+
+        // Bogor CAP alert with non-DKI polygon & names -> dropped completely
+        let bogor_cap = r#"<alert><identifier>CJB-BOGOR</identifier><info>
+            <event>Hujan Lebat dan Petir</event>
+            <severity>Moderate</severity>
+            <expires>2026-12-30T18:00:00+07:00</expires>
+            <description>Berpotensi terjadi hujan lebat khususnya di BABAKAN MADANG, CIGOMBONG, SUKARAJA, SUKARAJA dan dapat meluas ke CIGOMBONG.</description>
+            <area><polygon>-6.60,106.82 -6.60,106.92 -6.52,106.92 -6.52,106.82 -6.60,106.82</polygon></area>
+        </info></alert>"#;
+        let now_secs = parse_iso_utc_secs("2026-12-30T08:00:00Z").expect("now");
+        assert!(parse_cap_alert_with_allowlist(bogor_cap, "fb", "fb", now_secs, &kec).is_none());
+
+        // Mixed alert: Bogor names stripped, DKI names kept and deduplicated (incl. alias Palmerah -> PAL MERAH)
+        let mixed_cap = r#"<alert><identifier>CDKI-MIX</identifier><info>
+            <event>Hujan Lebat</event>
+            <severity>Moderate</severity>
+            <expires>2026-12-30T18:00:00+07:00</expires>
+            <description>Hujan lebat khususnya di BABAKAN MADANG, Jagakarsa, PALMERAH, Jagakarsa, dan dapat meluas ke CIGOMBONG, Tebet.</description>
+            <area><polygon>-6.35,106.78 -6.35,106.86 -6.20,106.86 -6.20,106.78 -6.35,106.78</polygon></area>
+        </info></alert>"#;
+        let alert = parse_cap_alert_with_allowlist(mixed_cap, "fb", "fb", now_secs, &kec)
+            .expect("dki alert kept");
+        assert_eq!(alert.kecamatan, vec!["JAGAKARSA", "PAL MERAH"]);
+        assert_eq!(
+            alert.spread_kecamatan.as_deref(),
+            Some(&["TEBET".to_string()][..])
+        );
+        let kotas = alert.affected_kota.unwrap();
+        assert!(kotas.contains(&JakartaRegionId::Selatan));
+        assert!(kotas.contains(&JakartaRegionId::Barat));
+    }
+
+    #[tokio::test]
+    async fn kecamatan_cache_reuses_fresh_entry_without_refetch() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+        let kec = Arc::new(KecamatanData::load_from_dir(&data_dir).expect("load kec"));
+        let svc = LiveContextService::with_all_urls_and_kecamatan(
+            "http://127.0.0.1:1/bmkg".to_string(),
+            vec![],
+            "http://127.0.0.1:1/pb".to_string(),
+            None,
+            Arc::clone(&kec),
+        );
+        let mut seeded = BTreeMap::new();
+        seeded.insert(
+            "jaksel-jagakarsa".to_string(),
+            RegionWeather {
+                id: JakartaRegionId::Selatan,
+                area_name: "Jagakarsa".to_string(),
+                lat: -6.32537,
+                lng: 106.81925,
+                condition: "Light Rain".to_string(),
+                weather_code: Some(61),
+                temp_c: Some(26.0),
+                humidity_pct: Some(95.0),
+                is_raining: true,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-30 18:00:00".to_string()),
+                slots: None,
+                kecamatan_id: Some("jaksel-jagakarsa".to_string()),
+                kecamatan_name: Some("Jagakarsa".to_string()),
+                kota: Some(JakartaRegionId::Selatan),
+                adm4: Some("31.74.09.1001".to_string()),
+            },
+        );
+        svc.set_cached(LiveContext {
+            source: LiveContextSource::Backend,
+            fetched_at: Some("2026-12-30T11:00:00Z".to_string()),
+            weather: None,
+            floods: None,
+            regions: None,
+            kecamatan_weather: Some(seeded),
+            alerts: None,
+            errors: None,
+        })
+        .await;
+
+        let got = svc
+            .fetch_kecamatan_on_demand(&["jaksel-jagakarsa".to_string()], false)
+            .await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got["jaksel-jagakarsa"].kecamatan_name.as_deref(),
+            Some("Jagakarsa")
+        );
+        let cache_only = svc
+            .get_cached_kecamatan_only(&["jaksel-jagakarsa".to_string()])
+            .await;
+        assert_eq!(cache_only.len(), 1);
     }
 }

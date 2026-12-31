@@ -416,7 +416,8 @@
       "floodActiveShort_one": "{{count}} banjir aktif",
       "floodActiveShort_other": "{{count}} banjir aktif",
       "floodUnavailableShort": "Status banjir tidak tersedia",
-      "autoRainBoost": "Penyesuaian hujan otomatis",
+      "autoRainBoost": "Hitung telat hujan",
+      "autoRainBoostHint": "Menambah jeda jalan basah saat BMKG mencatat hujan.",
       "regionSwitcherAria": "Pilih cuaca titik awal atau tujuan",
       "startTab": "Awal",
       "endTab": "Tujuan"
@@ -486,7 +487,6 @@
       "floodNearby": "Banjir dekat",
       "stormAlert": "Peringatan badai",
       "cfd": "Car Free Day",
-      "weatherSplit": "Beda cuaca",
       "traffic": "Macet",
       "rain": "Zona hujan",
       "hazy": "Kabur"

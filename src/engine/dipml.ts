@@ -1,5 +1,10 @@
 import { DIPML_TRAFFIC, type DipmlGridCell, type DipmlProfile, type DipmlZone } from '../data/dipmlTraffic';
 import {
+  filterDkiKecamatanNames,
+  kotaToRegionId,
+  nearestKecamatan,
+} from '../data/kecamatan';
+import {
   JAKARTA_REGION_SHORT_LABEL,
   nearestJakartaRegionId,
   pickRegionSlot,
@@ -107,6 +112,8 @@ export interface DipmlContext {
   liveWeatherUsed: boolean;
   floodZones: FloodZone[];
   regions?: Partial<Record<JakartaRegionId, RegionWeather>>;
+  kecamatanWeather?: Record<string, RegionWeather>;
+  hasPerLocationWeather: boolean;
   alerts: WeatherAlert[];
 }
 
@@ -235,6 +242,11 @@ export function buildDipmlContext(
     useLive && request.regions && Object.keys(request.regions).length > 0
       ? request.regions
       : undefined;
+  const kecamatanWeather =
+    useLive && request.kecamatanWeather && Object.keys(request.kecamatanWeather).length > 0
+      ? request.kecamatanWeather
+      : undefined;
+  const hasPerLocationWeather = Boolean(regions || kecamatanWeather);
   const alerts = useLive && Array.isArray(request.alerts) ? request.alerts : [];
   const liveHeavyRain = useLive && Boolean(request.liveHeavyRain);
   const liveRain = useLive && Boolean(request.liveRain);
@@ -243,7 +255,7 @@ export function buildDipmlContext(
   let liveWeatherUsed = false;
   if (userRaining) {
     rainTier = 'heavy';
-  } else if (!regions) {
+  } else if (!hasPerLocationWeather) {
     if (liveHeavyRain) {
       rainTier = 'heavy';
       liveWeatherUsed = true;
@@ -266,6 +278,8 @@ export function buildDipmlContext(
     liveWeatherUsed,
     floodZones,
     regions,
+    kecamatanWeather,
+    hasPerLocationWeather,
     alerts,
   };
 }
@@ -430,12 +444,6 @@ function regionRainTier(region: RegionWeather): RainTier {
   return 'none';
 }
 
-function resolveRegionWeather(regionId: JakartaRegionId, ctx: DipmlContext): RegionWeather | undefined {
-  const base = ctx.regions?.[regionId];
-  if (!base) return undefined;
-  return ctx.hasCustomDepartureHour ? pickRegionSlot(base, ctx.hour) : base;
-}
-
 function sampleStartMidEnd(geometry: Coord[]): Coord[] {
   if (geometry.length === 0) return [];
   if (geometry.length === 1) return [geometry[0]];
@@ -448,9 +456,49 @@ function sampleStartMidEnd(geometry: Coord[]): Coord[] {
   return [start, mid, end];
 }
 
+interface ResolvedPointWeather {
+  kecamatanId: string;
+  kecamatanName: string;
+  kotaId: JakartaRegionId;
+  fromExactKecamatan: boolean;
+  weather: RegionWeather;
+}
+
+function resolvePointWeather(lat: number, lng: number, ctx: DipmlContext): ResolvedPointWeather | null {
+  if (!ctx.hasPerLocationWeather) return null;
+  const kec = nearestKecamatan(lat, lng);
+  const kotaFromKec = kotaToRegionId(kec.kota);
+
+  const exactBase = ctx.kecamatanWeather?.[kec.id];
+  if (exactBase) {
+    const rw = ctx.hasCustomDepartureHour ? pickRegionSlot(exactBase, ctx.hour) : exactBase;
+    return {
+      kecamatanId: kec.id,
+      kecamatanName: kec.name,
+      kotaId: kotaFromKec,
+      fromExactKecamatan: true,
+      weather: rw,
+    };
+  }
+
+  const kotaId = ctx.regions ? nearestJakartaRegionId(lat, lng, ctx.regions) : kotaFromKec;
+  const kotaBase = ctx.regions?.[kotaId];
+  if (!kotaBase) return null;
+  const rw = ctx.hasCustomDepartureHour ? pickRegionSlot(kotaBase, ctx.hour) : kotaBase;
+  return {
+    kecamatanId: kec.id,
+    kecamatanName: kec.name,
+    kotaId,
+    fromExactKecamatan: false,
+    weather: rw,
+  };
+}
+
 interface LegWeatherMeta {
   regionId: JakartaRegionId;
   regionLabel: string;
+  kecamatanId: string;
+  kecamatanName: string;
   weatherCondition: string;
   weatherCode: number | null;
   tempC: number | null;
@@ -460,24 +508,25 @@ interface LegWeatherMeta {
 }
 
 function resolveLegWeather(geometry: Coord[], ctx: DipmlContext): LegWeatherMeta | null {
-  if (!ctx.regions || geometry.length === 0) return null;
+  if (!ctx.hasPerLocationWeather || geometry.length === 0) return null;
   const pts = sampleStartMidEnd(geometry);
-  const seen = new Set<JakartaRegionId>();
-  const resolved: RegionWeather[] = [];
+  const seen = new Set<string>();
+  const resolved: ResolvedPointWeather[] = [];
 
   for (const pt of pts) {
-    const id = nearestJakartaRegionId(pt[1], pt[0], ctx.regions);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const rw = resolveRegionWeather(id, ctx);
-    if (rw) resolved.push(rw);
+    const entry = resolvePointWeather(pt[1], pt[0], ctx);
+    if (!entry) continue;
+    const dedupeKey = `${entry.kecamatanId}|${entry.kotaId}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    resolved.push(entry);
   }
   if (resolved.length === 0) return null;
 
   let maxRank = -1;
   let worstTier: RainTier = 'none';
-  for (const rw of resolved) {
-    const tier = regionRainTier(rw);
+  for (const entry of resolved) {
+    const tier = regionRainTier(entry.weather);
     const r = rainTierRank(tier);
     if (r > maxRank) {
       maxRank = r;
@@ -486,25 +535,29 @@ function resolveLegWeather(geometry: Coord[], ctx: DipmlContext): LegWeatherMeta
   }
 
   const display =
-    resolved.find((rw) => rainTierRank(regionRainTier(rw)) === maxRank) ??
+    resolved.find((entry) => rainTierRank(regionRainTier(entry.weather)) === maxRank) ??
     resolved[Math.floor(resolved.length / 2)];
 
   return {
-    regionId: display.id,
-    regionLabel: JAKARTA_REGION_SHORT_LABEL[display.id],
-    weatherCondition: display.condition,
-    weatherCode: display.weatherCode,
-    tempC: display.tempC,
+    regionId: display.kotaId,
+    regionLabel: display.fromExactKecamatan
+      ? display.kecamatanName
+      : JAKARTA_REGION_SHORT_LABEL[display.kotaId],
+    kecamatanId: display.kecamatanId,
+    kecamatanName: display.kecamatanName,
+    weatherCondition: display.weather.condition,
+    weatherCode: display.weather.weatherCode,
+    tempC: display.weather.tempC,
     rainTier: worstTier,
     legRaining: maxRank >= 1,
     legHeavyRain: maxRank >= 2,
   };
 }
 
-function formatAlertLabel(alert: WeatherAlert): string {
+function formatAlertLabel(alert: WeatherAlert, dkiKecamatan: string[]): string {
   const base = alert.event.trim() || alert.title.trim() || 'Storm alert';
-  if (alert.kecamatan.length > 0) {
-    return `${base} (${alert.kecamatan.slice(0, 2).join(', ')})`;
+  if (dkiKecamatan.length > 0) {
+    return `${base} (${dkiKecamatan.slice(0, 2).join(', ')})`;
   }
   return base;
 }
@@ -515,27 +568,45 @@ function detectStormAlert(
 ): { label: string; rank: number } | null {
   if (alerts.length === 0 || geometry.length === 0) return null;
   const samples = sampleGeometryPoints(geometry, 16);
+  const legKecSet = new Set<string>();
+  for (const pt of sampleStartMidEnd(geometry)) {
+    legKecSet.add(nearestKecamatan(pt[1], pt[0]).name.toUpperCase());
+  }
+
   let bestLabel: string | null = null;
   let bestRank = -1;
 
   for (const alert of alerts) {
-    if (!alert.polygons || alert.polygons.length === 0) continue;
+    const dkiKec = filterDkiKecamatanNames(alert.kecamatan);
     let hit = false;
-    for (const ring of alert.polygons) {
-      if (ring.length < 3) continue;
-      for (const pt of samples) {
-        if (pointInRing(pt, ring)) {
+
+    if (alert.polygons && alert.polygons.length > 0) {
+      for (const ring of alert.polygons) {
+        if (ring.length < 3) continue;
+        for (const pt of samples) {
+          if (pointInRing(pt, ring)) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) break;
+      }
+    }
+
+    if (!hit && dkiKec.length > 0) {
+      for (const k of dkiKec) {
+        if (legKecSet.has(k)) {
           hit = true;
           break;
         }
       }
-      if (hit) break;
     }
+
     if (!hit) continue;
     const rank = alertSeverityRank(alert.severity);
     if (rank > bestRank) {
       bestRank = rank;
-      bestLabel = formatAlertLabel(alert);
+      bestLabel = formatAlertLabel(alert, dkiKec);
     }
   }
 
@@ -551,6 +622,8 @@ function applyLegWeatherAndAlert(
   if (weather) {
     dipml.regionId = weather.regionId;
     dipml.regionLabel = weather.regionLabel;
+    dipml.kecamatanId = weather.kecamatanId;
+    dipml.kecamatanName = weather.kecamatanName;
     dipml.weatherCondition = weather.weatherCondition;
     dipml.weatherCode = weather.weatherCode;
     dipml.tempC = weather.tempC;
@@ -589,10 +662,9 @@ export function getLineTrafficMultiplier(
   }
 
   let effectiveRainTier: RainTier = ctx.rainTier;
-  if (!ctx.userRaining && ctx.regions && edgeMidCoord) {
-    const regionId = nearestJakartaRegionId(edgeMidCoord[1], edgeMidCoord[0], ctx.regions);
-    const rw = resolveRegionWeather(regionId, ctx);
-    effectiveRainTier = rw ? regionRainTier(rw) : 'none';
+  if (!ctx.userRaining && ctx.hasPerLocationWeather && edgeMidCoord) {
+    const pw = resolvePointWeather(edgeMidCoord[1], edgeMidCoord[0], ctx);
+    effectiveRainTier = pw ? regionRainTier(pw.weather) : 'none';
   }
 
   const sensitivity = modeTrafficSensitivity(line.mode, line.tier);
@@ -942,27 +1014,33 @@ export function summarizeRouteDipml(
   }
 
   const hasRoadLeg = hasNonWalk && !allRail;
-  const rainAdjusted = ctx.regions
+  const rainAdjusted = ctx.hasPerLocationWeather
     ? (ctx.userRaining && hasRoadLeg) || anyRoadLegRegionRain
     : ctx.rainTier !== 'none' && hasRoadLeg;
-  const liveWeatherUsed = ctx.regions
+  const liveWeatherUsed = ctx.hasPerLocationWeather
     ? !ctx.userRaining && anyRoadLegRegionRain
     : ctx.liveWeatherUsed && hasRoadLeg;
 
   let startRegionId: JakartaRegionId | undefined;
   let endRegionId: JakartaRegionId | undefined;
+  let startKecamatanId: string | undefined;
+  let startKecamatanName: string | undefined;
+  let endKecamatanId: string | undefined;
+  let endKecamatanName: string | undefined;
   let weatherSplit: boolean | undefined;
-  if (ctx.regions) {
-    startRegionId = originCoord
-      ? nearestJakartaRegionId(originCoord[1], originCoord[0], ctx.regions)
-      : legs.find((l) => l.dipml?.regionId)?.dipml?.regionId;
-    endRegionId = destCoord
-      ? nearestJakartaRegionId(destCoord[1], destCoord[0], ctx.regions)
-      : [...legs].reverse().find((l) => l.dipml?.regionId)?.dipml?.regionId;
-    const startRw = startRegionId ? resolveRegionWeather(startRegionId, ctx) : undefined;
-    const endRw = endRegionId ? resolveRegionWeather(endRegionId, ctx) : undefined;
-    const startRank = startRw ? rainTierRank(regionRainTier(startRw)) : -1;
-    const endRank = endRw ? rainTierRank(regionRainTier(endRw)) : -1;
+  if (ctx.hasPerLocationWeather) {
+    const startPw = originCoord ? resolvePointWeather(originCoord[1], originCoord[0], ctx) : null;
+    const endPw = destCoord ? resolvePointWeather(destCoord[1], destCoord[0], ctx) : null;
+    const firstLegDipml = legs.find((l) => l.dipml?.regionId)?.dipml;
+    const lastLegDipml = [...legs].reverse().find((l) => l.dipml?.regionId)?.dipml;
+    startRegionId = startPw?.kotaId ?? firstLegDipml?.regionId;
+    endRegionId = endPw?.kotaId ?? lastLegDipml?.regionId;
+    startKecamatanId = startPw?.kecamatanId ?? firstLegDipml?.kecamatanId;
+    startKecamatanName = startPw?.kecamatanName ?? firstLegDipml?.kecamatanName;
+    endKecamatanId = endPw?.kecamatanId ?? lastLegDipml?.kecamatanId;
+    endKecamatanName = endPw?.kecamatanName ?? lastLegDipml?.kecamatanName;
+    const startRank = startPw ? rainTierRank(regionRainTier(startPw.weather)) : -1;
+    const endRank = endPw ? rainTierRank(regionRainTier(endPw.weather)) : -1;
     const endpointDiff = startRank >= 0 && endRank >= 0 && startRank !== endRank;
     const legDiff = maxLegRainRank >= 0 && minLegRainRank <= 2 && maxLegRainRank !== minLegRainRank;
     weatherSplit = endpointDiff || legDiff;
@@ -1020,9 +1098,13 @@ export function summarizeRouteDipml(
     sourceLabel,
     highlights: highlights.slice(0, 2),
   };
-  if (ctx.regions) {
+  if (ctx.hasPerLocationWeather) {
     summary.startRegionId = startRegionId;
     summary.endRegionId = endRegionId;
+    summary.startKecamatanId = startKecamatanId;
+    summary.startKecamatanName = startKecamatanName;
+    summary.endKecamatanId = endKecamatanId;
+    summary.endKecamatanName = endKecamatanName;
     summary.weatherSplit = weatherSplit;
   }
   if (ctx.alerts.length > 0) {

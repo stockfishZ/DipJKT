@@ -1,11 +1,12 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::data::TransitNetwork;
+use crate::data::{KecamatanData, TransitNetwork};
 use crate::dipml::{
-    build_dipml_context, DipmlContext, DipmlTraffic, RainTier, CFD_ADDED_MINUTES_TJ,
+    build_dipml_context_with_kecamatan, DipmlContext, DipmlTraffic, RainTier, CFD_ADDED_MINUTES_TJ,
 };
 use crate::geo::{
     build_ojol_deep_links, estimate_ojol_car, estimate_ojol_moto, estimate_walk_minutes,
@@ -1694,7 +1695,7 @@ fn evaluate_candidate(
     if conditions.contains(&ConditionId::InHurry) {
         score += avg_dur * 1.9 + if uses_mikro { 18.0 } else { 0.0 };
     }
-    let live_heavy_rain_active = if dipml_ctx.regions.is_some() {
+    let live_heavy_rain_active = if dipml_ctx.has_per_location_weather {
         legs.iter().any(|l| {
             l.dipml
                 .as_ref()
@@ -1948,6 +1949,23 @@ pub fn route_trip_with_dipml(
     dipml: &DipmlTraffic,
     request: &RouteRequest,
 ) -> Result<RouteResponse, RouteValidationError> {
+    route_trip_with_dipml_and_kecamatan(
+        network,
+        graph,
+        dipml,
+        &Arc::new(KecamatanData::empty()),
+        request,
+    )
+}
+
+/// Personalized multimodal routing entrypoint with Core DKI kecamatan lookup for exact per-kecamatan weather & alerts.
+pub fn route_trip_with_dipml_and_kecamatan(
+    network: &TransitNetwork,
+    graph: &RoutingGraph,
+    dipml: &DipmlTraffic,
+    kecamatan: &Arc<KecamatanData>,
+    request: &RouteRequest,
+) -> Result<RouteResponse, RouteValidationError> {
     if !is_finite_coord(request.origin.coord) {
         return Err(RouteValidationError::InvalidCoordinate("origin"));
     }
@@ -1963,7 +1981,7 @@ pub fn route_trip_with_dipml(
 
     let _ = effective_hour(request.departure_hour)?;
     let conditions: HashSet<ConditionId> = request.conditions.iter().copied().collect();
-    let dipml_ctx = build_dipml_context(request, &conditions);
+    let dipml_ctx = build_dipml_context_with_kecamatan(request, &conditions, Arc::clone(kecamatan));
     let hour = dipml_ctx.hour;
     let after_hours = is_after_hours_jakarta(hour);
     let conflict_notes = build_conflict_notes(&request.preferences, &conditions);
@@ -2598,6 +2616,7 @@ mod tests {
             live_heavy_rain: None,
             flood_zones: None,
             regions: None,
+            kecamatan_weather: None,
             alerts: None,
         }
     }
@@ -2687,6 +2706,7 @@ mod tests {
             live_heavy_rain: None,
             flood_zones: None,
             regions: None,
+            kecamatan_weather: None,
             alerts: None,
         };
         let resp = route_trip(&net, &req).expect("ciganjur route ok");
@@ -2821,6 +2841,7 @@ mod tests {
                 live_heavy_rain: None,
                 flood_zones: None,
                 regions: None,
+                kecamatan_weather: None,
                 alerts: None,
             };
             let t0 = Instant::now();
@@ -2874,6 +2895,7 @@ mod tests {
                 live_heavy_rain: None,
                 flood_zones: None,
                 regions: None,
+                kecamatan_weather: None,
                 alerts: None,
             };
             let t0 = Instant::now();
@@ -2934,6 +2956,7 @@ mod tests {
             live_heavy_rain: None,
             flood_zones,
             regions: None,
+            kecamatan_weather: None,
             alerts: None,
         };
 
@@ -3085,9 +3108,10 @@ mod tests {
             }
         }
         let jak37_line = net.line("jak-37").expect("jak-37 exists");
-        let ctx_wed = build_dipml_context(
+        let ctx_wed = build_dipml_context_with_kecamatan(
             &make_req(gi, kota_tua, 2, 18.0, vec![], None),
             &HashSet::new(),
+            Arc::new(KecamatanData::empty()),
         );
         let jak37_eval = dipml.evaluate_leg_dipml(
             jak37_line.mode,
@@ -3144,6 +3168,7 @@ mod tests {
             live_heavy_rain: None,
             flood_zones: None,
             regions: None,
+            kecamatan_weather: None,
             alerts: None,
         };
 
@@ -3283,6 +3308,10 @@ mod tests {
                 is_heavy_rain: false,
                 observed_at: Some("2026-12-30 14:00:00".to_string()),
                 slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(JakartaRegionId::Selatan),
+                adm4: None,
             },
         );
         regions.insert(
@@ -3300,6 +3329,10 @@ mod tests {
                 is_heavy_rain: false,
                 observed_at: Some("2026-12-30 14:00:00".to_string()),
                 slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(JakartaRegionId::Pusat),
+                adm4: None,
             },
         );
         regions.insert(
@@ -3317,6 +3350,10 @@ mod tests {
                 is_heavy_rain: false,
                 observed_at: Some("2026-12-30 14:00:00".to_string()),
                 slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(JakartaRegionId::Utara),
+                adm4: None,
             },
         );
 
@@ -3326,6 +3363,9 @@ mod tests {
             severity: WeatherAlertSeverity::Moderate,
             event: "Thunderstorm".to_string(),
             kecamatan: vec!["TAMAN SARI".to_string(), "PENJARINGAN".to_string()],
+            primary_kecamatan: None,
+            spread_kecamatan: None,
+            affected_kota: None,
             expires_at: Some("2026-12-30T16:00:00+07:00".to_string()),
             polygons: Some(vec![vec![
                 [106.79, -6.16],
@@ -3361,6 +3401,7 @@ mod tests {
             live_heavy_rain: None,
             flood_zones: None,
             regions: Some(regions),
+            kecamatan_weather: None,
             alerts: Some(vec![storm]),
         };
 
@@ -3377,7 +3418,11 @@ mod tests {
         assert!(sum.highlights[0].starts_with("Storm alert: Thunderstorm"));
 
         // Any road leg strictly in Selatan stays dry; any road leg touching Utara gets rain
-        let ctx = build_dipml_context(&req, &HashSet::new());
+        let ctx = build_dipml_context_with_kecamatan(
+            &req,
+            &HashSet::new(),
+            Arc::new(KecamatanData::empty()),
+        );
         let tj1 = net.line("tj-1").expect("tj-1 exists");
         let sel_leg = dipml.evaluate_leg_dipml(
             TransitMode::Tj,
@@ -3422,5 +3467,194 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn exact_kecamatan_weather_and_dki_only_alert_matching() {
+        use crate::models::{JakartaRegionId, RegionWeather, WeatherAlert, WeatherAlertSeverity};
+        use std::collections::BTreeMap;
+
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
+        let graph = RoutingGraph::build(&net);
+        let dipml = DipmlTraffic::load_from_dir(&data_dir).expect("load dipml traffic");
+        let kec = Arc::new(KecamatanData::load_from_dir(&data_dir).expect("load kecamatan"));
+
+        let mut regions = BTreeMap::new();
+        regions.insert(
+            JakartaRegionId::Selatan,
+            RegionWeather {
+                id: JakartaRegionId::Selatan,
+                area_name: "Jakarta Selatan".to_string(),
+                lat: -6.2338,
+                lng: 106.8555,
+                condition: "Mostly Cloudy".to_string(),
+                weather_code: Some(3),
+                temp_c: Some(30.0),
+                humidity_pct: Some(74.0),
+                is_raining: false,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-30 18:00:00".to_string()),
+                slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(JakartaRegionId::Selatan),
+                adm4: None,
+            },
+        );
+        regions.insert(
+            JakartaRegionId::Pusat,
+            RegionWeather {
+                id: JakartaRegionId::Pusat,
+                area_name: "Jakarta Pusat".to_string(),
+                lat: -6.1647,
+                lng: 106.8454,
+                condition: "Mostly Cloudy".to_string(),
+                weather_code: Some(3),
+                temp_c: Some(29.0),
+                humidity_pct: Some(76.0),
+                is_raining: false,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-30 18:00:00".to_string()),
+                slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(JakartaRegionId::Pusat),
+                adm4: None,
+            },
+        );
+
+        let mut kec_weather = BTreeMap::new();
+        kec_weather.insert(
+            "jaksel-jagakarsa".to_string(),
+            RegionWeather {
+                id: JakartaRegionId::Selatan,
+                area_name: "Jagakarsa".to_string(),
+                lat: -6.32537,
+                lng: 106.81925,
+                condition: "Light Rain".to_string(),
+                weather_code: Some(61),
+                temp_c: Some(26.0),
+                humidity_pct: Some(95.0),
+                is_raining: true,
+                is_heavy_rain: false,
+                observed_at: Some("2026-12-30 18:00:00".to_string()),
+                slots: None,
+                kecamatan_id: Some("jaksel-jagakarsa".to_string()),
+                kecamatan_name: Some("Jagakarsa".to_string()),
+                kota: Some(JakartaRegionId::Selatan),
+                adm4: Some("31.74.09.1001".to_string()),
+            },
+        );
+
+        // 1. Rogue Bogor alert (no polygon overlap) must NEVER match DKI route
+        let bogor_alert = WeatherAlert {
+            id: "bogor-rogue".to_string(),
+            title: "Bogor Storm".to_string(),
+            severity: WeatherAlertSeverity::Severe,
+            event: "Hujan Lebat".to_string(),
+            kecamatan: vec!["BABAKAN MADANG".to_string(), "CIGOMBONG".to_string()],
+            primary_kecamatan: None,
+            spread_kecamatan: None,
+            affected_kota: None,
+            expires_at: Some("2026-12-30T21:00:00+07:00".to_string()),
+            polygons: None,
+        };
+        // 2. Mixed alert without polygon matches Jagakarsa by name and strips Bogor names from label
+        let dki_mixed_alert = WeatherAlert {
+            id: "dki-jagakarsa".to_string(),
+            title: "DKI Warning".to_string(),
+            severity: WeatherAlertSeverity::Moderate,
+            event: "Hujan Lebat".to_string(),
+            kecamatan: vec!["BABAKAN MADANG".to_string(), "Jagakarsa".to_string()],
+            primary_kecamatan: None,
+            spread_kecamatan: None,
+            affected_kota: None,
+            expires_at: Some("2026-12-30T21:00:00+07:00".to_string()),
+            polygons: None,
+        };
+
+        let req_bogor = RouteRequest {
+            origin: RouteEndpoint {
+                label: "SMAN 49".to_string(),
+                coord: [106.81981, -6.32474],
+                place_id: None,
+                is_pin_drop: Some(true),
+            },
+            destination: RouteEndpoint {
+                label: "Grand Indonesia".to_string(),
+                coord: [106.8208, -6.1950],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: Preferences {
+                max_budget_idr: Some(150_000),
+                ..DEFAULT_PREFERENCES
+            },
+            conditions: vec![],
+            day_of_week: Some(2),
+            departure_hour: Some(18.0),
+            use_live_context: Some(true),
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: None,
+            regions: Some(regions.clone()),
+            kecamatan_weather: Some(kec_weather.clone()),
+            alerts: Some(vec![bogor_alert]),
+        };
+        let resp_bogor =
+            route_trip_with_dipml_and_kecamatan(&net, &graph, &dipml, &kec, &req_bogor)
+                .expect("bogor filtered ok");
+        let top_bogor = &resp_bogor.routes[0];
+        let sum_bogor = top_bogor.dipml.as_ref().expect("summary");
+        assert_eq!(
+            sum_bogor.start_kecamatan_id.as_deref(),
+            Some("jaksel-jagakarsa")
+        );
+        assert_eq!(sum_bogor.start_kecamatan_name.as_deref(), Some("Jagakarsa"));
+        assert_eq!(
+            sum_bogor.end_kecamatan_id.as_deref(),
+            Some("jaksel-setiabudi")
+        );
+        assert_eq!(sum_bogor.weather_split, Some(true));
+        assert_eq!(sum_bogor.storm_alert, None);
+
+        // Origin leg carries exact Jagakarsa label + rain, overriding coarse dry Selatan
+        let first_leg_d = top_bogor.legs[0].dipml.as_ref().expect("first leg dipml");
+        assert_eq!(first_leg_d.region_label.as_deref(), Some("Jagakarsa"));
+        assert_eq!(
+            first_leg_d.kecamatan_id.as_deref(),
+            Some("jaksel-jagakarsa")
+        );
+        assert_eq!(first_leg_d.leg_raining, Some(true));
+
+        // Uncached final walk leg (Bundaran HI / Menteng -> GI) falls back cleanly to "Central Jakarta" (dry)
+        let last_leg_d = top_bogor
+            .legs
+            .last()
+            .expect("last leg")
+            .dipml
+            .as_ref()
+            .expect("last leg dipml");
+        assert_eq!(last_leg_d.region_label.as_deref(), Some("Central Jakarta"));
+        assert_eq!(last_leg_d.kecamatan_id.as_deref(), Some("jakpus-menteng"));
+        assert_eq!(last_leg_d.leg_raining, Some(false));
+
+        // Mixed alert matches Jagakarsa by name and strips Bogor name from stormAlert
+        let mut req_dki = req_bogor;
+        req_dki.alerts = Some(vec![dki_mixed_alert]);
+        let resp_dki = route_trip_with_dipml_and_kecamatan(&net, &graph, &dipml, &kec, &req_dki)
+            .expect("dki matched ok");
+        assert_eq!(
+            resp_dki.routes[0]
+                .dipml
+                .as_ref()
+                .unwrap()
+                .storm_alert
+                .as_deref(),
+            Some("Hujan Lebat (JAGAKARSA)")
+        );
     }
 }

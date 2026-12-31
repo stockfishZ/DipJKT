@@ -1,0 +1,511 @@
+{
+  "version": "1.0.0",
+  "source": "BMKG api.bmkg.go.id/publik/prakiraan-cuaca (Kemendagri ADM4, all 44 verified HTTP 200 live)",
+  "verifiedAt": "2026-12-30T11:18:17Z",
+  "totalCount": 44,
+  "mainlandCount": 42,
+  "kecamatan": [
+    {
+      "id": "seribu-utara",
+      "name": "Kepulauan Seribu Utara",
+      "kota": "kepulauan_seribu",
+      "kotaLabel": "Kepulauan Seribu",
+      "adm4": "31.01.01.1001",
+      "kelurahanName": "Pulau Panggang",
+      "lat": -5.73379,
+      "lng": 106.59004,
+      "isIsland": true,
+      "aliases": [
+        "Kep. Seribu Utara"
+      ]
+    },
+    {
+      "id": "seribu-selatan",
+      "name": "Kepulauan Seribu Selatan",
+      "kota": "kepulauan_seribu",
+      "kotaLabel": "Kepulauan Seribu",
+      "adm4": "31.01.02.1001",
+      "kelurahanName": "Pulau Untung Jawa",
+      "lat": -5.98178,
+      "lng": 106.73864,
+      "isIsland": true,
+      "aliases": [
+        "Kep. Seribu Selatan"
+      ]
+    },
+    {
+      "id": "jakpus-gambir",
+      "name": "Gambir",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.01.1001",
+      "kelurahanName": "Gambir",
+      "lat": -6.17638,
+      "lng": 106.82671,
+      "isIsland": false
+    },
+    {
+      "id": "jakpus-sawah-besar",
+      "name": "Sawah Besar",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.02.1001",
+      "kelurahanName": "Pasar Baru",
+      "lat": -6.16603,
+      "lng": 106.83448,
+      "isIsland": false
+    },
+    {
+      "id": "jakpus-kemayoran",
+      "name": "Kemayoran",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.03.1001",
+      "kelurahanName": "Kemayoran",
+      "lat": -6.16472,
+      "lng": 106.84538,
+      "isIsland": false
+    },
+    {
+      "id": "jakpus-senen",
+      "name": "Senen",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.04.1001",
+      "kelurahanName": "Senen",
+      "lat": -6.1761,
+      "lng": 106.83963,
+      "isIsland": false
+    },
+    {
+      "id": "jakpus-cempaka-putih",
+      "name": "Cempaka Putih",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.05.1001",
+      "kelurahanName": "Cempaka Putih Timur",
+      "lat": -6.176,
+      "lng": 106.87175,
+      "isIsland": false
+    },
+    {
+      "id": "jakpus-menteng",
+      "name": "Menteng",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.06.1001",
+      "kelurahanName": "Menteng",
+      "lat": -6.2009,
+      "lng": 106.83392,
+      "isIsland": false
+    },
+    {
+      "id": "jakpus-tanah-abang",
+      "name": "Tanah Abang",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.07.1001",
+      "kelurahanName": "Gelora",
+      "lat": -6.21626,
+      "lng": 106.80151,
+      "isIsland": false
+    },
+    {
+      "id": "jakpus-johar-baru",
+      "name": "Johar Baru",
+      "kota": "pusat",
+      "kotaLabel": "Jakarta Pusat",
+      "adm4": "31.71.08.1001",
+      "kelurahanName": "Johar Baru",
+      "lat": -6.1857,
+      "lng": 106.85703,
+      "isIsland": false
+    },
+    {
+      "id": "jakut-penjaringan",
+      "name": "Penjaringan",
+      "kota": "utara",
+      "kotaLabel": "Jakarta Utara",
+      "adm4": "31.72.01.1001",
+      "kelurahanName": "Penjaringan",
+      "lat": -6.12204,
+      "lng": 106.80002,
+      "isIsland": false
+    },
+    {
+      "id": "jakut-tanjung-priok",
+      "name": "Tanjung Priok",
+      "kota": "utara",
+      "kotaLabel": "Jakarta Utara",
+      "adm4": "31.72.02.1001",
+      "kelurahanName": "Tanjung Priok",
+      "lat": -6.10887,
+      "lng": 106.87915,
+      "isIsland": false
+    },
+    {
+      "id": "jakut-koja",
+      "name": "Koja",
+      "kota": "utara",
+      "kotaLabel": "Jakarta Utara",
+      "adm4": "31.72.03.1001",
+      "kelurahanName": "Koja",
+      "lat": -6.10578,
+      "lng": 106.89912,
+      "isIsland": false
+    },
+    {
+      "id": "jakut-cilincing",
+      "name": "Cilincing",
+      "kota": "utara",
+      "kotaLabel": "Jakarta Utara",
+      "adm4": "31.72.04.1001",
+      "kelurahanName": "Cilincing",
+      "lat": -6.11075,
+      "lng": 106.94515,
+      "isIsland": false
+    },
+    {
+      "id": "jakut-pademangan",
+      "name": "Pademangan",
+      "kota": "utara",
+      "kotaLabel": "Jakarta Utara",
+      "adm4": "31.72.05.1001",
+      "kelurahanName": "Pademangan Timur",
+      "lat": -6.14233,
+      "lng": 106.84781,
+      "isIsland": false
+    },
+    {
+      "id": "jakut-kelapa-gading",
+      "name": "Kelapa Gading",
+      "kota": "utara",
+      "kotaLabel": "Jakarta Utara",
+      "adm4": "31.72.06.1001",
+      "kelurahanName": "Kelapa Gading Timur",
+      "lat": -6.1684,
+      "lng": 106.90361,
+      "isIsland": false
+    },
+    {
+      "id": "jakbar-cengkareng",
+      "name": "Cengkareng",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.01.1001",
+      "kelurahanName": "Cengkareng Barat",
+      "lat": -6.13868,
+      "lng": 106.72379,
+      "isIsland": false
+    },
+    {
+      "id": "jakbar-grogol-petamburan",
+      "name": "Grogol Petamburan",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.02.1001",
+      "kelurahanName": "Grogol",
+      "lat": -6.16185,
+      "lng": 106.79433,
+      "isIsland": false
+    },
+    {
+      "id": "jakbar-taman-sari",
+      "name": "Taman Sari",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.03.1001",
+      "kelurahanName": "Taman Sari",
+      "lat": -6.15358,
+      "lng": 106.82453,
+      "isIsland": false
+    },
+    {
+      "id": "jakbar-tambora",
+      "name": "Tambora",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.04.1001",
+      "kelurahanName": "Tambora",
+      "lat": -6.14463,
+      "lng": 106.80885,
+      "isIsland": false
+    },
+    {
+      "id": "jakbar-kebon-jeruk",
+      "name": "Kebon Jeruk",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.05.1001",
+      "kelurahanName": "Kebon Jeruk",
+      "lat": -6.195,
+      "lng": 106.77213,
+      "isIsland": false
+    },
+    {
+      "id": "jakbar-kalideres",
+      "name": "Kalideres",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.06.1001",
+      "kelurahanName": "Kalideres",
+      "lat": -6.14923,
+      "lng": 106.69879,
+      "isIsland": false
+    },
+    {
+      "id": "jakbar-pal-merah",
+      "name": "Pal Merah",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.07.1001",
+      "kelurahanName": "Palmerah",
+      "lat": -6.20104,
+      "lng": 106.78949,
+      "isIsland": false,
+      "aliases": [
+        "Palmerah"
+      ]
+    },
+    {
+      "id": "jakbar-kembangan",
+      "name": "Kembangan",
+      "kota": "barat",
+      "kotaLabel": "Jakarta Barat",
+      "adm4": "31.73.08.1001",
+      "kelurahanName": "Kembangan Utara",
+      "lat": -6.17232,
+      "lng": 106.74251,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-tebet",
+      "name": "Tebet",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.01.1001",
+      "kelurahanName": "Tebet Timur",
+      "lat": -6.23382,
+      "lng": 106.85552,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-setiabudi",
+      "name": "Setiabudi",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.02.1001",
+      "kelurahanName": "Setia Budi",
+      "lat": -6.20742,
+      "lng": 106.82584,
+      "isIsland": false,
+      "aliases": [
+        "Setia Budi"
+      ]
+    },
+    {
+      "id": "jaksel-mampang-prapatan",
+      "name": "Mampang Prapatan",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.03.1001",
+      "kelurahanName": "Mampang Prapatan",
+      "lat": -6.24276,
+      "lng": 106.82864,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-pasar-minggu",
+      "name": "Pasar Minggu",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.04.1001",
+      "kelurahanName": "Pasar Minggu",
+      "lat": -6.28992,
+      "lng": 106.83936,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-kebayoran-lama",
+      "name": "Kebayoran Lama",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.05.1001",
+      "kelurahanName": "Kebayoran Lama Utara",
+      "lat": -6.24614,
+      "lng": 106.77685,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-cilandak",
+      "name": "Cilandak",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.06.1001",
+      "kelurahanName": "Cilandak Barat",
+      "lat": -6.29051,
+      "lng": 106.79716,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-kebayoran-baru",
+      "name": "Kebayoran Baru",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.07.1001",
+      "kelurahanName": "Melawai",
+      "lat": -6.24559,
+      "lng": 106.80225,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-pancoran",
+      "name": "Pancoran",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.08.1001",
+      "kelurahanName": "Pancoran",
+      "lat": -6.24744,
+      "lng": 106.84071,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-jagakarsa",
+      "name": "Jagakarsa",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.09.1001",
+      "kelurahanName": "Jagakarsa",
+      "lat": -6.32537,
+      "lng": 106.81925,
+      "isIsland": false
+    },
+    {
+      "id": "jaksel-pesanggrahan",
+      "name": "Pesanggrahan",
+      "kota": "selatan",
+      "kotaLabel": "Jakarta Selatan",
+      "adm4": "31.74.10.1001",
+      "kelurahanName": "Pesanggrahan",
+      "lat": -6.25643,
+      "lng": 106.75877,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-matraman",
+      "name": "Matraman",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.01.1001",
+      "kelurahanName": "Pisangan Baru",
+      "lat": -6.2117,
+      "lng": 106.86898,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-pulogadung",
+      "name": "Pulogadung",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.02.1001",
+      "kelurahanName": "Pulo Gadung",
+      "lat": -6.18299,
+      "lng": 106.8989,
+      "isIsland": false,
+      "aliases": [
+        "Pulo Gadung"
+      ]
+    },
+    {
+      "id": "jaktim-jatinegara",
+      "name": "Jatinegara",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.03.1001",
+      "kelurahanName": "Kampung Melayu",
+      "lat": -6.21738,
+      "lng": 106.86128,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-kramatjati",
+      "name": "Kramatjati",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.04.1001",
+      "kelurahanName": "Kramatjati",
+      "lat": -6.27411,
+      "lng": 106.87071,
+      "isIsland": false,
+      "aliases": [
+        "Kramat Jati"
+      ]
+    },
+    {
+      "id": "jaktim-pasar-rebo",
+      "name": "Pasar Rebo",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.05.1001",
+      "kelurahanName": "Gedong",
+      "lat": -6.30148,
+      "lng": 106.85997,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-cakung",
+      "name": "Cakung",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.06.1001",
+      "kelurahanName": "Jatinegara",
+      "lat": -6.20345,
+      "lng": 106.91605,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-duren-sawit",
+      "name": "Duren Sawit",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.07.1001",
+      "kelurahanName": "Duren Sawit",
+      "lat": -6.23328,
+      "lng": 106.91572,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-makasar",
+      "name": "Makasar",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.08.1001",
+      "kelurahanName": "Makasar",
+      "lat": -6.27577,
+      "lng": 106.87703,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-ciracas",
+      "name": "Ciracas",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.09.1001",
+      "kelurahanName": "Ciracas",
+      "lat": -6.32606,
+      "lng": 106.87532,
+      "isIsland": false
+    },
+    {
+      "id": "jaktim-cipayung",
+      "name": "Cipayung",
+      "kota": "timur",
+      "kotaLabel": "Jakarta Timur",
+      "adm4": "31.75.10.1001",
+      "kelurahanName": "Cipayung",
+      "lat": -6.32906,
+      "lng": 106.8939,
+      "isIsland": false
+    }
+  ]
+}

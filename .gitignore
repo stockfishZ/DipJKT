@@ -16,9 +16,12 @@ backend/target/
 .env.*
 !.env.example
 
-# Local QA/tooling caches
+# Local QA/tooling caches & backups
 .taste-skill/
 shots/
+_backups/
+__pycache__/
+*.py[cod]
 
 # OS & logs
 .DS_Store

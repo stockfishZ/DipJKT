@@ -4,7 +4,161 @@ use std::fs;
 use std::path::Path;
 
 use crate::geo::{haversine_meters, is_coord_in_jakarta_bounds, is_finite_coord};
-use crate::models::{Place, PlacesPayload, QuickTrip, Stop, TransitLine, TransitNetworkPayload};
+use crate::models::{
+    JakartaRegionId, KecamatanEntry, KecamatanPayload, Place, PlacesPayload, QuickTrip, Stop,
+    TransitLine, TransitNetworkPayload,
+};
+
+pub const SAME_KOTA_TIE_BREAK_BONUS_M: f64 = 250.0;
+
+/// Normalize a kecamatan name for case/whitespace-insensitive allowlist matching.
+pub fn normalize_kecamatan_name(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase()
+}
+
+/// Canonical 44 DKI Jakarta kecamatan dataset (42 mainland + 2 Kepulauan Seribu flagged `isIsland`).
+#[derive(Debug, Clone)]
+pub struct KecamatanData {
+    entries: Vec<KecamatanEntry>,
+    by_id: HashMap<String, usize>,
+    mainland_indices: Vec<usize>,
+    /// Normalized uppercase name/alias -> `(canonical uppercase name, optional mainland kota)`.
+    dki_allowlist: HashMap<String, (String, Option<JakartaRegionId>)>,
+}
+
+impl KecamatanData {
+    pub fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+            by_id: HashMap::new(),
+            mainland_indices: Vec::new(),
+            dki_allowlist: HashMap::new(),
+        }
+    }
+
+    pub fn from_payload(payload: KecamatanPayload) -> Self {
+        let mut by_id = HashMap::with_capacity(payload.kecamatan.len());
+        let mut mainland_indices = Vec::with_capacity(payload.mainland_count);
+        let mut dki_allowlist = HashMap::with_capacity(payload.kecamatan.len() * 2);
+
+        for (i, entry) in payload.kecamatan.iter().enumerate() {
+            by_id.insert(entry.id.clone(), i);
+            if !entry.is_island {
+                mainland_indices.push(i);
+            }
+            let canonical = normalize_kecamatan_name(&entry.name);
+            let kota = entry.kota_region_id();
+            dki_allowlist.insert(canonical.clone(), (canonical.clone(), kota));
+            if let Some(aliases) = entry.aliases.as_ref() {
+                for alias in aliases {
+                    let norm_alias = normalize_kecamatan_name(alias);
+                    if !norm_alias.is_empty() {
+                        dki_allowlist.insert(norm_alias, (canonical.clone(), kota));
+                    }
+                }
+            }
+        }
+
+        Self {
+            entries: payload.kecamatan,
+            by_id,
+            mainland_indices,
+            dki_allowlist,
+        }
+    }
+
+    pub fn load_from_dir(data_dir: &Path) -> Result<Self, DataError> {
+        let path = data_dir.join("jakarta_kecamatan.json");
+        let raw = fs::read_to_string(&path).map_err(|source| DataError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+        let payload: KecamatanPayload =
+            serde_json::from_str(&raw).map_err(|source| DataError::Parse {
+                path: path.display().to_string(),
+                source,
+            })?;
+        Ok(Self::from_payload(payload))
+    }
+
+    /// Load `jakarta_kecamatan.json` if present, otherwise return an empty dataset (for minimal tests).
+    pub fn load_optional_from_dir(data_dir: &Path) -> Self {
+        let path = data_dir.join("jakarta_kecamatan.json");
+        if !path.is_file() {
+            tracing::warn!(path = %path.display(), "jakarta_kecamatan.json not found; using empty fallback");
+            return Self::empty();
+        }
+        match Self::load_from_dir(data_dir) {
+            Ok(data) => data,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load jakarta_kecamatan.json; using empty fallback");
+                Self::empty()
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn entries(&self) -> &[KecamatanEntry] {
+        &self.entries
+    }
+
+    pub fn mainland_count(&self) -> usize {
+        self.mainland_indices.len()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&KecamatanEntry> {
+        self.by_id.get(id).and_then(|&i| self.entries.get(i))
+    }
+
+    pub fn get_mainland(&self, id: &str) -> Option<&KecamatanEntry> {
+        let entry = self.get(id)?;
+        (!entry.is_island).then_some(entry)
+    }
+
+    /// Match a raw kecamatan string (name or alias) strictly against the DKI Jakarta allowlist.
+    pub fn match_dki_kecamatan(&self, raw: &str) -> Option<(String, Option<JakartaRegionId>)> {
+        let norm = normalize_kecamatan_name(raw);
+        if norm.is_empty() {
+            return None;
+        }
+        self.dki_allowlist.get(&norm).cloned()
+    }
+
+    /// Nearest mainland Core DKI Jakarta kecamatan for `(lat, lng)`.
+    /// When `preferred_kota` is supplied, applies a `-250m` same-kota tie-break bonus.
+    pub fn nearest_kecamatan(
+        &self,
+        lat: f64,
+        lng: f64,
+        preferred_kota: Option<JakartaRegionId>,
+    ) -> Option<&KecamatanEntry> {
+        if !lat.is_finite() || !lng.is_finite() || self.mainland_indices.is_empty() {
+            return None;
+        }
+        let mut best: Option<&KecamatanEntry> = None;
+        let mut best_score = f64::INFINITY;
+        for &idx in &self.mainland_indices {
+            let entry = &self.entries[idx];
+            let dist = haversine_meters([lng, lat], [entry.lng, entry.lat]);
+            let bonus = match preferred_kota {
+                Some(pk) if entry.kota_region_id() == Some(pk) => SAME_KOTA_TIE_BREAK_BONUS_M,
+                _ => 0.0,
+            };
+            let score = dist - bonus;
+            if score < best_score {
+                best_score = score;
+                best = Some(entry);
+            }
+        }
+        best
+    }
+}
 
 #[derive(Debug)]
 pub enum DataError {

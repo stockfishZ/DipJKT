@@ -347,6 +347,47 @@ pub struct RegionForecastSlot {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct KecamatanEntry {
+    pub id: String,
+    pub name: String,
+    pub kota: String,
+    pub kota_label: String,
+    pub adm4: String,
+    pub kelurahan_name: String,
+    pub lat: f64,
+    pub lng: f64,
+    #[serde(default)]
+    pub is_island: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+}
+
+impl KecamatanEntry {
+    pub fn kota_region_id(&self) -> Option<JakartaRegionId> {
+        match self.kota.as_str() {
+            "pusat" => Some(JakartaRegionId::Pusat),
+            "selatan" => Some(JakartaRegionId::Selatan),
+            "barat" => Some(JakartaRegionId::Barat),
+            "timur" => Some(JakartaRegionId::Timur),
+            "utara" => Some(JakartaRegionId::Utara),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KecamatanPayload {
+    pub version: String,
+    pub source: String,
+    pub verified_at: String,
+    pub total_count: usize,
+    pub mainland_count: usize,
+    pub kecamatan: Vec<KecamatanEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RegionWeather {
     pub id: JakartaRegionId,
     pub area_name: String,
@@ -361,6 +402,14 @@ pub struct RegionWeather {
     pub observed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<Vec<RegionForecastSlot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kecamatan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kecamatan_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kota: Option<JakartaRegionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adm4: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -379,6 +428,12 @@ pub struct WeatherAlert {
     pub severity: WeatherAlertSeverity,
     pub event: String,
     pub kecamatan: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_kecamatan: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread_kecamatan: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected_kota: Option<Vec<JakartaRegionId>>,
     pub expires_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polygons: Option<Vec<Vec<Coord>>>,
@@ -393,6 +448,8 @@ pub struct LiveContext {
     pub floods: Option<LiveFloods>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kecamatan_weather: Option<BTreeMap<String, RegionWeather>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<WeatherAlert>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -416,6 +473,10 @@ pub struct DipmlLegInfo {
     pub region_id: Option<JakartaRegionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kecamatan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kecamatan_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather_condition: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -451,6 +512,14 @@ pub struct DipmlRouteSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_region_id: Option<JakartaRegionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_kecamatan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_kecamatan_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_kecamatan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_kecamatan_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather_split: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storm_alert: Option<String>,
@@ -478,6 +547,8 @@ pub struct RouteRequest {
     pub flood_zones: Option<Vec<FloodZone>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kecamatan_weather: Option<BTreeMap<String, RegionWeather>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<WeatherAlert>>,
 }

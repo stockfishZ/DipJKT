@@ -26,7 +26,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::config::AppConfig;
-use crate::data::{DataError, PlacesData, TransitNetwork};
+use crate::data::{DataError, KecamatanData, PlacesData, TransitNetwork};
 use crate::db::{DbError, ReportStore};
 use crate::dipml::DipmlTraffic;
 use crate::error::AppError;
@@ -79,6 +79,7 @@ pub struct AppState {
     pub network: Arc<TransitNetwork>,
     pub routing_graph: Arc<RoutingGraph>,
     pub dipml: Arc<DipmlTraffic>,
+    pub kecamatan: Arc<KecamatanData>,
     pub live_context: LiveContextService,
     pub places: Arc<PlacesData>,
     pub geocoder: Arc<dyn PlaceGeocoder>,
@@ -118,6 +119,8 @@ impl AppState {
         allowed_origins: Vec<String>,
     ) -> Result<Self, StartupError> {
         let routing_graph = RoutingGraph::build(&network);
+        let kecamatan = Arc::clone(&live_context.kecamatan_data);
+        let dipml = Arc::new(dipml);
         let geocoder: Arc<dyn PlaceGeocoder> = Arc::new(
             CuratedPlaceGeocoder::from_places_and_network(&places, &network),
         );
@@ -128,7 +131,8 @@ impl AppState {
             version: env!("CARGO_PKG_VERSION").to_string(),
             network: Arc::new(network),
             routing_graph: Arc::new(routing_graph),
-            dipml: Arc::new(dipml),
+            dipml,
+            kecamatan,
             live_context,
             places: Arc::new(places),
             geocoder,
@@ -145,6 +149,7 @@ impl AppState {
         let network = TransitNetwork::load_from_dir(&config.data_dir)?;
         network.validate()?;
         let dipml = DipmlTraffic::load_from_dir(&config.data_dir)?;
+        let kecamatan = Arc::new(KecamatanData::load_optional_from_dir(&config.data_dir));
         let places = PlacesData::load_from_dir(&config.data_dir)?;
         places.validate()?;
         let reports = ReportStore::open(&config.db_path)?;
@@ -152,7 +157,7 @@ impl AppState {
         Self::new_with_dipml(
             network,
             dipml,
-            LiveContextService::new(),
+            LiveContextService::with_kecamatan(kecamatan),
             places,
             reports,
             config.static_dir.clone(),
@@ -165,6 +170,7 @@ impl AppState {
         let network = TransitNetwork::load_from_dir(&config.data_dir)?;
         network.validate()?;
         let dipml = DipmlTraffic::load_from_dir(&config.data_dir)?;
+        let kecamatan = Arc::new(KecamatanData::load_optional_from_dir(&config.data_dir));
         let places = PlacesData::load_from_dir(&config.data_dir)?;
         places.validate()?;
         let reports = ReportStore::from_config(config).await?;
@@ -172,7 +178,7 @@ impl AppState {
         Self::new_with_dipml(
             network,
             dipml,
-            LiveContextService::new(),
+            LiveContextService::with_kecamatan(kecamatan),
             places,
             reports,
             config.static_dir.clone(),

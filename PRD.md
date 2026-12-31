@@ -1,8 +1,9 @@
 # DipJKT — Product Requirements Document (PRD)
 
-**Status:** Draft v1.0 (Aligned via Product Discovery)
-**Last Updated:** 2026-12-28
-**Platform:** Mobile-first Web App / Installable Web App (PWA)
+**Status:** v1.1 (Updated to match shipped live app)
+**Last Updated:** 2026-12-30
+**Scope:** Non-commercial portfolio / community project (`$0` free-only data & hosting)
+**Platform:** Mobile-first Web App / Installable PWA (`https://dipjkt.vercel.app`)
 **Coverage (v1):** Core DKI Jakarta (Central, South, West, East, North)
 
 ---
@@ -10,31 +11,33 @@
 ## 1. Product Overview
 
 ### The Problem
-Navigating Jakarta's public transit (*transum*) is intimidating if you don't already have the map memorized. People who want to go from Point A to Point B often don't know:
-- Which stations, bus stops, or Mikrotrans loops exist near their start or destination.
-- Whether they even *can* reach either point using public transit alone.
-- How to realistically combine walking, Gojek/Grab (*ojol*), trains, buses, and Mikrotrans based on how they feel *right now* (carrying heavy bags, caught in the rain, tight budget, tired feet).
+Navigating Jakarta's public transit (*transum*) is intimidating if you don't already have the map memorized. Anyone trying to get from Point A to Point B often doesn't know:
+- Which stations, bus stops (*halte*), or Mikrotrans loops exist near their start or destination.
+- Whether public transit alone can realistically get them there.
+- How to combine walking, Gojek/Grab (*ojol*), trains, buses, and Mikrotrans based on how they feel *right now* (carrying heavy bags, caught in the rain, tight budget, tired feet).
+- Which stretches usually clog up at this day/hour, or where rain, storm warnings, or floods are happening along the trip.
 
 ### The Vision
-**DipJKT** plots the smartest, most practical route from A to B in Jakarta — **adapted to the person taking the trip**. Instead of giving everyone the same rigid route, DipJKT listens to what you're willing to do (walk distance, Gojek/Grab comfort, budget, number of transfers, and current trip conditions) and ranks your best options accordingly.
+**DipJKT** plots the smartest, most practical route from A to B in Jakarta — **adapted to the person taking the trip and the conditions along the way**. Instead of returning the same rigid route for everyone, DipJKT weighs walking limits, ride-hailing comfort, budget, transfers, active trip conditions, historical Jakarta road congestion, and live weather/flood reports.
 
 ### Why DipJKT Instead of Google Maps?
 | Gap in Google Maps | What DipJKT Does Better |
 | :--- | :--- |
-| Doesn't blend Gojek/Grab with public transit in one route | Suggests smart *ojol + transit* bridge legs when a stop is too far to walk |
-| Treats every rider the same | Personalizes routes around walking limit, ojol/car comfort, budget, max transfers, and trip conditions (*Raining*, *Heavy bags*, *In a hurry*, *Avoid crowds*) |
-| Can return dead ends or frustrating routes when preferences are strict | Always ranks alternatives clearly — from **Perfect Match** down to **Fastest Fallback (shows which rule it breaks)** |
-| Misses or poorly explains Mikrotrans (JakLingko) loops | Models Mikrotrans as **directional road loops** where you can hail along the curb |
-| Cluttered for quick decisions, yet overwhelming for beginners | Opens straight to a fast, clean map planner, with an optional **Commute Tutorial** button tucked out of the way |
+| Doesn't blend Gojek/Grab with public transit in one route | Suggests *ojol + transit* bridge legs when a stop is too far to walk |
+| Treats every rider the same | Personalizes around walking limit, *ojol*/car comfort, budget, max transfers, and priority trip conditions (*Raining*, *Heavy bags*, *In a hurry*, *Avoid crowds*) |
+| Can return dead ends or frustrating results on strict rules | Never returns a blank screen — ranks from **Best Matches** down to **Fallbacks**, labeling every relaxed rule |
+| Misses or poorly explains Mikrotrans (`JAK.*`) loops | Models 98 Mikrotrans lines (71 directional loops, Rp0) with curb-hail guidance |
+| Hides weather & flood trade-offs per stretch | Shows an auto-opened `LiveWeatherCard` and floating `RouteConditionsStrip` highlighting wet/stormy/flooded stretches and rail stretches above each leg |
+| Cluttered for quick decisions, yet daunting for beginners | Opens straight to a clean map planner, with an optional **Commute Tutorial** tucked in the header |
 
 ---
 
 ## 2. Target Audience
 
-DipJKT should be useful to anyone moving around Jakarta — newcomers, students, tourists, and daily commuters alike. To keep v1 focused and uncluttered, we **design the default screen for quick scanning** while keeping beginner help one tap away:
+DipJKT is built for **anyone** moving around Jakarta — locals who still find *transum* confusing, newcomers, students, tourists, and daily commuters alike:
 
-- **Default Experience (Quick Smart Planner):** Built for fast comparison — open the map, pick A and B, compare ranked routes at a glance (fastest, cheapest, least walking, fewest transfers).
-- **Optional Beginner Help ("Commute Tutorial" button):** A quiet, clearly labeled button (not forced as a popup) explaining how Jakarta transit works — including how to board, transfer, flag a Mikrotrans, and pay with e-money/QR/JakLingko cards.
+- **Default Experience (Quick Smart Planner):** Pick Current and Target locations, compare ranked routes at a glance with bold time and price ranges.
+- **Optional Beginner Help ("Commute Tutorial"):** One header button (never a forced popup) covering transit modes, how to pay (e-money, JakLingko, QR), and how to flag down a Mikrotrans safely.
 
 ---
 
@@ -42,117 +45,92 @@ DipJKT should be useful to anyone moving around Jakarta — newcomers, students,
 
 | Area | Decision |
 | :--- | :--- |
-| **Platform** | Mobile-first Web App / PWA (opens via link, no app store install needed; can be added to home screen) |
-| **Transit Data** | Official published route lists (TransJakarta, MRT, LRT, KRL) + hand-checked gap fixes (Mikrotrans loops, shortcuts, estimated wait times) |
-| **Area Covered** | Core DKI Jakarta first (Central, South, West, East, North) |
-| **Transit Modes** | MRT, LRT, KRL (within core Jakarta), main TransJakarta BRT + key feeders, **plus** Mikrotrans (JakLingko) road loops |
-| **Gojek / Grab Legs** | Distance-based fare range & time estimate (e.g., *"Rp10k–15k, ~8 min"*), plus a button that opens Gojek/Grab pre-filled to the stop |
-| **Personalization UX** | Save preferences once (editable anytime) + quick 1-tap condition switches per trip |
-| **Strict Filter Fallback** | Never hit a blank dead end — rank alternatives from best match down to efficient fallbacks, clearly labeling any broken rule |
-| **Payment Info in Routes** | Out of route-planning scope (no card selector needed); general payment guidance lives inside the **Commute Tutorial** button |
-| **Language** | Bilingual from day one: English & Bahasa Indonesia toggle |
-| **Accounts** | No login required in v1; preferences and recent trips stay on the user's device |
-| **Data Feedback** | Built-in **Report a Mistake** button so riders can flag wrong stops, closed routes, or bad wait-time estimates |
-| **Tech Split** | **100% Rust** for the route-finding algorithm and all backend logic; modern lightweight web frontend for best visual polish & mobile map smoothness |
+| **Platform** | Mobile-first PWA with auto-updating service worker (`no-cache` app shell) |
+| **Transit Data** | TransJakarta Static GTFS + curated Core DKI rail — **202 lines**, **6,807 stops**, **70,032 HD road-snapped vertices** |
+| **Area Covered** | Core DKI Jakarta (Central, South, West, East, North) |
+| **Transit Modes** | MRT (1), LRT (2), core KRL (6), TransJakarta (95: 14 BRT 24h, 17 cross-corridor, 64 feeders), **plus** 98 Mikrotrans (`JAK.*`) lines at Rp0 |
+| **Traffic Model (DipML Path B)** | Historical congestion model from Zenodo v2 (`n>=1000`/`>=600`) + normalized TomTom 7×24 curve across 8 periods (rail stays immune) |
+| **Live Weather, Alerts & Floods** | 5-region BMKG ADM4 forecasts, BMKG CAP nowcast storm alerts, and PetaBencana flood zones filtered to the last **24 hours** |
+| **Gojek / Grab Legs** | Distance-based fare/time range + Gojek/Grab app handoff buttons to the transfer stop |
+| **Personalization UX** | Saved **Preferences** + 1-tap **Trip Conditions** that strictly take priority over softer preferences |
+| **Strict Filter Fallback** | Ranks from Best Match down to Fallbacks and labels exactly which rule was relaxed |
+| **Payment Info** | Kept inside **Commute Tutorial** (no card selector cluttering route search) |
+| **Language** | Full English (`EN`) and Bahasa Indonesia (`ID`) toggle |
+| **Accounts** | No login required; preferences and recent trips stay on-device |
+| **Data Feedback** | Header **Report a Problem** button + route-attached reporting backed by SQLite / Turso |
+| **Tech Split** | **100% Rust** (`Axum`) backend & routing engine; **React 19 + MapLibre GL** frontend with parity offline fallback |
+| **Cost Constraint** | **$0 free-only** datasets and hosting (non-commercial) |
 
 ---
 
 ## 4. Core User Experience & Screens
 
 ### 4.1 Home Screen (Map-First Planner)
-- **Full-screen interactive Jakarta map** showing transit lines (color-coded by mode) and nearby stops.
-- **Simple "Where from → Where to" bar** supporting search by place/address, map pin drop, or current GPS location.
-- **1-tap Trip Condition chips** right above or below the search bar:
-  - `Raining`
-  - `Heavy bags`
-  - `In a hurry`
-  - `Avoid crowds`
-- **Quick access icons (unobtrusive):**
-  - *Preferences* button (edit saved rules)
-  - *Commute Tutorial* button (step-by-step beginner guide, including payment basics)
-  - *Language* toggle (`EN` / `ID`)
+- **Full-screen interactive Jakarta map** (OpenFreeMap + MapLibre GL, light/dark themes, mode legend, compact map-source info button).
+- **Single-pill header:** Brand logo on the left; `EN`/`ID`, Preferences, Commute Tutorial, and **Report a Problem** on the right.
+- **Side-by-side Current → Target capsule:** Guided aurora glow highlights whichever endpoint(s) still need picking. Searches 54 curated landmarks plus all 6,807 transit stops/halte (dropdown stays clean when empty), or drops pins directly on the map.
+- **Controls row:** Exact live Jakarta departure clock (`Wed, 30 Dec · HH:MM` / `Rab, 30 Des · HH:MM`, editable day/hour for DipML planning) and **Live Weather** glass pill opening the animated 5-region weather card (defaults to Central Jakarta, adjusts once both points are picked).
+- **1-tap Trip Condition switches:** `Raining`, `Heavy bags`, `In a hurry`, `Avoid crowds`.
 
 ### 4.2 Preferences Setup (Saved on Device)
-Users can set these once (and tweak anytime from the main screen). Defaults are sensible so someone can search immediately without filling out a form first:
-
-1. **Max walking distance:** e.g., 250 m / 500 m / 1 km / 1.5 km+
-2. **Ride-hailing comfort:**
-   - OK with motorcycle (*ojol*: GoRide / GrabBike) — On / Off
-   - OK with car (GoCar / GrabCar) — On / Off
-3. **Max budget per trip:** e.g., Under Rp10k / Under Rp25k / Under Rp50k / No limit
-4. **Max transfers:** Direct (0) / 1 transfer / 2 transfers / Any
+Sensible defaults work out of the box and can be edited anytime:
+1. **Max walking distance** (e.g., 250 m / 500 m / 1 km / 1.5 km+)
+2. **Ride-hailing comfort:** Motorcycle (*ojol*: GoRide / GrabBike) On/Off; Car (GoCar / GrabCar) On/Off
+3. **Max budget per trip**
+4. **Max transfers** (Direct / 1 / 2 / Any)
 
 ### 4.3 Ranked Route Results
-Results are grouped and ranked **from best rule-match down to best fallback**, so the user always sees real alternatives:
+Grouped without ever returning a blank dead end:
+1. **Best Matches** — Follow every saved preference and active condition.
+2. **Close Alternatives** — Relax 1 rule to save meaningful time/cost/effort (labeled plainly).
+3. **Efficient Fallbacks** — Most practical ways when strict rules leave no match.
 
-1. **Best Matches** — Routes that follow *every* saved preference and active trip condition.
-2. **Close Alternatives** — Routes that break **1 rule** to save major time, money, or effort (clearly tagged, e.g., *"Walks 420m instead of 250m"* or *"Costs Rp18k instead of Rp10k"*).
-3. **Efficient Fallbacks** — If nothing fits cleanly, still show the most practical ways to get from A to B with clear badges showing which rules were relaxed.
-
-Each route card shows at a glance:
-- Mode sequence icons (e.g., `Walk` → `MRT` → `Mikrotrans`)
-- Total estimated time range (e.g., `~32–40 min`)
-- Total estimated cost range (e.g., `Rp14k–19k`)
-- Total walking distance & number of transfers
-- Match badge (`Fits all rules` vs. `Breaks: max walk (+170m)`)
+Each card emphasizes **Time** (largest, boldest `Plus Jakarta Sans` hero numeral) over **Price**, paired with side-profile squircle mode badges, walk distance, transfers, and match/rule badges.
 
 ### 4.4 Route Detail View
-- **Highlighted path on the map** with zoomable step-by-step legs.
-- **Plain-English instructions per leg:**
-  - *Walking:* Distance, estimated minutes, simple direction.
-  - *MRT / LRT / KRL / TransJakarta:* Boarding stop, line/direction name, number of stops, exit stop, estimated wait time.
-  - *Mikrotrans (JakLingko):* Clear **"Hail along this side of the road"** label, direction of travel, road loop highlighted on the map, and an honest note that wait times vary more than trains.
-  - *Gojek / Grab:* Distance-based fare & time range + **"Open in Gojek"** / **"Open in Grab"** button pointing to the transfer stop.
-- **Report a Mistake** button right inside the route view (pre-attaches the route so the user just picks what looked wrong: wrong stop, missing route, closed entrance, way-off time/fare, or other).
+- **Auto-opened compact `LiveWeatherCard`:** Animated sky/rain/storm/moon glass canvas showing origin/destination region weather (`Start | End` cross-fade), active storm warnings, and fresh (`<=24h`) flood reports — zero cluttered source tags.
+- **Floating `RouteConditionsStrip`:** Horizontal route line with floating icons and compact badges positioned directly above each stretch (icon-only bullet-nose icon for rail; numeric delays like `+11m`; collapses to `Clear & dry` when calm).
+- **Step-by-step instructions** with plain-English delay notes inside each affected leg, highlighted map path, Mikrotrans *"Hail along this side of the road"* notes, and Gojek/Grab handoff links.
+- **Report a Problem** pre-attaches the selected route when triggered from detail view.
 
 ### 4.5 Commute Tutorial (Optional)
-- Accessed via a single button — **never forced on launch**.
-- Short, scannable visual cards covering:
-  - How Jakarta transit modes differ (MRT vs. LRT vs. KRL vs. TransJakarta vs. Mikrotrans).
-  - How to pay (e-money cards, JakLingko card, QR/app options — explained simply in one place).
-  - How to flag down and get off a Mikrotrans safely.
-  - How to read platform/direction signs and avoid getting on the wrong side of the road.
+Short bilingual visual cards covering modes (MRT/LRT/KRL/TransJakarta/Mikrotrans), paying (e-money, JakLingko, QR), flagging a Mikrotrans, and reading platform/direction signs.
 
 ---
 
-## 5. How Personalization & Ranking Work (Plain English)
+## 5. Personalization, Priority & DipML Ranking
 
-DipJKT scores every candidate route based on the user's saved preferences **plus** any active 1-tap condition switches.
+### Strict Condition-over-Preference Priority
+Physical trip conditions (`Raining`, `Heavy bags`, etc.) **override softer saved preferences**:
+- Active conditions dampen preference penalties so safety/comfort comes first (e.g., offering car *ojol* or covered rail when raining/carrying heavy bags instead of forcing an exposed walk or motorcycle).
+- `compare_routes` ranks by closed status → condition conflicts → score → tier.
+- Conflicting switches are explained plainly in route cards rather than hidden.
 
-### How the 1-Tap Condition Switches Adjust Routes
-| Switch | How It Changes the Route |
-| :--- | :--- |
-| **Raining** | Strongly favors covered rail/BRT and shorter outdoor walks; avoids motorcycle *ojol* (offers car or covered transit instead); warns about open-air hail-down Mikrotrans waits. |
-| **Heavy bags** | Reduces allowed walking distance; avoids tight transfers and stairs where known; favors fewer transfers and suggests GoCar/GrabCar over motorcycle *ojol*. |
-| **In a hurry** | Prioritizes lowest total travel time (including wait time); allows *ojol* bridge legs if enabled to skip slow feeders; penalizes unpredictable Mikrotrans loops. |
-| **Avoid crowds** | Avoids known high-transfer bottlenecks where possible; favors routes with fewer transfers or gentler alternatives (with an honest disclaimer that v1 doesn't have live crowd sensors). |
+### DipML Path B (Historical Traffic) & Live Modifiers
+- **8 time-of-day periods + normalized 7×24 curves:** Captures patterns like Wednesday evening peaks, Friday midday prayer dips, and busier Saturday late nights without storing proprietary raw speed tables.
+- **Rail stays immune:** MRT, LRT, and KRL avoid road congestion multipliers.
+- **Honest per-leg coverage:** **118** lines backed by strong road data (`road_data`), **71** `partial_road`, **4** East Jakarta `area_estimate` (`jak-16`, `jak-20`, `jak-22`, `jak-37`), and **9** `rail_immune`.
+- **Live weather/flood layer (when server fetches succeed):** 5-region BMKG conditions, CAP nowcast storm polygons/affected *kecamatan*, and PetaBencana flood zones (`last_updated` within 24 hours so stale polygons never stay stuck).
 
-> **Honest note on conflicting switches:** If a user turns on both `Raining` and `In a hurry` while `Car` is turned off, DipJKT explains the trade-off transparently inside the route card rather than silently breaking a rule.
-
-### Fallback Guarantee (Never Show a Blank Screen)
-Instead of showing *"No routes found"*, DipJKT follows a clear ladder:
-1. Find routes passing **all** rules.
-2. If too few (or zero) exist, relax **one** rule at a time (e.g., slightly longer walk, one extra transfer, adding an *ojol* bridge, or slightly higher budget).
-3. Always attach a plain-English label showing **exactly** which rule was bent and by how much.
+### Fallback Guarantee
+1. Routes passing all rules.
+2. Relax one rule at a time if too few exist.
+3. Clearly label every bent rule and how far it went over.
 
 ---
 
-## 6. Transit Coverage & Data Approach (v1)
+## 6. Transit Coverage & Honest Data Approach
 
-### Modes Included
-- **MRT Jakarta** (published stations, headways, fares)
-- **LRT Jakarta / Jabodebek** (core Jakarta stations, published headways, fares)
-- **KRL Commuter Line** (stations inside core DKI Jakarta borders, published routes & estimated frequencies)
-- **TransJakarta** (main BRT corridors + key feeder routes)
-- **Mikrotrans (JakLingko)** — modeled as **directional road loops** rather than trying to inventory every tiny informal pole:
-  - Stores the loop path and **direction of travel** (critical for one-way streets in Jakarta).
-  - Lets riders hop on/off near any safe spot along the loop.
-  - Marks estimated wait times with a wider range/lower confidence than rail.
+| Source | What It Provides | Key Caveat |
+| :--- | :--- | :--- |
+| TransJakarta Static GTFS (CC BY 4.0) | 95 TJ bus lines + 98 Mikrotrans lines, 6,738 road stops | Schedules & routes, not live GPS |
+| OpenStreetMap / OpenFreeMap / Valhalla & OSRM | Basemap, 9 rail lines, HD road snapping (70,032 vertices) | Static road geometry |
+| Zenodo v2 Jakarta Traffic (ODbL 1.0) | Cleaned historical segment delays (Mar 2025 – Mar 2026) | **83.1%** TJ bus / **64.1%** Mikrotrans match (`<=100m`, length-weighted); East JKT blind spots |
+| TomTom Traffic Index 2025 Jakarta | Normalized dimensionless 7×24 ratios only | Shape reference, not live traffic |
+| BMKG Open Data & CAP Nowcast | 5-region weather + Jakarta storm alerts | Direct browser CORS blocked; full live fetch works via Rust server (Vercel) |
+| PetaBencana.id | Jakarta flood zones (`admin=ID-JK`) | Filtered to `<=24h` freshness |
 
-### How We Keep Data Practical (No Live Feeds in v1)
-- Build the initial map from **official published route lists** plus **manual spot-checking** of confusing interchanges, shortcuts, and Mikrotrans loops.
-- Keep route/stop data in a simple editable format so updates from **Report a Mistake** submissions can be reviewed and fixed without rewriting the app.
-- Clearly display a small note in-app: *"Times & fares are estimates based on published schedules (not live tracking)."*
+In-app copy keeps time and fare values as **honest ranges**, never pretending to show live vehicle tracking or exact ride-hailing quotes.
 
 ---
 
@@ -160,102 +138,74 @@ Instead of showing *"No routes found"*, DipJKT follows a clear ladder:
 
 | Situation | Expected Behavior |
 | :--- | :--- |
-| **Point A or B is far from any transit stop** | Automatically offer a Gojek/Grab bridge leg (if allowed) or clearly show the closest stop + walk distance and explain no stop is nearby. |
-| **Strict rules match 0 routes** | Trigger Fallback Ranking (Section 5) and clearly label which rule each alternative bends. |
-| **One-way streets / Mikrotrans wrong side** | Always draw the loop direction arrow on the map and specify which side of the road to wait on. |
-| **Late night (after MRT/KRL/feeders stop running)** | Check published operating hours; warn the user when a line is closed and suggest 24-hour options (e.g., night TransJakarta if active) or ride-hailing. |
-| **User blocks location permission (GPS off)** | Work smoothly with typed search or dragging a pin on the map. |
-| **Gojek / Grab app not installed** | If the deep-link fails, fall back cleanly to copying the destination stop name and showing a helpful tip. |
-| **Bad or outdated route data** | Riders can flag it in 2 taps via **Report a Mistake**; flagged routes show up in a simple review list for the team to verify and patch. |
+| Point A or B far from transit | Suggest Gojek/Grab bridge leg (if allowed) or closest stop + walk distance. |
+| Strict rules match 0 routes | Trigger fallback ladder and label exact relaxed rules. |
+| Late night after rail/feeders close | Check operating hours; highlight 24-hour BRT corridors or ride-hailing. |
+| Stale upstream flood polygon | Drop any PetaBencana feature older than 24 hours so resolved floods clear automatically. |
+| Upstream weather/flood API down or CORS-blocked | Degrade gracefully to historical DipML estimates (`History only`) without blocking route planning. |
+| Gojek / Grab app missing | Copy destination stop name cleanly with a short tip. |
+| Phone holds old cached app version | Service worker auto-updates (`skipWaiting` + `clientsClaim` + `controllerchange` single reload) with `no-cache` app-shell headers. |
+| Report a Problem submitted | Saved to SQLite locally (or Turso in cloud once configured). |
 
 ---
 
 ## 8. Non-Functional Requirements
 
-- **Language:** Full English (`EN`) and Bahasa Indonesia (`ID`) UI toggle — all labels, tags, tutorials, and fallback messages translated naturally.
-- **Privacy & Zero Friction:** No signup/login required. Saved preferences, language choice, and recent trips are stored only on the user's device.
-- **Mobile-first & Fast:** Designed to load smoothly on average Indonesian mobile data (4G/spotty signal) and be comfortably usable one-handed on a phone screen.
-- **Honesty & Clarity:** Always label estimates as ranges (time, *ojol* fare, Mikrotrans wait) so users never feel lied to by fake precision.
+- **Bilingual (`EN` / `ID`):** Full natural translation across UI, route notes, weather labels, tutorials, and fallback messages.
+- **Privacy & Zero Friction:** No signup/login; preferences & recent trips stay local.
+- **Mobile-first & Accessible:** One-handed layout tested down to 320px/390px, `prefers-reduced-motion` support on weather animations, clean caching for 4G networks.
+- **Honesty:** Ranges for ETAs, *ojol* fares, and Mikrotrans waits; transparent coverage notes.
 
 ---
 
-## 9. Strictly OUT of Scope for v1
-
-To ship a genuinely useful first version without getting bogged down, the following are **intentionally excluded** from v1:
+## 9. Out of Scope (Still Excluded)
 
 - Live GPS tracking of buses, trains, or Mikrotrans.
 - Live Gojek / Grab price quotes or in-app ride booking.
 - Payment-card optimization inside route search, ticket purchasing, or QR checkout.
-- Greater Jakarta suburbs (Bogor, Depok, Tangerang, Bekasi) — core DKI Jakarta only for v1.
-- Time-of-day / rush-hour traffic simulation (`Leaving at 5:30 PM` predictor).
-- Live crowd density reporting or community chat.
-- User accounts, cloud sync, or saved cross-device profiles.
-- Native iOS App Store / Google Play apps (PWA only for v1).
-- Ads, subscriptions, or monetization flows.
+- Greater Jakarta suburbs outside Core DKI Jakarta (Bogor, Depok, Tangerang, Bekasi).
+- Live crowd density sensors or community chat.
+- User accounts, login, or cross-device sync.
+- Native iOS App Store / Google Play apps (PWA only).
+- Ads, subscriptions, paid APIs, or monetization.
+
+*(Historical time-of-day traffic modeling via DipML Path B and optional live BMKG/PetaBencana enrichment were promoted from the original v1.0 out-of-scope list and **shipped in v1.1**.)*
 
 ---
 
-## 10. Technical Stack & Architecture
+## 10. Technical Stack & Hosting (Shipped)
 
-DipJKT intentionally splits the app into two parts so each side uses the best tool for the job: **all route-finding logic and backend systems run fully in Rust**, while **the phone screen uses lightweight modern web tools** optimized for clean visuals, smooth animations, and fast loading on mobile data.
-
-### Frontend (What Users See & Tap)
-| Piece | Pick | Plain-English Role | Why It Fits DipJKT |
-| :--- | :--- | :--- | :--- |
-| **App builder** | **React + Vite** *(TypeScript)* | Builds the screens, buttons, search bar, and installable PWA | Lighter and simpler than heavier frameworks (since Rust is already the server), so it loads fast on Jakarta 4G. |
-| **Interactive map** | **MapLibre GL** | Draws the Jakarta map, color-coded transit lines, zoom/pan, and Mikrotrans direction arrows | Crisp, modern feel like Google/Apple Maps with custom light/dark themes and no surprise map bills. |
-| **Map background tiles** | **OpenFreeMap** or **Carto** *(paired with MapLibre)* | Supplies the clean base map streets, parks, and water underneath transit lines | Lets the colored MRT/LRT/KRL/TransJakarta/Mikrotrans lines stand out clearly at low/zero cost. |
-| **Visual polish & motion** | **Tailwind CSS + Framer Motion** | Clean styling plus smooth slide-up route cards and 1-tap toggle animations | Gives the PWA a responsive, native-app feel on phones. |
-| **EN / ID switch** | **react-i18next** | Swaps every label, button, and tutorial between English & Bahasa Indonesia | Proven, easy to maintain across two languages. |
-
-### Backend & Routing Engine (100% Rust)
-| Piece | Pick | Plain-English Role | Why It Fits DipJKT |
-| :--- | :--- | :--- | :--- |
-| **Web server** | **Axum** | Receives A→B searches from the phone and sends ranked routes back | Popular, clean, reliable, and very fast in Rust. |
-| **Route-finder engine** | **Custom Rust routing engine** | Loads Jakarta's transit network into memory and computes personalized + fallback routes | Rust holds the core-Jakarta network in memory easily, returning routes in milliseconds on modest servers. |
-| **Data storage** | **Static map files + SQLite** | Transit map data lives in simple editable files; **SQLite** stores *Report a Mistake* submissions | No user accounts in v1 means no heavy database overhead—simple and cheap to operate. |
-
-### Hosting
-- **Phone screen (PWA):** **Cloudflare Pages** (free tier, fast delivery in Indonesia).
-- **Rust server:** Small cloud server hosted in **Singapore** (e.g., Railway, Fly.io, or a small VPS) so responses to Jakarta users feel instant.
+| Layer | Choice | Role |
+| :--- | :--- | :--- |
+| **Frontend** | React 19 + Vite 8 + TypeScript + Tailwind CSS v4 + Framer Motion + react-i18next + vite-plugin-pwa | Installable bilingual PWA, planner UI, animated weather canvas, offline parity engine |
+| **Map** | MapLibre GL v6 + OpenFreeMap tiles | Crisp light/dark vector basemap with HD road-snapped lines |
+| **Backend & Routing** | **100% Rust** (`Axum` + `tokio` + `serde` + `reqwest`) | Single-binary API, in-memory routing + DipML engine, 5-region BMKG/CAP/PetaBencana cache |
+| **Report Storage** | Local SQLite (`rusqlite` WAL) / Cloud **Turso** (Hrana v2 HTTP pipeline) | Stores mistake reports without extra Rust crates |
+| **Primary Hosting** | **Vercel Hobby** (`sin1` Singapore, [Dockerfile.vercel](Dockerfile.vercel)) | Single-container full-stack app at `https://dipjkt.vercel.app` (auto-deploys from `main`) |
+| **Static Fallback** | **GitHub Pages** ([.github/workflows/pages.yml](.github/workflows/pages.yml)) | Client-side fallback at `https://stockfishz.github.io/DipJKT/` (`--base=/DipJKT/`) |
 
 > [!WARNING]
-> **UNSOLVED — Place Search in Jakarta:**
-> MapLibre draws the map, but searching place names (typing a mall, campus, office building, landmark, or *gang* name—including typos and local nicknames) requires a separate lookup tool. **How DipJKT solves Jakarta place search reliably and cheaply is still unsolved.**
+> **UNSOLVED — Full Jakarta Place Search:**
+> DipJKT currently searches **54 curated landmarks** plus all **6,807 transit stops/halte**, with map pin drop covering exact spots. Reliable, `$0` search for arbitrary streets, *gang* (alley) names, informal nicknames, and typos across Jakarta remains **`[UNSOLVED]`**.
 >
-> Current candidates to evaluate later:
-> - Free open-map search (e.g., **Photon / OpenStreetMap**) — cheap, but coverage of Indonesian *gang* names, informal names, and typos may be uneven.
-> - Open-map search **plus** a hand-curated list of popular Jakarta landmarks/stations/malls.
-> - A paid search service for better local accuracy (watch cost per search).
-> - Relying heavily on **map pin drop** as a fallback while search quality is evaluated.
+> Candidates to evaluate later:
+> - Self-hosted or free open-map geocoding (e.g., Photon / OpenStreetMap) — uneven *gang* & typo coverage.
+> - Expanded hand-curated POI list paired with open geocoding.
+> - Continued reliance on map pin drop until a sustainable free geocoder fits.
 
 ---
 
-## 11. How We Know v1 Succeeded (Success Metrics)
+## 11. Shipped Milestones & Remaining Open Items
 
-Simple, practical checks before scaling beyond core Jakarta:
-1. **Route Realism Test:** Pick 30–50 real A→B trips across Jakarta (easy, tricky, far-from-MRT, Mikrotrans-only) and have locals rate whether DipJKT's top 2 suggestions make real-world sense.
-2. **Task Completion:** First-time testers can pick A→B, toggle a condition (e.g., *Raining*), and understand the recommended route in under 60 seconds without help.
-3. **Personalization Proof:** Flipping preferences (e.g., turning off *ojol*, dropping max walk to 250 m, toggling *Heavy bags*) visibly and logically changes the ranked routes.
-4. **Community Feedback Loop:** Track volume of *Report a Mistake* taps and how quickly bad stops/loops get fixed.
+### Shipped (v1.0 → v1.1)
+1. Core map-first PWA, bilingual `EN`/`ID`, preferences, 1-tap conditions, Commute Tutorial, Mistake Reports.
+2. Full Core DKI network expansion (`202` lines, `6,807` stops, `70,032` HD road-snapped vertices).
+3. 100% Rust `Axum` backend with full Rust↔TS routing parity and Turso HTTP support.
+4. **DipML Path B** historical traffic model (`data/dipml_traffic.json`, `154.8 KB`) + departure clock/picker.
+5. **5-region BMKG weather**, **CAP nowcast storm alerts**, **24h-filtered PetaBencana floods**, animated `WeatherAtmosphere`, auto-opened `LiveWeatherCard`, floating `RouteConditionsStrip`, and condition-over-preference priority.
+6. Vercel single-container deployment (`sin1`) + PWA auto-update (`no-cache` app shell).
 
----
-
-## 12. Suggested Rollout Phases
-
-1. **Phase 1 — Small Corridor Proof (MVP Core):** Map + search + MRT, LRT, core KRL, and main TransJakarta BRT corridors with the 4 saved preferences, fallback ranking, and EN/ID toggle. Test on 30 real Jakarta trips.
-2. **Phase 2 — Multimodal & Condition Switches:** Add estimated Gojek/Grab bridge legs + app handoff buttons, the 4 one-tap condition switches (*Raining, Heavy bags, In a hurry, Avoid crowds*), and the optional Commute Tutorial button.
-3. **Phase 3 — Mikrotrans Loops & Feedback Loop:** Layer in directional Mikrotrans (JakLingko) road loops, late-night operating-hour warnings, and the **Report a Mistake** submission workflow.
-
----
-
-## 13. Open Questions & Unsolved Decisions
-
-### Needs Decision for v1
-- **[UNSOLVED] Jakarta Place Search:** How to accurately handle searches for malls, landmarks, informal names, typos, and *gang* addresses without heavy per-search costs (see Section 10).
-
-### For Later (v2+)
-- **Expansion order:** Which Jabodetabek suburb comes first once core Jakarta is solid (e.g., Depok/Bekasi KRL commuters vs. Tangerang)?
-- **Monetization:** Affiliate links with ride-hailing, subtle local partnerships near stations, or keeping it free/community-funded?
-- **Live data upgrades:** Once official real-time feeds stabilize, which single mode gives the biggest jump in trust first (likely TransJakarta or KRL)?
-- **Shareable routes:** Letting users copy a link to a specific route + conditions to send to a friend on WhatsApp.
+### Open Items
+- **`[UNSOLVED]` Full street/*gang* place search** (Section 10).
+- **Turso cloud DB activation:** Add `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel env vars so mistake reports persist across container cold starts (currently ephemeral `/tmp/dipjkt.db`).
+- **Later (v2+ ideas):** Jabodetabek suburb expansion, live vehicle feeds if stable free APIs emerge, shareable route links, and minor mobile polish (legend spacing on narrow 320px/390px viewports, `aria` `role="option"` on search list items, optional `© OpenStreetMap` label alongside `OpenFreeMap ©`).

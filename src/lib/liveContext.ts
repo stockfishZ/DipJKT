@@ -1,3 +1,8 @@
+import {
+  collectRouteKecamatanIds,
+  filterDkiKecamatanNames,
+  KECAMATAN_BY_ID,
+} from '../data/kecamatan';
 import type {
   FloodSeverity,
   FloodZone,
@@ -6,6 +11,7 @@ import type {
   LiveFloods,
   LiveWeather,
   RegionWeather,
+  WeatherAlert,
 } from '../types';
 import { haversineMeters } from '../engine/geo';
 
@@ -531,8 +537,63 @@ function isValidLiveContext(value: unknown): value is LiveContext {
   );
 }
 
+const DKI_BOUNDS = {
+  minLng: 106.66,
+  maxLng: 107.02,
+  minLat: -6.42,
+  maxLat: -6.05,
+} as const;
+
+function polygonOverlapsDki(ring: [number, number][]): boolean {
+  for (const pt of ring) {
+    if (
+      pt[0] >= DKI_BOUNDS.minLng &&
+      pt[0] <= DKI_BOUNDS.maxLng &&
+      pt[1] >= DKI_BOUNDS.minLat &&
+      pt[1] <= DKI_BOUNDS.maxLat
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Strictly filter alerts to Core DKI Jakarta (removes Bogor/Depok/Tangerang/Bekasi leaks). */
+export function filterDkiAlerts(alerts: ReadonlyArray<WeatherAlert> | undefined): WeatherAlert[] {
+  if (!Array.isArray(alerts) || alerts.length === 0) return [];
+  const out: WeatherAlert[] = [];
+  for (const alert of alerts) {
+    const primary = alert.primaryKecamatan ? filterDkiKecamatanNames(alert.primaryKecamatan) : undefined;
+    const spread = alert.spreadKecamatan ? filterDkiKecamatanNames(alert.spreadKecamatan) : undefined;
+    const base = filterDkiKecamatanNames(alert.kecamatan);
+    const kecamatan =
+      base.length > 0
+        ? base
+        : primary && primary.length > 0
+          ? primary
+          : spread && spread.length > 0
+            ? spread
+            : [];
+    const hasDkiPoly = Boolean(
+      alert.polygons?.some(
+        (ring: [number, number][]) =>
+          Array.isArray(ring) && ring.length >= 3 && polygonOverlapsDki(ring),
+      ),
+    );
+    if (kecamatan.length === 0 && !hasDkiPoly) continue;
+    out.push({
+      ...alert,
+      kecamatan,
+      primaryKecamatan: primary && primary.length > 0 ? primary : undefined,
+      spreadKecamatan: spread && spread.length > 0 ? spread : undefined,
+    });
+  }
+  return out;
+}
+
 /**
- * Fetch live Jakarta weather (BMKG) and active flood zones (PetaBencana.id).
+ * Fetch live Jakarta weather (BMKG), 5 kota regions, optional on-demand kecamatan weather,
+ * DKI-filtered alerts, and 24h-filtered PetaBencana flood zones.
  * Strategy: backend `GET /api/context` first, then direct CORS fetches (for static GitHub Pages deploy),
  * finally honest `source: 'offline'` fallback. Never throws.
  */
@@ -541,29 +602,85 @@ export async function fetchLiveContext(opts?: {
   signal?: AbortSignal;
   force?: boolean;
   adm4?: string;
+  origLat?: number;
+  origLng?: number;
+  destLat?: number;
+  destLng?: number;
+  kecamatanIds?: string[];
 }): Promise<LiveContext> {
-  if (!opts?.force) {
-    const cached = readStoredCache();
-    if (cached && isCacheFresh(cached)) {
+  const requestedIds: string[] = [];
+  const pushValidId = (id: string) => {
+    if (requestedIds.length >= 5) return;
+    const entry = KECAMATAN_BY_ID.get(id);
+    if (!entry || entry.isIsland || requestedIds.includes(id)) return;
+    requestedIds.push(id);
+  };
+  if (Array.isArray(opts?.kecamatanIds)) {
+    for (const id of opts.kecamatanIds) pushValidId(id);
+  }
+  if (
+    opts?.origLat !== undefined &&
+    opts?.origLng !== undefined &&
+    opts?.destLat !== undefined &&
+    opts?.destLng !== undefined
+  ) {
+    for (const id of collectRouteKecamatanIds(opts.origLat, opts.origLng, opts.destLat, opts.destLng)) {
+      pushValidId(id);
+    }
+  } else if (opts?.origLat !== undefined && opts?.origLng !== undefined) {
+    for (const id of collectRouteKecamatanIds(opts.origLat, opts.origLng, opts.origLat, opts.origLng, 1)) {
+      pushValidId(id);
+    }
+  } else if (opts?.destLat !== undefined && opts?.destLng !== undefined) {
+    for (const id of collectRouteKecamatanIds(opts.destLat, opts.destLng, opts.destLat, opts.destLng, 1)) {
+      pushValidId(id);
+    }
+  }
+
+  const cached = readStoredCache();
+  if (!opts?.force && cached && isCacheFresh(cached)) {
+    const missingAnyKec = requestedIds.some((id) => !cached.kecamatanWeather?.[id]);
+    if (!missingAnyKec) {
       return cached;
     }
   }
 
   const apiBase = (opts?.apiBase ?? '/api').replace(/\/+$/, '');
   const errors: string[] = [];
+  const params = new URLSearchParams();
+  if (opts?.force) params.set('refresh', 'true');
+  if (opts?.origLat !== undefined && Number.isFinite(opts.origLat)) {
+    params.set('origLat', opts.origLat.toFixed(5));
+  }
+  if (opts?.origLng !== undefined && Number.isFinite(opts.origLng)) {
+    params.set('origLng', opts.origLng.toFixed(5));
+  }
+  if (opts?.destLat !== undefined && Number.isFinite(opts.destLat)) {
+    params.set('destLat', opts.destLat.toFixed(5));
+  }
+  if (opts?.destLng !== undefined && Number.isFinite(opts.destLng)) {
+    params.set('destLng', opts.destLng.toFixed(5));
+  }
+  if (requestedIds.length > 0) {
+    params.set('kecamatan', requestedIds.join(','));
+  }
+  const qs = params.toString();
+  const contextUrl = qs ? `${apiBase}/context?${qs}` : `${apiBase}/context`;
 
   // 1. Try backend endpoint first
   try {
-    const backendData = await fetchJsonWithTimeout(
-      `${apiBase}/context`,
-      DEFAULT_TIMEOUT_MS,
-      opts?.signal,
-    );
+    const backendData = await fetchJsonWithTimeout(contextUrl, DEFAULT_TIMEOUT_MS, opts?.signal);
     if (isValidLiveContext(backendData)) {
+      const mergedKec: Record<string, RegionWeather> = {
+        ...(cached && isCacheFresh(cached) ? cached.kecamatanWeather : undefined),
+        ...(backendData.kecamatanWeather ?? undefined),
+      };
       const normalized: LiveContext = {
         ...backendData,
         source: backendData.source === 'offline' ? 'offline' : 'backend',
         fetchedAt: backendData.fetchedAt ?? new Date().toISOString(),
+        kecamatanWeather: Object.keys(mergedKec).length > 0 ? mergedKec : undefined,
+        alerts: backendData.alerts !== undefined ? filterDkiAlerts(backendData.alerts) : undefined,
       };
       if (normalized.weather?.available || normalized.floods?.available) {
         writeCache(normalized);

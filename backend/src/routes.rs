@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Query, State};
@@ -6,7 +8,9 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
 
+use crate::data::KecamatanData;
 use crate::error::AppError;
+use crate::live_context::MAX_KECAMATAN_PER_REQUEST;
 use crate::models::{
     HealthResponse, LiveContext, PlaceSearchResponse, ReportCountResponse, ReportCreateRequest,
     ReportCreateResponse, ReportsListResponse, RouteRequest, ENGINE_ID,
@@ -37,9 +41,20 @@ pub struct ReportsListQuery {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContextQuery {
     #[serde(default)]
     pub refresh: Option<bool>,
+    #[serde(default)]
+    pub orig_lat: Option<f64>,
+    #[serde(default)]
+    pub orig_lng: Option<f64>,
+    #[serde(default)]
+    pub dest_lat: Option<f64>,
+    #[serde(default)]
+    pub dest_lng: Option<f64>,
+    #[serde(default)]
+    pub kecamatan: Option<String>,
 }
 
 pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, AppError> {
@@ -107,15 +122,84 @@ pub async fn search_places(
     }))
 }
 
+fn collect_route_kecamatan_ids(
+    kecamatan: &KecamatanData,
+    orig: Option<(f64, f64)>,
+    dest: Option<(f64, f64)>,
+    explicit_csv: Option<&str>,
+    sample_fractions: &[f64],
+) -> Vec<String> {
+    if kecamatan.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    let mut push_id = |id: String| {
+        if ids.len() < MAX_KECAMATAN_PER_REQUEST && seen.insert(id.clone()) {
+            ids.push(id);
+        }
+    };
+
+    if let Some(csv) = explicit_csv {
+        for raw in csv.split(',') {
+            let trimmed = raw.trim();
+            if let Some(entry) = kecamatan.get_mainland(trimmed) {
+                push_id(entry.id.clone());
+            }
+        }
+    }
+
+    let valid_orig = orig.filter(|(lat, lng)| lat.is_finite() && lng.is_finite());
+    let valid_dest = dest.filter(|(lat, lng)| lat.is_finite() && lng.is_finite());
+
+    if let Some((olat, olng)) = valid_orig {
+        if let Some(entry) = kecamatan.nearest_kecamatan(olat, olng, None) {
+            push_id(entry.id.clone());
+        }
+    }
+    if let (Some((olat, olng)), Some((dlat, dlng))) = (valid_orig, valid_dest) {
+        for &t in sample_fractions {
+            let mlat = olat + (dlat - olat) * t;
+            let mlng = olng + (dlng - olng) * t;
+            if let Some(entry) = kecamatan.nearest_kecamatan(mlat, mlng, None) {
+                push_id(entry.id.clone());
+            }
+        }
+    }
+    if let Some((dlat, dlng)) = valid_dest {
+        if let Some(entry) = kecamatan.nearest_kecamatan(dlat, dlng, None) {
+            push_id(entry.id.clone());
+        }
+    }
+
+    ids
+}
+
 pub async fn get_context(
     State(state): State<AppState>,
     query: Result<Query<ContextQuery>, QueryRejection>,
 ) -> Result<Json<LiveContext>, AppError> {
-    let force = query
-        .ok()
-        .and_then(|Query(params)| params.refresh)
-        .unwrap_or(false);
-    Ok(Json(state.live_context.get_or_fetch(force).await))
+    let (force, kecamatan_ids) = match query {
+        Ok(Query(params)) => {
+            let orig = params.orig_lat.zip(params.orig_lng);
+            let dest = params.dest_lat.zip(params.dest_lng);
+            let ids = collect_route_kecamatan_ids(
+                &state.kecamatan,
+                orig,
+                dest,
+                params.kecamatan.as_deref(),
+                &[0.5],
+            );
+            (params.refresh.unwrap_or(false), ids)
+        }
+        Err(_) => (false, Vec::new()),
+    };
+    Ok(Json(
+        state
+            .live_context
+            .get_or_fetch_with_kecamatan(force, &kecamatan_ids)
+            .await,
+    ))
 }
 
 pub async fn post_route(
@@ -132,42 +216,57 @@ pub async fn post_route(
 
     // Non-blocking enrichment from already-cached live context only (never waits on external APIs).
     let mut effective_req = req.clone();
-    if effective_req.use_live_context.unwrap_or(true)
-        && (effective_req.live_rain.is_none()
+    if effective_req.use_live_context.unwrap_or(true) {
+        if effective_req.live_rain.is_none()
             || effective_req.live_heavy_rain.is_none()
             || effective_req.flood_zones.is_none()
             || effective_req.regions.is_none()
-            || effective_req.alerts.is_none())
-    {
-        if let Some(cached) = state.live_context.get_cached_only().await {
-            if effective_req.live_rain.is_none() && effective_req.live_heavy_rain.is_none() {
-                if let Some(weather) = cached.weather.as_ref().filter(|w| w.available) {
-                    effective_req.live_rain = Some(weather.is_raining);
-                    effective_req.live_heavy_rain = Some(weather.is_heavy_rain);
+            || effective_req.alerts.is_none()
+        {
+            if let Some(cached) = state.live_context.get_cached_only().await {
+                if effective_req.live_rain.is_none() && effective_req.live_heavy_rain.is_none() {
+                    if let Some(weather) = cached.weather.as_ref().filter(|w| w.available) {
+                        effective_req.live_rain = Some(weather.is_raining);
+                        effective_req.live_heavy_rain = Some(weather.is_heavy_rain);
+                    }
+                }
+                if effective_req.flood_zones.is_none() {
+                    if let Some(floods) = cached.floods.as_ref().filter(|f| f.available) {
+                        effective_req.flood_zones = Some(floods.zones.clone());
+                    }
+                }
+                if effective_req.regions.is_none() {
+                    if let Some(regions) = cached.regions.as_ref().filter(|m| !m.is_empty()) {
+                        effective_req.regions = Some(regions.clone());
+                    }
+                }
+                if effective_req.alerts.is_none() {
+                    if let Some(alerts) = cached.alerts.as_ref().filter(|a| !a.is_empty()) {
+                        effective_req.alerts = Some(alerts.clone());
+                    }
                 }
             }
-            if effective_req.flood_zones.is_none() {
-                if let Some(floods) = cached.floods.as_ref().filter(|f| f.available) {
-                    effective_req.flood_zones = Some(floods.zones.clone());
-                }
-            }
-            if effective_req.regions.is_none() {
-                if let Some(regions) = cached.regions.as_ref().filter(|m| !m.is_empty()) {
-                    effective_req.regions = Some(regions.clone());
-                }
-            }
-            if effective_req.alerts.is_none() {
-                if let Some(alerts) = cached.alerts.as_ref().filter(|a| !a.is_empty()) {
-                    effective_req.alerts = Some(alerts.clone());
-                }
+        }
+        if effective_req.kecamatan_weather.is_none() && !state.kecamatan.is_empty() {
+            let ids = collect_route_kecamatan_ids(
+                &state.kecamatan,
+                Some((req.origin.coord[1], req.origin.coord[0])),
+                Some((req.destination.coord[1], req.destination.coord[0])),
+                None,
+                &[0.25, 0.5, 0.75],
+            );
+            let cached_kec = state.live_context.get_cached_kecamatan_only(&ids).await;
+            if !cached_kec.is_empty() {
+                effective_req.kecamatan_weather = Some(cached_kec);
             }
         }
     }
 
-    let mut response = router::route_trip_with_dipml(
+    let mut response = router::route_trip_with_dipml_and_kecamatan(
         &state.network,
         &state.routing_graph,
         &state.dipml,
+        &state.kecamatan,
         &effective_req,
     )?;
     // Echo the caller's original request so unrequested flood polygons don't bloat the payload.

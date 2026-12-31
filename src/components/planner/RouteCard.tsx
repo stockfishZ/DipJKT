@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import {
@@ -22,7 +23,7 @@ export interface RouteCardProps {
   onSelect: (route: RouteOption) => void;
 }
 
-export function RouteCard({
+export const RouteCard = memo(function RouteCard({
   route,
   lang,
   selected = false,
@@ -238,4 +239,4 @@ export function RouteCard({
       </div>
     </motion.button>
   );
-}
+});

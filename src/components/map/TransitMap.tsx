@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -297,7 +298,7 @@ function createPinElement(
   return wrap;
 }
 
-export function TransitMap({
+function TransitMapComponent({
   lines,
   stops,
   origin,
@@ -366,21 +367,27 @@ export function TransitMap({
     return snappedState.legs;
   }, [selectedRoute, snappedState]);
 
+  // Gate road-snapping strictly on route ID so object-identity churn doesn't re-fetch/re-sync
+  const selectedRouteId = selectedRoute?.id ?? null;
+  const selectedRouteRef = useRef<RouteOption | null>(selectedRoute);
+  selectedRouteRef.current = selectedRoute;
+
   // Asynchronously snap walk / ojol_moto / ojol_car legs onto real OSM streets
   useEffect(() => {
-    if (!selectedRoute) {
+    const route = selectedRouteRef.current;
+    if (!selectedRouteId || !route) {
       setSnappedState(null);
       return;
     }
-    const hasRoadLeg = selectedRoute.legs.some((leg) => isRoadRoutableMode(leg.mode));
+    const hasRoadLeg = route.legs.some((leg) => isRoadRoutableMode(leg.mode));
     if (!hasRoadLeg) {
       return;
     }
 
     const controller = new AbortController();
-    const targetRouteId = selectedRoute.id;
+    const targetRouteId = selectedRouteId;
 
-    snapRouteLegsToRoads(selectedRoute, { signal: controller.signal }).then((legs) => {
+    snapRouteLegsToRoads(route, { signal: controller.signal }).then((legs) => {
       if (controller.signal.aborted) return;
       const anySnapped = Object.values(legs).some((res) => res.snapped);
       if (anySnapped) {
@@ -391,7 +398,7 @@ export function TransitMap({
     return () => {
       controller.abort();
     };
-  }, [selectedRoute]);
+  }, [selectedRouteId]);
 
   // Full network GeoJSON memoized strictly on [lines, stops] — zero re-serialization on toggles!
   const linesGeoJson = useMemo(() => buildLinesGeoJson(lines), [lines]);
@@ -780,19 +787,28 @@ export function TransitMap({
     }
   }, [floodGeoJson, useSchematic, mapRetryCount]);
 
-  // Update GPU-side filters, solo-mode overrides, & opacity on mode toggle / route selection
+  // Update GPU-side filters, solo-mode overrides, & opacity on mode toggle / route presence
+  const hasActiveRouteBool = Boolean(selectedRouteId);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || useSchematic || !styleReadyRef.current) return;
     try {
       applyNetworkFiltersAndOpacity(map, {
         enabledModes,
-        hasActiveRoute: Boolean(selectedRoute),
+        hasActiveRoute: hasActiveRouteBool,
       });
     } catch (err) {
       console.warn('[DipJKT map] Filter/opacity update error:', err instanceof Error ? err.message : err);
     }
-  }, [enabledModes, selectedRoute, useSchematic]);
+  }, [enabledModes, hasActiveRouteBool, useSchematic]);
+
+  // Gate marker DOM recreation strictly on primitive coord/label values
+  const originLng = origin?.coord[0] ?? null;
+  const originLat = origin?.coord[1] ?? null;
+  const originLabel = origin?.label ?? '';
+  const destLng = destination?.coord[0] ?? null;
+  const destLat = destination?.coord[1] ?? null;
+  const destLabel = destination?.label ?? '';
 
   // Sync custom HTML/DOM A & B markers on MapLibre
   useEffect(() => {
@@ -801,7 +817,9 @@ export function TransitMap({
 
     const updateMarker = (
       ref: React.MutableRefObject<Marker | null>,
-      endpoint: RouteEndpoint | null,
+      lng: number | null,
+      lat: number | null,
+      label: string,
       letter: 'A' | 'B',
       color: string,
       isTarget: boolean,
@@ -809,15 +827,17 @@ export function TransitMap({
       ref.current?.remove();
       ref.current = null;
 
-      if (!endpoint || !isValidCoord(endpoint.coord)) return;
+      if (lng === null || lat === null) return;
+      const coord: Coord = [lng, lat];
+      if (!isValidCoord(coord)) return;
 
-      const el = createPinElement(letter, color, endpoint.label, isTarget);
+      const el = createPinElement(letter, color, label, isTarget);
       const marker = new Marker({
         element: el,
         anchor: 'bottom',
         draggable: isTarget,
       })
-        .setLngLat(endpoint.coord)
+        .setLngLat(coord)
         .addTo(map);
 
       if (isTarget) {
@@ -833,10 +853,20 @@ export function TransitMap({
       ref.current = marker;
     };
 
-    updateMarker(originMarkerRef, origin, 'A', PIN_COLORS.origin, pinDropTarget === 'origin');
+    updateMarker(
+      originMarkerRef,
+      originLng,
+      originLat,
+      originLabel,
+      'A',
+      PIN_COLORS.origin,
+      pinDropTarget === 'origin',
+    );
     updateMarker(
       destMarkerRef,
-      destination,
+      destLng,
+      destLat,
+      destLabel,
       'B',
       PIN_COLORS.destination,
       pinDropTarget === 'destination',
@@ -848,7 +878,7 @@ export function TransitMap({
       destMarkerRef.current?.remove();
       destMarkerRef.current = null;
     };
-  }, [origin, destination, pinDropTarget, useSchematic, mapRetryCount]);
+  }, [originLng, originLat, originLabel, destLng, destLat, destLabel, pinDropTarget, useSchematic, mapRetryCount]);
 
   // Smooth fitBounds on route / endpoint changes with asymmetric insets
   useEffect(() => {
@@ -1589,4 +1619,5 @@ export function TransitMap({
   );
 }
 
+export const TransitMap = memo(TransitMapComponent);
 export default TransitMap;
