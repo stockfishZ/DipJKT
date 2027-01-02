@@ -19,7 +19,6 @@ import {
 } from './components/map/mapStyles';
 import { PreferencesDrawer } from './components/modals/PreferencesDrawer';
 import { ReportModal } from './components/modals/ReportModal';
-import { TutorialDrawer } from './components/modals/TutorialDrawer';
 import { ConditionChips } from './components/planner/ConditionChips';
 import { DipmlTimePicker } from './components/planner/DipmlTimePicker';
 import { LiveContextPill } from './components/planner/LiveContextPill';
@@ -227,7 +226,6 @@ export default function App() {
   const [mobileSearchFocus, setMobileSearchFocus] = useState<'origin' | 'destination' | null>(null);
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed');
   const [prefsOpen, setPrefsOpen] = useState(false);
-  const [tutorialOpen, setTutorialOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportRoute, setReportRoute] = useState<RouteOption | null>(null);
   const [searchCloseSignal, setSearchCloseSignal] = useState(0);
@@ -572,7 +570,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (prefsOpen || tutorialOpen || reportOpen) return;
+      if (prefsOpen || reportOpen) return;
       if (mobileSearchOpen) {
         setMobileSearchOpen(false);
       } else if (pinDropTarget) {
@@ -581,7 +579,7 @@ export default function App() {
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [prefsOpen, tutorialOpen, reportOpen, mobileSearchOpen, pinDropTarget]);
+  }, [prefsOpen, reportOpen, mobileSearchOpen, pinDropTarget]);
 
   const handleChangeLang = useCallback((next: Lang) => {
     setLangState(next);
@@ -857,7 +855,6 @@ export default function App() {
 
   // Modal mutual exclusion + stable memoized callbacks
   const handleOpenPreferences = useCallback(() => {
-    setTutorialOpen(false);
     setReportOpen(false);
     setMobileSearchOpen(false);
     setPrefsOpen(true);
@@ -865,17 +862,6 @@ export default function App() {
 
   const handleClosePreferences = useCallback(() => {
     setPrefsOpen(false);
-  }, []);
-
-  const handleOpenTutorial = useCallback(() => {
-    setPrefsOpen(false);
-    setReportOpen(false);
-    setMobileSearchOpen(false);
-    setTutorialOpen(true);
-  }, []);
-
-  const handleCloseTutorial = useCallback(() => {
-    setTutorialOpen(false);
   }, []);
 
   const applyTrip = useCallback(
@@ -1013,7 +999,6 @@ export default function App() {
 
   const handleOpenReport = useCallback((route: RouteOption | null) => {
     setPrefsOpen(false);
-    setTutorialOpen(false);
     setMobileSearchOpen(false);
     setReportRoute(route);
     setReportOpen(true);
@@ -1370,7 +1355,6 @@ export default function App() {
               lang={lang}
               onChangeLang={handleChangeLang}
               onOpenPreferences={handleOpenPreferences}
-              onOpenTutorial={handleOpenTutorial}
               onOpenReport={() => handleOpenReport(activeRoute)}
               hasCustomPreferences={customPrefs}
               variant="home"
@@ -1400,7 +1384,6 @@ export default function App() {
               lang={lang}
               onChangeLang={handleChangeLang}
               onOpenPreferences={handleOpenPreferences}
-              onOpenTutorial={handleOpenTutorial}
               onOpenReport={() => handleOpenReport(activeRoute)}
               hasCustomPreferences={customPrefs}
               variant="desktop"
@@ -1551,7 +1534,7 @@ export default function App() {
                     className="rounded-[20px] border border-line bg-card/96 backdrop-blur-md"
                     style={{ boxShadow: 'var(--shadow-float)' }}
                   >
-                    {/* Row 1: Brand left (tap to go Home) | EN | Prefs | Tutorial right */}
+                    {/* Row 1: Brand left (tap to go Home) | EN | Prefs | Report right */}
                     <div className="flex min-h-[46px] items-center justify-between gap-2 rounded-t-[19px] py-0.5 pl-3 pr-1">
                       <button
                         type="button"
@@ -1576,7 +1559,6 @@ export default function App() {
                           lang={lang}
                           onChangeLang={handleChangeLang}
                           onOpenPreferences={handleOpenPreferences}
-                          onOpenTutorial={handleOpenTutorial}
                           onOpenReport={() => handleOpenReport(activeRoute)}
                           hasCustomPreferences={customPrefs}
                           variant="mobile"
@@ -1999,12 +1981,6 @@ export default function App() {
         onReset={handleResetPreferences}
         onClose={handleClosePreferences}
         onSaveAndClose={handleSaveAndClosePrefs}
-      />
-
-      <TutorialDrawer
-        open={tutorialOpen}
-        lang={lang}
-        onClose={handleCloseTutorial}
       />
 
       <ReportModal

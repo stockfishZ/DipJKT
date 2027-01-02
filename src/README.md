@@ -20,7 +20,7 @@ React 19 + TypeScript + Tailwind CSS v4 + MapLibre GL v6 PWA. Works against the 
 
 ### `components/planner/`
 - `SearchBar.tsx` — Side-by-side **Current → Target** capsule with animated aurora prompt glow, landmark + stop/halte autocomplete (empty focused input stays clean), and map-pin toggle.
-- `TopControls.tsx` — Single-pill header housing logo, `EN`/`ID` toggle, preferences, Commute Tutorial, and Report a Problem buttons.
+- `TopControls.tsx` — Single-pill header housing logo, `EN`/`ID` toggle, Preferences, and Report a Problem buttons.
 - `ConditionChips.tsx` — 1-tap switches (`Raining`, `Heavy bags`, `In a hurry`, `Avoid crowds`).
 - `DipmlTimePicker.tsx` — Exact live Jakarta clock (`WIB`, synced to `fetchedAt`) plus custom departure day/hour selector for DipML Path B.
 - `LiveContextPill.tsx` — Trigger pill + Option A glass weather card (5-region BMKG conditions, live alerts, PetaBencana flood count, auto-rain toggle, icon-only refresh).
@@ -32,11 +32,10 @@ React 19 + TypeScript + Tailwind CSS v4 + MapLibre GL v6 PWA. Works against the 
 
 ### `components/modals/`
 - `PreferencesDrawer.tsx` — Saved rules (max walk, *ojol* motorcycle/car comfort, max budget, max transfers).
-- `TutorialDrawer.tsx` — Optional bilingual Commute Tutorial (modes, payment cards/QR, Mikrotrans boarding, direction tips).
 - `ReportModal.tsx` — 2-tap **Report a Mistake** form submitting to `POST /api/reports` (falls back gracefully when offline).
 
 ### `data/`, `engine/`, `lib/`, `i18n/`
-- `data/` — Typed loaders for `../data/*.json` (`transitNetwork.ts`, `dipmlTraffic.ts`, `places.ts`) plus bilingual tutorial cards (`tutorial.ts`).
+- `data/` — Typed loaders for `../data/*.json` (`transitNetwork.ts`, `dipmlTraffic.ts`, `places.ts`).
 - `engine/` — Client-side parity mirror of Rust: `router.ts`, `dipml.ts`, `geo.ts`. Keep every routing/scoring change aligned with `backend/src/`.
 - `lib/` — `api.ts` (REST client with offline fallback), `liveContext.ts` (BMKG/PetaBencana fallback fetcher + `24h` flood filter), `roadRouter.ts` (Valhalla/OSRM road-snapping helper), `storage.ts` (`localStorage` persistence).
 - `i18n/` — `index.ts` plus `locales/en.json` and `locales/id.json` (keep keys in parity).

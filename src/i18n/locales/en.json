@@ -9,9 +9,6 @@
     "preferences": "Preferences",
     "preferencesShort": "Prefs",
     "preferencesAria": "Open trip preferences",
-    "tutorial": "Tutorial",
-    "tutorialFull": "Commute tutorial",
-    "tutorialAria": "Open commute tutorial",
     "languageToggle": "Language",
     "languageEn": "EN",
     "languageId": "ID",
@@ -268,24 +265,6 @@
     "fallbackMapNotice": "Map tiles could not load. Showing line diagram from local transit data.",
     "tileFallbackNotice": "Primary map tiles unavailable. Switched to backup street layer.",
     "attribution": "Base map: OpenFreeMap / Carto, OpenStreetMap contributors"
-  },
-  "tutorial": {
-    "title": "Commute tutorial",
-    "subtitle": "Quick basics for riding Jakarta public transit. Open anytime from the top bar.",
-    "openButton": "Open tutorial",
-    "closeButton": "Close tutorial",
-    "navLabel": "Tutorial topics",
-    "previous": "Previous",
-    "next": "Next",
-    "cardProgress": "{{current}} of {{total}}",
-    "sections": {
-      "modes": "Modes",
-      "payment": "Payment",
-      "mikrotrans": "Mikrotrans",
-      "directions": "Directions"
-    },
-    "tapInOutRule": "Tap in and out",
-    "footerNote": "Payment selection is not inside route search. Check station signs or operator apps for current tariff updates."
   },
   "report": {
     "title": "Report a mistake",

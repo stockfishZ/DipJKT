@@ -9,9 +9,6 @@
     "preferences": "Preferensi",
     "preferencesShort": "Pref",
     "preferencesAria": "Buka preferensi perjalanan",
-    "tutorial": "Panduan",
-    "tutorialFull": "Panduan naik",
-    "tutorialAria": "Buka panduan naik transum",
     "languageToggle": "Bahasa",
     "languageEn": "EN",
     "languageId": "ID",
@@ -268,24 +265,6 @@
     "fallbackMapNotice": "Peta dasar gagal dimuat. Menampilkan diagram jalur dari data lokal.",
     "tileFallbackNotice": "Peta utama tidak tersedia. Beralih ke lapisan peta cadangan.",
     "attribution": "Peta dasar: OpenFreeMap / Carto, kontributor OpenStreetMap"
-  },
-  "tutorial": {
-    "title": "Panduan naik",
-    "subtitle": "Dasar singkat naik transum Jakarta. Bisa dibuka kapan saja dari bar atas.",
-    "openButton": "Buka panduan",
-    "closeButton": "Tutup panduan",
-    "navLabel": "Topik panduan",
-    "previous": "Sebelumnya",
-    "next": "Berikutnya",
-    "cardProgress": "{{current}} dari {{total}}",
-    "sections": {
-      "modes": "Moda",
-      "payment": "Pembayaran",
-      "mikrotrans": "Mikrotrans",
-      "directions": "Arah jalur"
-    },
-    "tapInOutRule": "Tap masuk dan keluar",
-    "footerNote": "Pemilihan kartu tidak masuk ke pencarian rute. Cek papan stasiun atau aplikasi resmi untuk tarif terbaru."
   },
   "report": {
     "title": "Laporkan kesalahan",
