@@ -231,70 +231,38 @@
   initial-value: 135deg;
 }
 
-/* Constrained organic aurora: keeps >= 50% coverage anchored over BOTH button zones
-   whenever neither endpoint is selected, drifting gently without leaving either side bare */
-@keyframes dipAuroraSky {
-  0% {
+/* Constrained organic 2-nozzle fog drift (transform only so opacity transitions never fight keyframes) */
+@keyframes dipFogDriftA {
+  0%, 100% {
     transform: translate(0px, 0px) scale(1);
-    opacity: 0.84;
   }
-  33% {
-    transform: translate(-22px, 12px) scale(1.09);
-    opacity: 1;
-  }
-  67% {
-    transform: translate(-10px, 18px) scale(0.97);
-    opacity: 0.78;
-  }
-  100% {
-    transform: translate(0px, 0px) scale(1);
-    opacity: 0.84;
+  50% {
+    transform: translate(10px, 4px) scale(1.06);
   }
 }
 
-@keyframes dipAuroraWarm {
-  0% {
+@keyframes dipFogDriftB {
+  0%, 100% {
     transform: translate(0px, 0px) scale(1.02);
-    opacity: 0.82;
   }
-  36% {
-    transform: translate(22px, -12px) scale(1.1);
-    opacity: 0.98;
-  }
-  71% {
-    transform: translate(10px, -16px) scale(0.97);
-    opacity: 0.76;
-  }
-  100% {
-    transform: translate(0px, 0px) scale(1.02);
-    opacity: 0.82;
+  50% {
+    transform: translate(-10px, -4px) scale(1.07);
   }
 }
 
-@keyframes dipAuroraIris {
-  0% {
-    transform: translate(-18px, 6px) scale(0.98);
-    opacity: 0.64;
-  }
-  47% {
-    transform: translate(20px, 12px) scale(1.08);
-    opacity: 0.9;
-  }
-  78% {
-    transform: translate(-6px, 4px) scale(1.01);
-    opacity: 0.72;
-  }
-  100% {
-    transform: translate(-18px, 6px) scale(0.98);
-    opacity: 0.64;
-  }
-}
-
-/* Continuous 4-state frosted-glass aurora spanning Current -> Target row */
+/* Harbour & Terracotta 2-nozzle fog capsule (Current -> Target)
+   Each side sprays two layered soft radial plumes inward. When a side is picked,
+   its color nozzle turns off and switches to billowing #fcfbf9 white fog — zero hard line. */
 .dip-aurora-host {
   position: relative;
   overflow: hidden;
   isolation: isolate;
+  --dip-fog-a1: rgba(235, 134, 102, 0.56);
+  --dip-fog-a2: rgba(244, 178, 148, 0.42);
+  --dip-fog-a3: rgba(250, 214, 194, 0.24);
+  --dip-fog-b1: rgba(74, 149, 196, 0.56);
+  --dip-fog-b2: rgba(132, 194, 224, 0.42);
+  --dip-fog-b3: rgba(188, 226, 240, 0.22);
 }
 
 .dip-aurora-field {
@@ -302,78 +270,77 @@
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  opacity: 1;
-  transition: opacity 650ms ease;
-}
-
-.dip-aurora-host[data-aurora-state="both"] .dip-aurora-field {
-  opacity: 0;
-}
-
-.dip-aurora-spec {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 3;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.46) 0%,
-    rgba(255, 255, 255, 0.06) 48%,
-    rgba(255, 255, 255, 0.2) 100%
-  );
 }
 
 .dip-aurora-orb {
   position: absolute;
+  pointer-events: none;
   border-radius: 999px;
-  filter: blur(22px);
+  filter: blur(18px);
   will-change: transform, opacity;
-  z-index: 1;
+  transition:
+    opacity 650ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.dip-aurora-sky {
-  width: 66%;
-  height: 165%;
-  right: -8%;
-  top: -40%;
+/* Desktop (sm+): Left nozzle = Terracotta (Current), Right nozzle = Harbour Blue (Target) */
+.dip-fog-a-1 {
+  width: 78%;
+  height: 220%;
+  left: -22%;
+  top: -58%;
   background: radial-gradient(
-    circle at 50% 50%,
-    rgba(56, 189, 248, 0.3) 0%,
-    rgba(52, 211, 153, 0.22) 54%,
+    ellipse 56% 58% at 50% 50%,
+    var(--dip-fog-a1) 0%,
+    var(--dip-fog-a2) 48%,
+    transparent 80%
+  );
+  animation: dipFogDriftA 8.5s ease-in-out infinite;
+}
+
+.dip-fog-a-2 {
+  width: 68%;
+  height: 195%;
+  left: -14%;
+  bottom: -56%;
+  background: radial-gradient(
+    ellipse 54% 54% at 50% 50%,
+    var(--dip-fog-a2) 0%,
+    var(--dip-fog-a3) 44%,
     transparent 78%
   );
-  animation: dipAuroraSky 9.7s ease-in-out infinite;
+  animation: dipFogDriftB 10.2s ease-in-out infinite;
 }
 
-.dip-aurora-warm {
-  width: 66%;
-  height: 165%;
-  left: -8%;
-  bottom: -40%;
+.dip-fog-b-1 {
+  width: 78%;
+  height: 220%;
+  right: -22%;
+  bottom: -58%;
   background: radial-gradient(
-    circle at 50% 50%,
-    rgba(251, 191, 36, 0.23) 0%,
-    rgba(251, 113, 133, 0.28) 50%,
+    ellipse 56% 58% at 50% 50%,
+    var(--dip-fog-b1) 0%,
+    var(--dip-fog-b2) 48%,
+    transparent 80%
+  );
+  animation: dipFogDriftB 9.1s ease-in-out infinite;
+}
+
+.dip-fog-b-2 {
+  width: 68%;
+  height: 195%;
+  right: -14%;
+  top: -56%;
+  background: radial-gradient(
+    ellipse 54% 54% at 50% 50%,
+    var(--dip-fog-b2) 0%,
+    var(--dip-fog-b3) 44%,
     transparent 78%
   );
-  animation: dipAuroraWarm 7.9s ease-in-out infinite;
+  animation: dipFogDriftA 11.4s ease-in-out infinite;
 }
 
-.dip-aurora-iris {
-  width: 64%;
-  height: 155%;
-  left: 18%;
-  top: -30%;
-  background: radial-gradient(
-    circle at 50% 50%,
-    rgba(129, 140, 248, 0.2) 0%,
-    rgba(103, 232, 249, 0.16) 52%,
-    transparent 78%
-  );
-  animation: dipAuroraIris 12.1s ease-in-out infinite;
-}
-
-/* Directional wide-feathered frosted fog: clears aurora softly from whichever side is picked */
+/* White fog spray plumes colliding softly into the opposite color mist */
 .dip-aurora-fog-left,
 .dip-aurora-fog-right {
   position: absolute;
@@ -381,43 +348,212 @@
   pointer-events: none;
   z-index: 2;
   opacity: 0;
-  transition:
-    opacity 650ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 650ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dip-aurora-fog-left {
-  background: linear-gradient(
-    90deg,
-    rgba(252, 251, 249, 0.99) 0%,
-    rgba(252, 251, 249, 0.96) 28%,
-    rgba(252, 251, 249, 0.72) 44%,
-    rgba(252, 251, 249, 0.22) 60%,
-    rgba(252, 251, 249, 0) 76%
-  );
-  transform: translateX(-18%);
+  background:
+    radial-gradient(
+      ellipse 68% 98% at 10% 26%,
+      #fcfbf9 0%,
+      #fcfbf9 52%,
+      rgba(252, 251, 249, 0.72) 72%,
+      rgba(252, 251, 249, 0) 100%
+    ),
+    radial-gradient(
+      ellipse 66% 96% at 12% 76%,
+      #fcfbf9 0%,
+      #fcfbf9 50%,
+      rgba(252, 251, 249, 0.68) 70%,
+      rgba(252, 251, 249, 0) 100%
+    ),
+    radial-gradient(
+      ellipse 58% 120% at 26% 50%,
+      rgba(252, 251, 249, 0.96) 0%,
+      rgba(252, 251, 249, 0.8) 50%,
+      rgba(252, 251, 249, 0.28) 78%,
+      rgba(252, 251, 249, 0) 100%
+    );
 }
 
 .dip-aurora-fog-right {
+  background:
+    radial-gradient(
+      ellipse 68% 98% at 90% 26%,
+      #fcfbf9 0%,
+      #fcfbf9 52%,
+      rgba(252, 251, 249, 0.72) 72%,
+      rgba(252, 251, 249, 0) 100%
+    ),
+    radial-gradient(
+      ellipse 66% 96% at 88% 76%,
+      #fcfbf9 0%,
+      #fcfbf9 50%,
+      rgba(252, 251, 249, 0.68) 70%,
+      rgba(252, 251, 249, 0) 100%
+    ),
+    radial-gradient(
+      ellipse 58% 120% at 74% 50%,
+      rgba(252, 251, 249, 0.96) 0%,
+      rgba(252, 251, 249, 0.8) 50%,
+      rgba(252, 251, 249, 0.28) 78%,
+      rgba(252, 251, 249, 0) 100%
+    );
+}
+
+/* Soft glass mist veil */
+.dip-aurora-spec {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
   background: linear-gradient(
-    270deg,
-    rgba(252, 251, 249, 0.99) 0%,
-    rgba(252, 251, 249, 0.96) 28%,
-    rgba(252, 251, 249, 0.72) 44%,
-    rgba(252, 251, 249, 0.22) 60%,
-    rgba(252, 251, 249, 0) 76%
+    180deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0) 50%,
+    rgba(255, 255, 255, 0.12) 100%
   );
-  transform: translateX(18%);
+}
+
+/* State transitions: picked nozzle stops spraying color and blasts billowing white fog */
+.dip-aurora-host[data-aurora-state="origin"] .dip-fog-a-1,
+.dip-aurora-host[data-aurora-state="origin"] .dip-fog-a-2 {
+  opacity: 0;
 }
 
 .dip-aurora-host[data-aurora-state="origin"] .dip-aurora-fog-left {
   opacity: 1;
-  transform: translateX(0%);
+}
+
+.dip-aurora-host[data-aurora-state="target"] .dip-fog-b-1,
+.dip-aurora-host[data-aurora-state="target"] .dip-fog-b-2 {
+  opacity: 0;
 }
 
 .dip-aurora-host[data-aurora-state="target"] .dip-aurora-fog-right {
   opacity: 1;
-  transform: translateX(0%);
+}
+
+.dip-aurora-host[data-aurora-state="both"] .dip-aurora-orb {
+  opacity: 0;
+}
+
+.dip-aurora-host[data-aurora-state="both"] .dip-aurora-fog-left,
+.dip-aurora-host[data-aurora-state="both"] .dip-aurora-fog-right {
+  opacity: 1;
+}
+
+/* Phone (<640px): Top nozzle = Terracotta (Current), Bottom nozzle = Harbour Blue (Target) */
+@media (max-width: 639px) {
+  .dip-fog-a-1 {
+    width: 118%;
+    height: 92%;
+    left: -24%;
+    top: -36%;
+    bottom: auto;
+    right: auto;
+    background: radial-gradient(
+      ellipse 56% 58% at 50% 50%,
+      var(--dip-fog-a1) 0%,
+      var(--dip-fog-a2) 48%,
+      transparent 82%
+    );
+  }
+
+  .dip-fog-a-2 {
+    width: 102%;
+    height: 84%;
+    right: -22%;
+    left: auto;
+    top: -34%;
+    bottom: auto;
+    background: radial-gradient(
+      ellipse 54% 56% at 50% 50%,
+      var(--dip-fog-a2) 0%,
+      var(--dip-fog-a3) 45%,
+      transparent 80%
+    );
+  }
+
+  .dip-fog-b-1 {
+    width: 118%;
+    height: 92%;
+    right: -24%;
+    left: auto;
+    bottom: -36%;
+    top: auto;
+    background: radial-gradient(
+      ellipse 56% 58% at 50% 50%,
+      var(--dip-fog-b1) 0%,
+      var(--dip-fog-b2) 48%,
+      transparent 82%
+    );
+  }
+
+  .dip-fog-b-2 {
+    width: 102%;
+    height: 84%;
+    left: -22%;
+    right: auto;
+    bottom: -34%;
+    top: auto;
+    background: radial-gradient(
+      ellipse 54% 56% at 50% 50%,
+      var(--dip-fog-b2) 0%,
+      var(--dip-fog-b3) 45%,
+      transparent 80%
+    );
+  }
+
+  .dip-aurora-fog-left {
+    background:
+      radial-gradient(
+        ellipse 96% 68% at 24% 8%,
+        #fcfbf9 0%,
+        #fcfbf9 52%,
+        rgba(252, 251, 249, 0.72) 70%,
+        rgba(252, 251, 249, 0) 98%
+      ),
+      radial-gradient(
+        ellipse 92% 66% at 76% 12%,
+        #fcfbf9 0%,
+        #fcfbf9 48%,
+        rgba(252, 251, 249, 0.68) 68%,
+        rgba(252, 251, 249, 0) 98%
+      ),
+      radial-gradient(
+        ellipse 118% 58% at 50% 24%,
+        rgba(252, 251, 249, 0.96) 0%,
+        rgba(252, 251, 249, 0.82) 48%,
+        rgba(252, 251, 249, 0.34) 76%,
+        rgba(252, 251, 249, 0) 100%
+      );
+  }
+
+  .dip-aurora-fog-right {
+    background:
+      radial-gradient(
+        ellipse 96% 68% at 24% 92%,
+        #fcfbf9 0%,
+        #fcfbf9 52%,
+        rgba(252, 251, 249, 0.72) 70%,
+        rgba(252, 251, 249, 0) 98%
+      ),
+      radial-gradient(
+        ellipse 92% 66% at 76% 88%,
+        #fcfbf9 0%,
+        #fcfbf9 48%,
+        rgba(252, 251, 249, 0.68) 68%,
+        rgba(252, 251, 249, 0) 98%
+      ),
+      radial-gradient(
+        ellipse 118% 58% at 50% 76%,
+        rgba(252, 251, 249, 0.96) 0%,
+        rgba(252, 251, 249, 0.82) 48%,
+        rgba(252, 251, 249, 0.34) 76%,
+        rgba(252, 251, 249, 0) 100%
+      );
+  }
 }
 
 /* Skip link for keyboard navigation */

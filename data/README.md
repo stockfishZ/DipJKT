@@ -9,6 +9,7 @@ Single-source-of-truth JSON datasets shared by **both** the Rust backend (`DATA_
 | `transit_network.json` | 2,683,693 B (~2.56 MiB) | `2.0.0` (`2026-12-29`) | **202** Core DKI Jakarta lines, **6,807** stops, **52** marked interchange stops (`isInterchange: true`; 1,742 stops serve >1 line), **5** `crowdedHubIds`, **70,032** HD road-snapped path vertices. |
 | `dipml_traffic.json` | 158,532 B (~154.8 KB) | `1.0.0` (`2026-12-29`) | Historical traffic delay factors for all **202** lines across **8** periods, normalized 7×24 `cityCurve`, **473** spatial grid cells (`0.015°`), **25** `ganjilGenapRoads`, and `cfdBox`. Built by [../scripts/README.md](../scripts/README.md). |
 | `places.json` | 19,565 B (~19.1 KB) | `1.0.0` | **54** curated Jakarta landmarks/hubs, **10** `featuredPlaceIds`, and **4** `quickTrips` (used for starter search alongside all 6,807 stops). |
+| `jakarta_kecamatan.json` | 13,101 B (~12.8 KB) | verified | **44** DKI Jakarta *kecamatan* ADM4 mappings (**42** mainland + **2** Kepulauan Seribu islands) powering hyperlocal BMKG fetches, strict DKI CAP alert filtering, and `POST /api/weather-votes` validation. |
 
 ## `transit_network.json` Breakdown
 

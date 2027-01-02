@@ -1,7 +1,7 @@
 # DipJKT — Product Requirements Document (PRD)
 
-**Status:** v1.1 (Updated to match shipped live app)
-**Last Updated:** 2026-12-30
+**Status:** v1.2 (Updated to match shipped live app)
+**Last Updated:** 2027-01-02
 **Scope:** Non-commercial portfolio / community project (`$0` free-only data & hosting)
 **Platform:** Mobile-first Web App / Installable PWA (`https://dipjkt.vercel.app`)
 **Coverage (v1):** Core DKI Jakarta (Central, South, West, East, North)
@@ -24,20 +24,17 @@ Navigating Jakarta's public transit (*transum*) is intimidating if you don't alr
 | Gap in Google Maps | What DipJKT Does Better |
 | :--- | :--- |
 | Doesn't blend Gojek/Grab with public transit in one route | Suggests *ojol + transit* bridge legs when a stop is too far to walk |
-| Treats every rider the same | Personalizes around walking limit, *ojol*/car comfort, budget, max transfers, and priority trip conditions (*Raining*, *Heavy bags*, *In a hurry*, *Avoid crowds*) |
+| Treats every rider the same | Personalizes around walking limit, *ojol*/car comfort, budget, max transfers, and priority trip conditions (*Heavy bags*, *In a hurry*, *Avoid crowds*) |
 | Can return dead ends or frustrating results on strict rules | Never returns a blank screen — ranks from **Best Matches** down to **Fallbacks**, labeling every relaxed rule |
 | Misses or poorly explains Mikrotrans (`JAK.*`) loops | Models 98 Mikrotrans lines (71 directional loops, Rp0) with curb-hail guidance |
-| Hides weather & flood trade-offs per stretch | Shows an auto-opened `LiveWeatherCard` and floating `RouteConditionsStrip` highlighting wet/stormy/flooded stretches and rail stretches above each leg |
-| Cluttered for quick decisions, yet daunting for beginners | Opens straight to a clean map planner, with an optional **Commute Tutorial** tucked in the header |
+| Hides weather & flood trade-offs per stretch | Shows an auto-opened `LiveWeatherCard` (with 1-tap weather confirmation/override) and level-baseline `RouteConditionsStrip` highlighting wet/stormy/flooded stretches above each leg |
+| Forces account walls or cluttered onboarding | Opens straight to a calm, label-free frosted map arrival screen leading into the full planner via **`Lets Dip! →`** (Tutorial tab removed) |
 
 ---
 
 ## 2. Target Audience
 
-DipJKT is built for **anyone** moving around Jakarta — locals who still find *transum* confusing, newcomers, students, tourists, and daily commuters alike:
-
-- **Default Experience (Quick Smart Planner):** Pick Current and Target locations, compare ranked routes at a glance with bold time and price ranges.
-- **Optional Beginner Help ("Commute Tutorial"):** One header button (never a forced popup) covering transit modes, how to pay (e-money, JakLingko, QR), and how to flag down a Mikrotrans safely.
+DipJKT is built for **anyone** moving around Jakarta — locals who still find *transum* confusing, newcomers, students, tourists, and daily commuters alike — keeping the interface simple enough to use without a separate tutorial screen.
 
 ---
 
@@ -50,13 +47,12 @@ DipJKT is built for **anyone** moving around Jakarta — locals who still find *
 | **Area Covered** | Core DKI Jakarta (Central, South, West, East, North) |
 | **Transit Modes** | MRT (1), LRT (2), core KRL (6), TransJakarta (95: 14 BRT 24h, 17 cross-corridor, 64 feeders), **plus** 98 Mikrotrans (`JAK.*`) lines at Rp0 |
 | **Traffic Model (DipML Path B)** | Historical congestion model from Zenodo v2 (`n>=1000`/`>=600`) + normalized TomTom 7×24 curve across 8 periods (rail stays immune) |
-| **Live Weather, Alerts & Floods** | 5-region BMKG ADM4 forecasts, BMKG CAP nowcast storm alerts, and PetaBencana flood zones filtered to the last **24 hours** |
-| **Gojek / Grab Legs** | Distance-based fare/time range + Gojek/Grab app handoff buttons to the transfer stop |
-| **Personalization UX** | Saved **Preferences** + 1-tap **Trip Conditions** that strictly take priority over softer preferences |
+| **Live Weather, Votes & Floods** | **44-kecamatan** BMKG ADM4 forecasts (42 mainland + 2 island), strict DKI-only CAP alerts, 24h-filtered PetaBencana floods, plus `$0` rider weather-vote confirmations (`30 min` TTL, `>=3` / `60%` community quorum) |
+| **Gojek / Grab Legs** | Distance-based fare/time range, GoCar/GrabCar preference on live/voted rain, and branded **Open in Gojek** / **Open in Grab** app handoff buttons |
+| **Personalization UX** | Saved **Preferences** (Two-Track icon) + 1-tap **Trip Conditions** (`Heavy bags`, `In a hurry`, `Avoid crowds`; `Raining` chip retired in favor of live/voted weather) |
 | **Strict Filter Fallback** | Ranks from Best Match down to Fallbacks and labels exactly which rule was relaxed |
-| **Payment Info** | Kept inside **Commute Tutorial** (no card selector cluttering route search) |
-| **Language** | Full English (`EN`) and Bahasa Indonesia (`ID`) toggle |
-| **Accounts** | No login required; preferences and recent trips stay on-device |
+| **Language** | Full English (`EN`) and Bahasa Indonesia (`ID`) toggle (`473/473` keys) |
+| **Accounts** | No login required; preferences, recent trips, and local weather votes stay on-device |
 | **Data Feedback** | Header **Report a Problem** button + route-attached reporting backed by SQLite / Turso |
 | **Tech Split** | **100% Rust** (`Axum`) backend & routing engine; **React 19 + MapLibre GL** frontend with parity offline fallback |
 | **Cost Constraint** | **$0 free-only** datasets and hosting (non-commercial) |
@@ -65,12 +61,12 @@ DipJKT is built for **anyone** moving around Jakarta — locals who still find *
 
 ## 4. Core User Experience & Screens
 
-### 4.1 Home Screen (Map-First Planner)
-- **Full-screen interactive Jakarta map** (OpenFreeMap + MapLibre GL, light/dark themes, mode legend, compact map-source info button).
-- **Single-pill header:** Brand logo on the left; `EN`/`ID`, Preferences, Commute Tutorial, and **Report a Problem** on the right.
+### 4.1 Calm Arrival Home & Map Planner
+- **Calm Arrival Home (`viewMode = 'home'`):** Opens over a frosted, label-free live MapLibre map displaying the brand mark, Current → Target capsule (`Where we at?` / `Where we dippin?`), and a **`Lets Dip! →`** button (stays on Home even after both pins are picked until tapped).
+- **Single-pill header:** Brand logo on the left; `EN`/`ID`, Preferences (Two-Track `Settings2` icon), and **Report a Problem** on the right. *(Tutorial tab removed.)*
 - **Side-by-side Current → Target capsule:** Guided aurora glow highlights whichever endpoint(s) still need picking. Searches 54 curated landmarks plus all 6,807 transit stops/halte (dropdown stays clean when empty), or drops pins directly on the map.
-- **Controls row:** Exact live Jakarta departure clock (`Wed, 30 Dec · HH:MM` / `Rab, 30 Des · HH:MM`, editable day/hour for DipML planning) and **Live Weather** glass pill opening the animated 5-region weather card (defaults to Central Jakarta, adjusts once both points are picked).
-- **1-tap Trip Condition switches:** `Raining`, `Heavy bags`, `In a hurry`, `Avoid crowds`.
+- **Controls row:** Exact live Jakarta departure clock (`WIB`, editable day/hour for DipML planning) and **Live Weather** glass pill opening the animated 44-kecamatan weather card (with **`Include rain delays`** toggle and **`"Is our weather accurate in {{area}}?"`** confirmation strip).
+- **1-tap Trip Condition switches:** `Heavy bags`, `In a hurry`, `Avoid crowds` (single row on `390px` phones; `Raining` chip retired).
 
 ### 4.2 Preferences Setup (Saved on Device)
 Sensible defaults work out of the box and can be edited anytime:
@@ -88,13 +84,11 @@ Grouped without ever returning a blank dead end:
 Each card emphasizes **Time** (largest, boldest `Plus Jakarta Sans` hero numeral) over **Price**, paired with side-profile squircle mode badges, walk distance, transfers, and match/rule badges.
 
 ### 4.4 Route Detail View
-- **Auto-opened compact `LiveWeatherCard`:** Animated sky/rain/storm/moon glass canvas showing origin/destination region weather (`Start | End` cross-fade), active storm warnings, and fresh (`<=24h`) flood reports — zero cluttered source tags.
-- **Floating `RouteConditionsStrip`:** Horizontal route line with floating icons and compact badges positioned directly above each stretch (icon-only bullet-nose icon for rail; numeric delays like `+11m`; collapses to `Clear & dry` when calm).
-- **Step-by-step instructions** with plain-English delay notes inside each affected leg, highlighted map path, Mikrotrans *"Hail along this side of the road"* notes, and Gojek/Grab handoff links.
+- **Auto-opened compact `LiveWeatherCard`:** Animated sky/rain/storm/moon glass canvas (with LRU cloud-deck cache) showing origin/destination *kecamatan* weather (`Start | End` cross-fade), active DKI-only storm warnings, fresh (`<=24h`) flood reports, **`Include rain delays`** toggle, and 3-state **`"Is our weather accurate in {{area}}?"`** confirmation strip (`Yes` / `Not right` → `Dry | Light rain | Heavy rain | Storm` → `Undo`).
+- **Inline Update Notice (3-tier pinning):** Voting keeps the user pinned on **Route Steps** without kicking them back or flashing blank — showing a slim inline banner beneath the weather card (`"Thanks — routes updated. Car now #1."` + `See options`, amber `"Turn on"` prompt when heavy rain is voted with rain delays OFF, or quiet green thank-you).
+- **Level-baseline `RouteConditionsStrip`:** Horizontal route line with floating icons and compact badges directly above each stretch (icon-only bullet-nose icon for rail; numeric delays like `+11m`; hides `"All dry"` when calm).
+- **Step-by-step instructions** with plain-English delay notes inside each affected leg, highlighted map path, Mikrotrans *"Hail along this side of the road"* notes, and branded **Open in Gojek** / **Open in Grab** handoff links.
 - **Report a Problem** pre-attaches the selected route when triggered from detail view.
-
-### 4.5 Commute Tutorial (Optional)
-Short bilingual visual cards covering modes (MRT/LRT/KRL/TransJakarta/Mikrotrans), paying (e-money, JakLingko, QR), flagging a Mikrotrans, and reading platform/direction signs.
 
 ---
 
@@ -110,7 +104,7 @@ Physical trip conditions (`Raining`, `Heavy bags`, etc.) **override softer saved
 - **8 time-of-day periods + normalized 7×24 curves:** Captures patterns like Wednesday evening peaks, Friday midday prayer dips, and busier Saturday late nights without storing proprietary raw speed tables.
 - **Rail stays immune:** MRT, LRT, and KRL avoid road congestion multipliers.
 - **Honest per-leg coverage:** **118** lines backed by strong road data (`road_data`), **71** `partial_road`, **4** East Jakarta `area_estimate` (`jak-16`, `jak-20`, `jak-22`, `jak-37`), and **9** `rail_immune`.
-- **Live weather/flood layer (when server fetches succeed):** 5-region BMKG conditions, CAP nowcast storm polygons/affected *kecamatan*, and PetaBencana flood zones (`last_updated` within 24 hours so stale polygons never stay stuck).
+- **Live weather/flood layer (when server fetches succeed):** 44-kecamatan BMKG conditions, DKI-only CAP nowcast storm polygons/affected *kecamatan*, rider weather-vote confirmations (`>=3` / `60%` quorum, `30 min` TTL), and PetaBencana flood zones (`last_updated` within 24 hours so stale polygons never stay stuck).
 
 ### Fallback Guarantee
 1. Routes passing all rules.
@@ -127,7 +121,7 @@ Physical trip conditions (`Raining`, `Heavy bags`, etc.) **override softer saved
 | OpenStreetMap / OpenFreeMap / Valhalla & OSRM | Basemap, 9 rail lines, HD road snapping (70,032 vertices) | Static road geometry |
 | Zenodo v2 Jakarta Traffic (ODbL 1.0) | Cleaned historical segment delays (Mar 2025 – Mar 2026) | **83.1%** TJ bus / **64.1%** Mikrotrans match (`<=100m`, length-weighted); East JKT blind spots |
 | TomTom Traffic Index 2025 Jakarta | Normalized dimensionless 7×24 ratios only | Shape reference, not live traffic |
-| BMKG Open Data & CAP Nowcast | 5-region weather + Jakarta storm alerts | Direct browser CORS blocked; full live fetch works via Rust server (Vercel) |
+| BMKG Open Data & CAP Nowcast | 44-kecamatan weather + DKI-only storm alerts | Direct browser CORS blocked; full live fetch works via Rust server (Vercel) |
 | PetaBencana.id | Jakarta flood zones (`admin=ID-JK`) | Filtered to `<=24h` freshness |
 
 In-app copy keeps time and fare values as **honest ranges**, never pretending to show live vehicle tracking or exact ride-hailing quotes.
@@ -151,7 +145,7 @@ In-app copy keeps time and fare values as **honest ranges**, never pretending to
 
 ## 8. Non-Functional Requirements
 
-- **Bilingual (`EN` / `ID`):** Full natural translation across UI, route notes, weather labels, tutorials, and fallback messages.
+- **Bilingual (`EN` / `ID`):** Full natural translation across UI, route notes, weather labels, notices, and fallback messages.
 - **Privacy & Zero Friction:** No signup/login; preferences & recent trips stay local.
 - **Mobile-first & Accessible:** One-handed layout tested down to 320px/390px, `prefers-reduced-motion` support on weather animations, clean caching for 4G networks.
 - **Honesty:** Ranges for ETAs, *ojol* fares, and Mikrotrans waits; transparent coverage notes.
@@ -169,7 +163,7 @@ In-app copy keeps time and fare values as **honest ranges**, never pretending to
 - Native iOS App Store / Google Play apps (PWA only).
 - Ads, subscriptions, paid APIs, or monetization.
 
-*(Historical time-of-day traffic modeling via DipML Path B and optional live BMKG/PetaBencana enrichment were promoted from the original v1.0 out-of-scope list and **shipped in v1.1**.)*
+*(Note: `data/jakarta_kecamatan.json` covers all 44 DKI Jakarta kecamatan; the 2 Kepulauan Seribu island districts are excluded from mainland transit/vote validation.)*
 
 ---
 
@@ -179,7 +173,7 @@ In-app copy keeps time and fare values as **honest ranges**, never pretending to
 | :--- | :--- | :--- |
 | **Frontend** | React 19 + Vite 8 + TypeScript + Tailwind CSS v4 + Framer Motion + react-i18next + vite-plugin-pwa | Installable bilingual PWA, planner UI, animated weather canvas, offline parity engine |
 | **Map** | MapLibre GL v6 + OpenFreeMap tiles | Crisp light/dark vector basemap with HD road-snapped lines |
-| **Backend & Routing** | **100% Rust** (`Axum` + `tokio` + `serde` + `reqwest`) | Single-binary API, in-memory routing + DipML engine, 5-region BMKG/CAP/PetaBencana cache |
+| **Backend & Routing** | **100% Rust** (`Axum` + `tokio` + `serde` + `reqwest`) | Single-binary API, in-memory routing + DipML engine, 44-kecamatan BMKG/CAP/PetaBencana cache, `POST /api/weather-votes` quorum |
 | **Report Storage** | Local SQLite (`rusqlite` WAL) / Cloud **Turso** (Hrana v2 HTTP pipeline) | Stores mistake reports without extra Rust crates |
 | **Primary Hosting** | **Vercel Hobby** (`sin1` Singapore, [Dockerfile.vercel](Dockerfile.vercel)) | Single-container full-stack app at `https://dipjkt.vercel.app` (auto-deploys from `main`) |
 | **Static Fallback** | **GitHub Pages** ([.github/workflows/pages.yml](.github/workflows/pages.yml)) | Client-side fallback at `https://stockfishz.github.io/DipJKT/` (`--base=/DipJKT/`) |
@@ -197,13 +191,15 @@ In-app copy keeps time and fare values as **honest ranges**, never pretending to
 
 ## 11. Shipped Milestones & Remaining Open Items
 
-### Shipped (v1.0 → v1.1)
-1. Core map-first PWA, bilingual `EN`/`ID`, preferences, 1-tap conditions, Commute Tutorial, Mistake Reports.
+### Shipped (v1.0 → v1.2)
+1. Core map-first PWA, bilingual `EN`/`ID`, preferences, 1-tap conditions, Mistake Reports.
 2. Full Core DKI network expansion (`202` lines, `6,807` stops, `70,032` HD road-snapped vertices).
-3. 100% Rust `Axum` backend with full Rust↔TS routing parity and Turso HTTP support.
+3. 100% Rust `Axum` backend with full Rust↔TS routing parity and Turso HTTP support (`71/71` tests).
 4. **DipML Path B** historical traffic model (`data/dipml_traffic.json`, `154.8 KB`) + departure clock/picker.
-5. **5-region BMKG weather**, **CAP nowcast storm alerts**, **24h-filtered PetaBencana floods**, animated `WeatherAtmosphere`, auto-opened `LiveWeatherCard`, floating `RouteConditionsStrip`, and condition-over-preference priority.
-6. Vercel single-container deployment (`sin1`) + PWA auto-update (`no-cache` app shell).
+5. **44-kecamatan BMKG weather** (`data/jakarta_kecamatan.json`), **strict DKI-only CAP alerts**, **24h-filtered PetaBencana floods**, animated `WeatherAtmosphere` (with LRU cache), auto-opened `LiveWeatherCard`, level-baseline `RouteConditionsStrip`, condition-over-preference priority, GoCar/GrabCar preference on live/voted rain, and branded Gojek/Grab handoff buttons.
+6. **Calm Arrival Home** (`Lets Dip! →` gated FLIP morph over label-free frosted map).
+7. **Weather confirmation & `$0` voting backend** (`POST /api/weather-votes`, `30 min` TTL, `>=3`/`60%` quorum, `floodZones` decoupled from `dry` votes & toggle), 3-tier **Route Steps** pinning + inline notice, **`"Include rain delays"`**, **Two-Track `Settings2` Prefs icon**, retired `Raining` chip, and removed Tutorial tab *(3D Sculta tutorial prototypes retained strictly locally in gitignored `_prototypes/tutorial-3d/`)*.
+8. Vercel single-container deployment (`sin1`) + PWA auto-update (`no-cache` app shell).
 
 ### Open Items
 - **`[UNSOLVED]` Full street/*gang* place search** (Section 10).

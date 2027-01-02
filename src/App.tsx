@@ -2,8 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  ArrowDown,
   ArrowLeftRight,
   ArrowRight,
+  ArrowUpDown,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -2206,7 +2208,7 @@ export default function App() {
       {isOffline && !isHome && (
         <div
           role="status"
-          className="fixed left-1/2 top-[174px] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-warn/30 bg-warn-bg px-3.5 py-1.5 text-[12px] font-semibold text-warn lg:top-4"
+          className="fixed left-1/2 top-[calc(214px+max(10px,var(--safe-top)))] z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-warn/30 bg-warn-bg px-3.5 py-1.5 text-[12px] font-semibold text-warn sm:top-[174px] lg:top-4"
           style={{ boxShadow: 'var(--shadow-float)' }}
         >
           <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -2409,24 +2411,25 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Row 2: Continuous glass aurora pane — NO vertical lines around arrow, full black text */}
+                    {/* Row 2: Continuous glass aurora pane — stacked top/bottom on phones (<640px), side-by-side on sm+ */}
                     <div
                       ref={capsuleRef}
                       data-aurora-state={auroraState}
-                      className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch rounded-b-[19px] border-t border-line bg-card/92"
+                      className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto] items-stretch rounded-b-[19px] border-t border-line bg-card/92 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
                     >
                       <div className="dip-aurora-field" aria-hidden="true">
-                        <span className="dip-aurora-orb dip-aurora-sky" />
-                        <span className="dip-aurora-orb dip-aurora-warm" />
-                        <span className="dip-aurora-orb dip-aurora-iris" />
+                        <span className="dip-aurora-orb dip-fog-a-1" />
+                        <span className="dip-aurora-orb dip-fog-a-2" />
+                        <span className="dip-aurora-orb dip-fog-b-1" />
+                        <span className="dip-aurora-orb dip-fog-b-2" />
                       </div>
                       <div className="dip-aurora-fog-left" aria-hidden="true" />
                       <div className="dip-aurora-fog-right" aria-hidden="true" />
                       <div className="dip-aurora-spec" aria-hidden="true" />
 
-                      {/* LEFT: Current location */}
+                      {/* TOP (phone) / LEFT (sm+): Current location */}
                       <div
-                        className={`relative z-10 flex min-h-[58px] min-w-0 items-center rounded-bl-[19px] transition-colors duration-150 ${
+                        className={`relative z-10 col-start-1 row-start-1 flex min-h-[52px] min-w-0 items-center transition-colors duration-150 sm:min-h-[58px] sm:rounded-bl-[19px] ${
                           pinDropTarget === 'origin'
                             ? 'bg-accent/10 ring-2 ring-inset ring-accent'
                             : ''
@@ -2443,7 +2446,7 @@ export default function App() {
                               ? `${t('search.originLabel')}: ${origin.label}`
                               : t('search.originPlaceholder')
                           }
-                          className="flex min-h-[58px] min-w-0 flex-1 flex-col justify-center rounded-bl-[19px] pl-3 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06]"
+                          className="flex min-h-[52px] min-w-0 flex-1 flex-col justify-center pl-3 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06] sm:min-h-[58px] sm:rounded-bl-[19px]"
                         >
                           <span className="flex min-w-0 items-center gap-1">
                             <span
@@ -2474,7 +2477,7 @@ export default function App() {
                           onClick={() =>
                             handleStartPinDrop(pinDropTarget === 'origin' ? null : 'origin')
                           }
-                          className={`mr-0.5 inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[12px] transition-colors ${
+                          className={`mr-1.5 inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[12px] transition-colors sm:mr-0.5 ${
                             pinDropTarget === 'origin'
                               ? 'bg-accent text-accent-ink'
                               : 'text-black/80 hover:bg-black/[0.05] hover:text-black'
@@ -2484,28 +2487,30 @@ export default function App() {
                         </button>
                       </div>
 
-                      {/* CENTER: Clean open arrow or Swap — ZERO vertical border lines */}
+                      {/* Open arrow or Swap — right column spanning both rows on phone, center on sm+ (ZERO divider lines) */}
                       {bothSet ? (
                         <button
                           type="button"
                           onClick={handleSwapEndpoints}
                           aria-label={t('search.swapStops')}
-                          className="relative z-10 flex w-[44px] shrink-0 items-center justify-center text-black/80 transition-colors hover:bg-black/[0.04] hover:text-black active:scale-[0.96]"
+                          className="relative z-10 col-start-2 row-span-2 row-start-1 flex w-[44px] shrink-0 items-center justify-center text-black/80 transition-colors hover:bg-black/[0.04] hover:text-black active:scale-[0.96] sm:row-span-1"
                         >
-                          <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          <ArrowUpDown className="h-4 w-4 sm:hidden" aria-hidden="true" />
+                          <ArrowLeftRight className="hidden h-3.5 w-3.5 sm:block" aria-hidden="true" />
                         </button>
                       ) : (
                         <div
-                          className="relative z-10 flex w-[22px] shrink-0 items-center justify-center text-black/80"
+                          className="relative z-10 col-start-2 row-span-2 row-start-1 flex w-[44px] shrink-0 items-center justify-center text-black/80 sm:row-span-1 sm:w-[22px]"
                           aria-hidden="true"
                         >
-                          <ArrowRight className="h-3.5 w-3.5" />
+                          <ArrowDown className="h-3.5 w-3.5 sm:hidden" />
+                          <ArrowRight className="hidden h-3.5 w-3.5 sm:block" />
                         </div>
                       )}
 
-                      {/* RIGHT: Target location */}
+                      {/* BOTTOM (phone) / RIGHT (sm+): Target location */}
                       <div
-                        className={`relative z-10 flex min-h-[58px] min-w-0 items-center rounded-br-[19px] transition-colors duration-150 ${
+                        className={`relative z-10 col-start-1 row-start-2 flex min-h-[52px] min-w-0 items-center rounded-bl-[19px] transition-colors duration-150 sm:col-start-3 sm:row-start-1 sm:min-h-[58px] sm:rounded-bl-none sm:rounded-br-[19px] ${
                           pinDropTarget === 'destination'
                             ? 'bg-accent/10 ring-2 ring-inset ring-accent'
                             : ''
@@ -2522,7 +2527,7 @@ export default function App() {
                               ? `${t('search.destinationLabel')}: ${destination.label}`
                               : t('search.destinationPlaceholder')
                           }
-                          className="flex min-h-[58px] min-w-0 flex-1 flex-col justify-center pl-2 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06]"
+                          className="flex min-h-[52px] min-w-0 flex-1 flex-col justify-center pl-3 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06] sm:min-h-[58px] sm:pl-2"
                         >
                           <span className="flex min-w-0 items-center gap-1">
                             <span
@@ -2555,7 +2560,7 @@ export default function App() {
                               pinDropTarget === 'destination' ? null : 'destination',
                             )
                           }
-                          className={`mr-0.5 inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[12px] transition-colors ${
+                          className={`mr-1.5 inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[12px] transition-colors sm:mr-0.5 ${
                             pinDropTarget === 'destination'
                               ? 'bg-accent text-accent-ink'
                               : 'text-black/80 hover:bg-black/[0.05] hover:text-black'
@@ -2854,7 +2859,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-            className="fixed left-1/2 top-[174px] z-[60] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-full bg-ink px-4 py-2 text-[12.5px] font-semibold text-card lg:left-auto lg:right-3.5 lg:top-[76px] lg:translate-x-0"
+            className="fixed left-1/2 top-[calc(214px+max(10px,var(--safe-top)))] z-[60] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-full bg-ink px-4 py-2 text-[12.5px] font-semibold text-card sm:top-[174px] lg:left-auto lg:right-3.5 lg:top-[76px] lg:translate-x-0"
             style={{ boxShadow: 'var(--shadow-panel)' }}
           >
             {toast}

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeftRight,
+  ArrowUpDown,
   Loader2,
   LocateFixed,
   MapPinned,
@@ -262,24 +263,25 @@ export function SearchBar({
 
   return (
     <div ref={wrapperRef} className="relative flex flex-col gap-2 overflow-visible">
-      {/* Continuous 4-state frosted glass aurora spanning Current (LEFT) -> Target (RIGHT), no inner lines */}
+      {/* Continuous 4-state frosted glass aurora: stacked top/bottom on phones (<640px), side-by-side on sm+ */}
       <div
         ref={capsuleRef}
         data-aurora-state={auroraState}
-        className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch rounded-[14px] border border-line bg-card/95"
+        className="dip-aurora-host grid grid-cols-[minmax(0,1fr)_auto] items-stretch rounded-[14px] border border-line bg-card/95 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
       >
         <div className="dip-aurora-field" aria-hidden="true">
-          <span className="dip-aurora-orb dip-aurora-sky" />
-          <span className="dip-aurora-orb dip-aurora-warm" />
-          <span className="dip-aurora-orb dip-aurora-iris" />
+          <span className="dip-aurora-orb dip-fog-a-1" />
+          <span className="dip-aurora-orb dip-fog-a-2" />
+          <span className="dip-aurora-orb dip-fog-b-1" />
+          <span className="dip-aurora-orb dip-fog-b-2" />
         </div>
         <div className="dip-aurora-fog-left" aria-hidden="true" />
         <div className="dip-aurora-fog-right" aria-hidden="true" />
         <div className="dip-aurora-spec" aria-hidden="true" />
 
-        {/* LEFT: Current location */}
+        {/* TOP (phone) / LEFT (sm+): Current location */}
         <div
-          className={`relative z-10 flex min-w-0 flex-col rounded-l-[13px] px-3 pb-1.5 pt-2 transition-colors duration-150 ${
+          className={`relative z-10 col-start-1 row-start-1 flex min-w-0 flex-col rounded-tl-[13px] px-3 pb-1.5 pt-2 transition-colors duration-150 sm:rounded-l-[13px] ${
             pinDropTarget === 'origin'
               ? 'bg-accent/10 ring-2 ring-inset ring-accent'
               : ''
@@ -298,7 +300,7 @@ export function SearchBar({
               <span className="min-[361px]:hidden">{t('search.originShort')}</span>
             </label>
           </div>
-          <div className="flex min-h-[38px] items-center gap-0.5">
+          <div className="flex min-h-[44px] items-center gap-0.5 lg:min-h-[38px]">
             <input
               ref={originInputRef}
               id={originInputId}
@@ -332,8 +334,8 @@ export function SearchBar({
           </div>
         </div>
 
-        {/* CENTER: Open Swap button — ZERO vertical divider lines */}
-        <div className="relative z-10 flex shrink-0 items-center justify-center px-0.5">
+        {/* Open Swap button — right column spanning both rows on phone, center on sm+ (ZERO divider lines) */}
+        <div className="relative z-10 col-start-2 row-span-2 row-start-1 flex shrink-0 items-center justify-center px-1 sm:row-span-1 sm:px-0.5">
           <button
             type="button"
             onClick={onSwap}
@@ -341,13 +343,14 @@ export function SearchBar({
             title={t('search.swapStops')}
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-black/80 transition-colors duration-150 hover:bg-black/[0.05] hover:text-black active:scale-[0.95] lg:min-h-[34px] lg:min-w-[34px]"
           >
-            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowUpDown className="h-4 w-4 sm:hidden" aria-hidden="true" />
+            <ArrowLeftRight className="hidden h-3.5 w-3.5 sm:block" aria-hidden="true" />
           </button>
         </div>
 
-        {/* RIGHT: Target location */}
+        {/* BOTTOM (phone) / RIGHT (sm+): Target location */}
         <div
-          className={`relative z-10 flex min-w-0 flex-col rounded-r-[13px] px-3 pb-1.5 pt-2 transition-colors duration-150 ${
+          className={`relative z-10 col-start-1 row-start-2 flex min-w-0 flex-col rounded-bl-[13px] px-3 pb-2 pt-1.5 transition-colors duration-150 sm:col-start-3 sm:row-start-1 sm:rounded-bl-none sm:rounded-r-[13px] sm:pb-1.5 sm:pt-2 ${
             pinDropTarget === 'destination'
               ? 'bg-accent/10 ring-2 ring-inset ring-accent'
               : ''
@@ -366,7 +369,7 @@ export function SearchBar({
               <span className="min-[361px]:hidden">{t('search.destinationShort')}</span>
             </label>
           </div>
-          <div className="flex min-h-[38px] items-center gap-0.5">
+          <div className="flex min-h-[44px] items-center gap-0.5 lg:min-h-[38px]">
             <input
               ref={destInputRef}
               id={destInputId}
