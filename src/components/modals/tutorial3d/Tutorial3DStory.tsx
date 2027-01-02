@@ -104,6 +104,8 @@ export interface Tutorial3DStoryProps {
 export default function Tutorial3DStory({ lang }: Tutorial3DStoryProps) {
   const { t } = useTranslation();
   const driverRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const stickyRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -663,8 +665,16 @@ export default function Tutorial3DStory({ lang }: Tutorial3DStoryProps) {
     };
 
     const resize = () => {
+      // Lock track & sticky stage to exact driver pixel height so scrolling ALWAYS works inside flex modals
+      const dh = Math.max(320, driver.clientHeight);
+      if (trackRef.current) {
+        trackRef.current.style.height = `${Math.round(dh * 4.8)}px`;
+      }
+      if (stickyRef.current) {
+        stickyRef.current.style.height = `${dh}px`;
+      }
       const w = stageEl.clientWidth || 390;
-      const h = stageEl.clientHeight || 360;
+      const h = stageEl.clientHeight || 260;
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.fov =
@@ -674,6 +684,7 @@ export default function Tutorial3DStory({ lang }: Tutorial3DStoryProps) {
       camera.updateProjectionMatrix();
     };
     const ro = new ResizeObserver(resize);
+    ro.observe(driver);
     ro.observe(stageEl);
     resize();
 
@@ -1091,12 +1102,16 @@ export default function Tutorial3DStory({ lang }: Tutorial3DStoryProps) {
   return (
     <div
       ref={driverRef}
-      className="no-scrollbar relative h-[70dvh] min-h-[520px] flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-[#f2f0eb]"
+      className="no-scrollbar relative min-h-0 flex-1 touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain bg-[#f2f0eb]"
     >
-      <div className="relative h-[520%]">
-        <div className="sticky top-0 flex h-[calc(100%/5.2)] flex-col bg-[#f2f0eb]">
+      <div ref={trackRef} className="relative" style={{ height: '2800px' }}>
+        <div
+          ref={stickyRef}
+          className="sticky top-0 flex flex-col bg-[#f2f0eb]"
+          style={{ height: '580px' }}
+        >
           {/* Open seamless 3D stage (same #f2f0eb surface as text below) */}
-          <div ref={stageRef} className="relative min-h-[260px] flex-[1_1_58%] overflow-hidden bg-[#f2f0eb]">
+          <div ref={stageRef} className="relative min-h-[220px] flex-1 overflow-hidden bg-[#f2f0eb]">
             <canvas ref={canvasRef} className="block h-full w-full" />
 
             {/* Soft bottom safety feather */}

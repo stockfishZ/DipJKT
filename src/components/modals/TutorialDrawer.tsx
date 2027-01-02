@@ -172,8 +172,10 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 20, opacity: 0 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className={`relative flex max-h-[90dvh] w-full max-w-[660px] flex-col overflow-hidden rounded-t-[20px] border border-line text-ink lg:rounded-[20px] ${
-              viewMode === 'story' ? 'bg-[#f2f0eb]' : 'bg-card'
+            className={`relative flex w-full max-w-[660px] flex-col overflow-hidden rounded-t-[20px] border border-line text-ink lg:rounded-[20px] ${
+              viewMode === 'story'
+                ? 'h-[86dvh] max-h-[760px] min-h-0 bg-[#f2f0eb]'
+                : 'max-h-[90dvh] bg-card'
             }`}
             style={{
               boxShadow: 'var(--shadow-panel)',
@@ -245,7 +247,7 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
             {viewMode === 'story' ? (
               <Suspense
                 fallback={
-                  <div className="flex h-[70dvh] min-h-[520px] items-center justify-center bg-[#f2f0eb] text-[13px] font-bold text-muted">
+                  <div className="flex min-h-0 flex-1 items-center justify-center bg-[#f2f0eb] text-[13px] font-bold text-muted">
                     {t('tutorial.loading3d')}
                   </div>
                 }
