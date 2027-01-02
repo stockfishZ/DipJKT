@@ -67,7 +67,12 @@ export type PlaceCategory =
   | 'campus'
   | 'office'
   | 'landmark'
-  | 'neighborhood';
+  | 'neighborhood'
+  | 'kecamatan'
+  | 'kelurahan'
+  | 'street'
+  | 'alley'
+  | 'poi';
 
 export interface Place {
   id: string;
@@ -76,6 +81,8 @@ export interface Place {
   category: PlaceCategory;
   district: string;
   coord: Coord;
+  subArea?: string;
+  source?: string;
 }
 
 export interface Preferences {
@@ -459,6 +466,8 @@ export interface HealthResponse {
   placeCount: number;
   reportCount: number;
   jakartaHour: number;
+  placesCount?: number;
+  placesSource?: string;
 }
 
 export interface TransitNetworkPayload {
@@ -479,8 +488,13 @@ export interface PlacesPayload {
 export interface PlaceSearchResponse {
   query: string;
   results: Place[];
-  source: 'curated-starter-v1' | (string & {});
+  source:
+    | 'curated-starter-v1'
+    | 'curated-layer1-v2'
+    | 'jakarta-fts5-v1'
+    | (string & {});
   unsolvedNotice: boolean;
+  totalCount?: number;
 }
 
 export interface ReportCreateRequest {

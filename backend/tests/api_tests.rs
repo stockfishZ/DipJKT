@@ -120,6 +120,8 @@ async fn health_network_and_places_endpoints() {
     assert_eq!(health["lineCount"], 202);
     assert_eq!(health["placeCount"], 54);
     assert_eq!(health["reportCount"], 0);
+    assert_eq!(health["placesSource"], "curated-layer1-v2");
+    assert!(health.get("placesCount").is_none());
     assert!(health["jakartaHour"].as_u64().expect("jakartaHour") <= 23);
 
     let (status, headers, network) =
@@ -173,7 +175,7 @@ async fn place_search_aliases_typos_and_limit_clamping() {
         let uri = format!("/api/places/search?q={q}");
         let (status, _, body) = send_json(app.clone(), Method::GET, &uri, None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["source"], "curated-starter-v1");
+        assert_eq!(body["source"], "curated-layer1-v2");
         assert_eq!(body["unsolvedNotice"], true);
         let results = body["results"].as_array().expect("results array");
         assert!(
@@ -195,7 +197,7 @@ async fn place_search_aliases_typos_and_limit_clamping() {
     let (status, _, empty) =
         send_json(app.clone(), Method::GET, "/api/places/search?q=", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(empty["results"].as_array().expect("results").len(), 8);
+    assert_eq!(empty["results"].as_array().expect("results").len(), 10);
 
     let (status, _, max_clamped) = send_json(
         app.clone(),
@@ -224,6 +226,270 @@ async fn place_search_aliases_typos_and_limit_clamping() {
         send_json(app, Method::GET, "/api/places/search?q=GI&limit=abc", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(bad_limit["code"], "invalidQuery");
+}
+
+#[tokio::test]
+async fn place_search_layer1_expansions_and_hybrid_fts5_endpoint() {
+    use dipjkt_backend::places::{CuratedPlaceGeocoder, HybridPlaceGeocoder};
+    use rusqlite::{params, Connection};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (base_state, _) = test_state(&dir.path().join("dipjkt.db"), None);
+    let layer1_app = build_app(base_state.clone());
+
+    // Layer 1 upgrades: Sbr./SMAN 49, kecamatan, Damerau-Levenshtein, district EN/ID
+    for (uri, expected_name) in [
+        ("/api/places/search?q=sman%2049", "SMAN 49"),
+        ("/api/places/search?q=sbr%20sman%2049", "Sbr. SMAN 49"),
+        ("/api/places/search?q=seberang%20sman%2049", "Sbr. SMAN 49"),
+        ("/api/places/search?q=across%20sman%2049", "Sbr. SMAN 49"),
+        ("/api/places/search?q=sman%2049%20jaksel", "SMAN 49"),
+        ("/api/places/search?q=jagakarsa", "Jagakarsa"),
+        ("/api/places/search?q=moans", "Monumen Nasional (Monas)"),
+        ("/api/places/search?q=grand%20indonseia", "Grand Indonesia"),
+        ("/api/places/search?q=st%20tebet", "Stasiun Tebet"),
+        ("/api/places/search?q=ps%20minggu", "Pasar Minggu"),
+        ("/api/places/search?q=tj%20priok", "Tanjung Priok"),
+    ] {
+        let (status, _, body) = send_json(layer1_app.clone(), Method::GET, uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(body["source"], "curated-layer1-v2");
+        assert_eq!(body["unsolvedNotice"], true);
+        let first_name = body["results"][0]["name"].as_str().expect("first name");
+        assert_eq!(first_name, expected_name, "uri={uri}, body={body}");
+    }
+
+    let (_, _, bundaran_body) = send_json(
+        layer1_app.clone(),
+        Method::GET,
+        "/api/places/search?q=bundran%20hi",
+        None,
+    )
+    .await;
+    assert!(
+        bundaran_body["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .any(|p| p["name"]
+                .as_str()
+                .is_some_and(|n| n.contains("Bundaran HI"))
+                || p["aliases"].as_array().is_some_and(|al| al.iter().any(|a| a
+                    .as_str()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("bundaran hi"))))),
+        "bundran hi body={bundaran_body}"
+    );
+
+    let (_, _, jagakarsa_body) = send_json(
+        layer1_app,
+        Method::GET,
+        "/api/places/search?q=jagakarsa",
+        None,
+    )
+    .await;
+    assert_eq!(jagakarsa_body["results"][0]["category"], "kecamatan");
+
+    // Temporary real FTS5 SQLite fixture DB
+    let fts_path = dir.path().join("jakarta_places.db");
+    {
+        let conn = Connection::open(&fts_path).expect("create fts fixture");
+        conn.execute_batch(
+            "CREATE TABLE places_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE places (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 norm_name TEXT NOT NULL,
+                 category TEXT NOT NULL,
+                 district TEXT NOT NULL,
+                 sub_area TEXT NOT NULL DEFAULT '',
+                 lat REAL NOT NULL,
+                 lng REAL NOT NULL,
+                 priority INTEGER NOT NULL,
+                 source TEXT NOT NULL,
+                 aliases TEXT NOT NULL DEFAULT ''
+             );
+             CREATE VIRTUAL TABLE places_fts USING fts5(
+                 norm_name, aliases, sub_area, district_search,
+                 content='', tokenize='unicode61 remove_diacritics 2'
+             );
+             INSERT INTO places_meta (key, value) VALUES
+                 ('version', 'jakarta-fts5-v1'),
+                 ('total_count', '4');",
+        )
+        .expect("fts schema");
+        struct FixtureRow {
+            id: &'static str,
+            name: &'static str,
+            norm_name: &'static str,
+            category: &'static str,
+            district: &'static str,
+            sub_area: &'static str,
+            lat: f64,
+            lng: f64,
+            priority: i64,
+            source: &'static str,
+            aliases: &'static str,
+            district_search: &'static str,
+        }
+
+        let rows = [
+            FixtureRow {
+                id: "osm-jl-kemanggisan",
+                name: "Jalan Kemanggisan Utama",
+                norm_name: "jalan kemanggisan utama",
+                category: "street",
+                district: "West Jakarta",
+                sub_area: "Palmerah",
+                lat: -6.1912,
+                lng: 106.7918,
+                priority: 40,
+                source: "osm",
+                aliases: "jalan jl jln",
+                district_search: "west jakarta jakarta barat jakbar",
+            },
+            FixtureRow {
+                id: "osm-gg-kancil",
+                name: "Gang Kancil",
+                norm_name: "gang kancil",
+                category: "alley",
+                district: "Central Jakarta",
+                sub_area: "Menteng",
+                lat: -6.1995,
+                lng: 106.8321,
+                priority: 26,
+                source: "osm",
+                aliases: "gang gg",
+                district_search: "central jakarta jakarta pusat jakpus",
+            },
+            FixtureRow {
+                id: "ov-kopi-test",
+                name: "Kopi Aroma Senopati",
+                norm_name: "kopi aroma senopati",
+                category: "poi",
+                district: "South Jakarta",
+                sub_area: "Kebayoran Baru",
+                lat: -6.2305,
+                lng: 106.8112,
+                priority: 50,
+                source: "overture",
+                aliases: "cafe kafe kopi coffee",
+                district_search: "south jakarta jakarta selatan jaksel",
+            },
+            FixtureRow {
+                id: "osm-sman49-dup",
+                name: "SMAN 49",
+                norm_name: "sman 49",
+                category: "poi",
+                district: "South Jakarta",
+                sub_area: "Jagakarsa",
+                lat: -6.3247,
+                lng: 106.8198,
+                priority: 62,
+                source: "osm",
+                aliases: "sman sma negeri sekolah",
+                district_search: "south jakarta jakarta selatan jaksel",
+            },
+        ];
+        for row in rows {
+            conn.execute(
+                "INSERT INTO places (id, name, norm_name, category, district, sub_area, lat, lng, priority, source, aliases)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    row.id,
+                    row.name,
+                    row.norm_name,
+                    row.category,
+                    row.district,
+                    row.sub_area,
+                    row.lat,
+                    row.lng,
+                    row.priority,
+                    row.source,
+                    row.aliases
+                ],
+            )
+            .expect("insert place");
+            let rowid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO places_fts (rowid, norm_name, aliases, sub_area, district_search)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    rowid,
+                    row.norm_name,
+                    row.aliases,
+                    row.sub_area.to_ascii_lowercase(),
+                    row.district_search
+                ],
+            )
+            .expect("insert fts");
+        }
+    }
+
+    let layer1 = CuratedPlaceGeocoder::from_places_network_and_kecamatan(
+        &base_state.places,
+        &base_state.network,
+        &base_state.kecamatan,
+    );
+    let hybrid = Arc::new(HybridPlaceGeocoder::open(layer1, &fts_path).expect("open hybrid"));
+    let hybrid_app = build_app(base_state.with_geocoder(hybrid));
+
+    let (status, _, health) = send_json(hybrid_app.clone(), Method::GET, "/api/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health["placesSource"], "jakarta-fts5-v1");
+    assert_eq!(health["placesCount"], 4);
+
+    let (status, _, street) = send_json(
+        hybrid_app.clone(),
+        Method::GET,
+        "/api/places/search?q=jln%20kemanggisan",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(street["source"], "jakarta-fts5-v1");
+    assert_eq!(street["unsolvedNotice"], false);
+    assert_eq!(street["totalCount"], 4);
+    let jl_hit = street["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .find(|p| p["id"] == "osm-jl-kemanggisan")
+        .expect("expected Layer 2 osm-jl-kemanggisan");
+    assert_eq!(jl_hit["category"], "street");
+    assert_eq!(jl_hit["subArea"], "Palmerah");
+    assert_eq!(jl_hit["source"], "osm");
+
+    let (status, _, sman49) = send_json(
+        hybrid_app.clone(),
+        Method::GET,
+        "/api/places/search?q=sman%2049",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(sman49["results"][0]["id"], "stop-mik-b05268p");
+    assert!(sman49["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .any(|p| p["name"] == "Sbr. SMAN 49"));
+
+    // Special-char / FTS5 injection safety over HTTP
+    for raw_q in [
+        "",
+        "%20%20",
+        "%27",
+        "%22%20OR%201%3D1",
+        "NEAR(a%20b)",
+        "test*---",
+        "(((",
+        "%F0%9F%8D%9C",
+    ] {
+        let uri = format!("/api/places/search?q={raw_q}");
+        let (status, _, body) = send_json(hybrid_app.clone(), Method::GET, &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "failed on uri={uri}, body={body}");
+        assert_eq!(body["source"], "jakarta-fts5-v1");
+    }
 }
 
 #[tokio::test]

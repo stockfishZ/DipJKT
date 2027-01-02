@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -10,7 +10,11 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { searchPlaces } from '../../data/places';
+import {
+  formatDistrictLabel,
+  formatPlaceDisplayName,
+  searchPlaces,
+} from '../../data/places';
 import { ApiClientError, searchPlacesApi } from '../../lib/api';
 import type { RecentTrip } from '../../lib/storage';
 import type { Place, RouteEndpoint } from '../../types';
@@ -46,6 +50,8 @@ export interface SearchBarProps {
   capsuleRef?: React.Ref<HTMLDivElement>;
 }
 
+const SEARCH_LIMIT = 10;
+
 export function SearchBar({
   origin,
   destination,
@@ -68,33 +74,46 @@ export function SearchBar({
   capsuleRef,
 }: SearchBarProps) {
   const isHome = variant === 'home';
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang = i18n.language?.toLowerCase().startsWith('id') ? 'id' : 'en';
   const originInputId = useId();
   const destInputId = useId();
+  const listboxId = useId();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const originInputRef = useRef<HTMLInputElement | null>(null);
   const destInputRef = useRef<HTMLInputElement | null>(null);
+  const optionRefs = useRef<Array<HTMLLIElement | null>>([]);
+  const dropdownHeaderRef = useRef<HTMLDivElement | null>(null);
+
+  const originDisplayLabel = origin ? formatPlaceDisplayName(origin.label, lang) : '';
+  const destDisplayLabel = destination ? formatPlaceDisplayName(destination.label, lang) : '';
 
   const [activeField, setActiveField] = useState<'origin' | 'destination' | null>(null);
-  const [originQuery, setOriginQuery] = useState(origin?.label ?? '');
-  const [destQuery, setDestQuery] = useState(destination?.label ?? '');
+  const [originQuery, setOriginQuery] = useState(originDisplayLabel);
+  const [destQuery, setDestQuery] = useState(destDisplayLabel);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [remoteResult, setRemoteResult] = useState<{ query: string; places: Place[] } | null>(null);
+  const [homeDropdownLayout, setHomeDropdownLayout] = useState<{
+    openUpward: boolean;
+    maxListHeight: number;
+  }>({ openUpward: false, maxListHeight: 210 });
   const onServerUnreachableRef = useRef(onServerUnreachable);
   onServerUnreachableRef.current = onServerUnreachable;
 
-  // Keep text inputs synced when endpoints update externally (quick trips, map pins, swap)
+  // Keep text inputs synced when endpoints or UI language update externally
   useEffect(() => {
-    setOriginQuery(origin?.label ?? '');
-  }, [origin?.label, origin?.coord?.[0], origin?.coord?.[1]]);
+    setOriginQuery(originDisplayLabel);
+  }, [originDisplayLabel, origin?.coord?.[0], origin?.coord?.[1]]);
 
   useEffect(() => {
-    setDestQuery(destination?.label ?? '');
-  }, [destination?.label, destination?.coord?.[0], destination?.coord?.[1]]);
+    setDestQuery(destDisplayLabel);
+  }, [destDisplayLabel, destination?.coord?.[0], destination?.coord?.[1]]);
 
   // Close dropdown immediately when parent triggers external navigation (quick trips, swap, route pick)
   useEffect(() => {
     if (closeSignal > 0) {
       setActiveField(null);
+      setHighlightedIndex(-1);
     }
   }, [closeSignal]);
 
@@ -114,16 +133,18 @@ export function SearchBar({
     const onPointerDown = (event: PointerEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
         setActiveField(null);
-        // Restore committed label if user dismissed without choosing
-        setOriginQuery(origin?.label ?? '');
-        setDestQuery(destination?.label ?? '');
+        setHighlightedIndex(-1);
+        // Restore committed display label if user dismissed without choosing
+        setOriginQuery(originDisplayLabel);
+        setDestQuery(destDisplayLabel);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setActiveField(null);
-        setOriginQuery(origin?.label ?? '');
-        setDestQuery(destination?.label ?? '');
+        setHighlightedIndex(-1);
+        setOriginQuery(originDisplayLabel);
+        setDestQuery(destDisplayLabel);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -132,17 +153,21 @@ export function SearchBar({
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [activeField, origin?.label, destination?.label]);
+  }, [activeField, originDisplayLabel, destDisplayLabel]);
 
   const activeQuery = activeField === 'origin' ? originQuery : activeField === 'destination' ? destQuery : '';
 
   const effectiveQuery = useMemo(() => {
     if (!activeField) return '';
     const trimmed = activeQuery.trim();
-    const committedLabel =
-      activeField === 'origin' ? origin?.label ?? '' : destination?.label ?? '';
+    const committedLabel = activeField === 'origin' ? originDisplayLabel : destDisplayLabel;
     return trimmed && trimmed !== committedLabel ? trimmed : '';
-  }, [activeField, activeQuery, origin?.label, destination?.label]);
+  }, [activeField, activeQuery, originDisplayLabel, destDisplayLabel]);
+
+  // Reset highlighted option whenever the active field or search text changes
+  useEffect(() => {
+    setHighlightedIndex(-1);
+  }, [activeField, effectiveQuery]);
 
   // Debounced server search via `/api/places/search` when backend is connected and user typed
   useEffect(() => {
@@ -151,7 +176,7 @@ export function SearchBar({
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const response = await searchPlacesApi(effectiveQuery, 8, controller.signal);
+          const response = await searchPlacesApi(effectiveQuery, SEARCH_LIMIT, controller.signal);
           setRemoteResult({ query: effectiveQuery, places: response.results });
         } catch (err) {
           if (err instanceof ApiClientError && err.isAborted) return;
@@ -171,7 +196,7 @@ export function SearchBar({
 
   const localMatchingPlaces = useMemo(() => {
     if (!activeField || !effectiveQuery) return [];
-    return searchPlaces(effectiveQuery, 8);
+    return searchPlaces(effectiveQuery, SEARCH_LIMIT);
   }, [activeField, effectiveQuery]);
 
   const matchingPlaces =
@@ -179,15 +204,98 @@ export function SearchBar({
       ? remoteResult.places
       : localMatchingPlaces;
 
+  const isDropdownOpen = Boolean(activeField && effectiveQuery.length > 0);
+  const activeOptionIndex =
+    isDropdownOpen && matchingPlaces.length > 0
+      ? Math.min(highlightedIndex, matchingPlaces.length - 1)
+      : -1;
+
+  // Keep the floating Home dropdown clear of the actual rendered EN/Prefs/Flag dock (and soft keyboard)
+  useLayoutEffect(() => {
+    if (!isHome || !isDropdownOpen) return;
+    let rafId = 0;
+    let cancelled = false;
+
+    const measure = () => {
+      if (cancelled) return;
+      const host = wrapperRef.current;
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const vh = vv ? vv.height : window.innerHeight;
+      const vw = window.innerWidth;
+      const isKeyboardOpen = Boolean(vv && vv.height < window.innerHeight - 80);
+
+      let bottomLimit = vh - (isKeyboardOpen ? 16 : vw < 1024 ? 90 : 86);
+      if (!isKeyboardOpen) {
+        const dock = Array.from(document.querySelectorAll('nav')).find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.height > 24 && r.bottom > vh - 120;
+        });
+        if (dock) {
+          bottomLimit = Math.min(bottomLimit, dock.getBoundingClientRect().top - 24);
+        }
+      }
+
+      const headerH = dropdownHeaderRef.current?.getBoundingClientRect().height ?? 36;
+      // 8px offset gap + header + 2px outer border + 4px shadow/rounding safety
+      const chromeHeight = 8 + Math.ceil(headerH) + 6;
+      const spaceBelow = bottomLimit - rect.bottom - chromeHeight;
+      const spaceAbove = rect.top - 16 - chromeHeight;
+      const openUpward = spaceBelow < 132 && spaceAbove > spaceBelow;
+      const available = openUpward ? spaceAbove : spaceBelow;
+      const maxCap = vw >= 1024 && vh <= 820 ? 228 : 260;
+      const nextMax = Math.min(maxCap, Math.max(88, Math.floor(available)));
+
+      setHomeDropdownLayout((prev) =>
+        prev.openUpward === openUpward && prev.maxListHeight === nextMax
+          ? prev
+          : { openUpward, maxListHeight: nextMax },
+      );
+    };
+
+    measure();
+    rafId = window.requestAnimationFrame(measure);
+    void document.fonts?.ready.then(measure);
+
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) {
+      if (wrapperRef.current) ro.observe(wrapperRef.current);
+      const mainEl = wrapperRef.current?.closest('main');
+      if (mainEl) ro.observe(mainEl);
+    }
+
+    window.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('resize', measure);
+    window.visualViewport?.addEventListener('scroll', measure);
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('resize', measure);
+      window.visualViewport?.removeEventListener('scroll', measure);
+    };
+  }, [isHome, isDropdownOpen]);
+
+  useEffect(() => {
+    if (activeOptionIndex >= 0) {
+      optionRefs.current[activeOptionIndex]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeOptionIndex]);
+
   const handlePickPlace = (place: Place) => {
     const endpoint: RouteEndpoint = {
       label: place.name,
       coord: place.coord,
       placeId: place.id,
     };
+    const displayLabel = formatPlaceDisplayName(place.name, lang);
+    setHighlightedIndex(-1);
     if (activeField === 'origin') {
       onSelectOrigin(endpoint);
-      setOriginQuery(place.name);
+      setOriginQuery(displayLabel);
       if (!destination) {
         setActiveField('destination');
         destInputRef.current?.focus();
@@ -196,7 +304,7 @@ export function SearchBar({
       }
     } else if (activeField === 'destination') {
       onSelectDestination(endpoint);
-      setDestQuery(place.name);
+      setDestQuery(displayLabel);
       if (!origin) {
         setActiveField('origin');
         originInputRef.current?.focus();
@@ -204,6 +312,49 @@ export function SearchBar({
         setActiveField(null);
       }
     }
+  };
+
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape') {
+      if (!activeField) return;
+      event.preventDefault();
+      setActiveField(null);
+      setHighlightedIndex(-1);
+      setOriginQuery(originDisplayLabel);
+      setDestQuery(destDisplayLabel);
+      return;
+    }
+
+    if (!isDropdownOpen || matchingPlaces.length === 0) return;
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setHighlightedIndex((prev) =>
+        prev < 0 || prev >= matchingPlaces.length - 1 ? 0 : prev + 1,
+      );
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setHighlightedIndex((prev) =>
+        prev <= 0 ? matchingPlaces.length - 1 : prev - 1,
+      );
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const targetIndex = activeOptionIndex >= 0 ? activeOptionIndex : 0;
+      const picked = matchingPlaces[targetIndex];
+      if (picked) handlePickPlace(picked);
+    }
+  };
+
+  const formatPlaceMeta = (place: Place): string => {
+    const categoryLabel = t(`search.categories.${place.category}`);
+    const districtLabel = formatDistrictLabel(place.district, lang);
+    const subArea = place.subArea?.trim();
+    const locationLabel = subArea ? `${subArea}, ${districtLabel}` : districtLabel;
+    const parts = [categoryLabel, locationLabel].filter(Boolean);
+    if (place.category === 'station' && place.aliases.length > 0) {
+      parts.push(place.aliases[0].toUpperCase());
+    }
+    return parts.join(' · ');
   };
 
   if (compact) {
@@ -214,19 +365,19 @@ export function SearchBar({
           type="button"
           onClick={onExpandRequest}
           className="flex min-h-[46px] min-w-0 flex-1 items-center gap-2.5 px-3.5 text-left transition-colors duration-150 hover:bg-surface/40 active:bg-surface/60"
-          aria-label={hasBoth ? `${origin?.label} → ${destination?.label}. ${t('search.editTrip')}` : t('search.sectionTitle')}
+          aria-label={hasBoth ? `${originDisplayLabel} → ${destDisplayLabel}. ${t('search.editTrip')}` : t('search.sectionTitle')}
         >
           <Search className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
           <div className="min-w-0 flex-1 truncate text-[13.5px] font-medium">
             {hasBoth ? (
               <span className="text-ink">
-                <span className="font-semibold">{origin?.label}</span>
+                <span className="font-semibold">{originDisplayLabel}</span>
                 <span className="mx-1.5 text-muted">→</span>
-                <span className="font-semibold">{destination?.label}</span>
+                <span className="font-semibold">{destDisplayLabel}</span>
               </span>
             ) : origin ? (
               <span className="text-ink">
-                <span className="font-semibold">{origin.label}</span>
+                <span className="font-semibold">{originDisplayLabel}</span>
                 <span className="mx-1.5 text-muted">→</span>
                 <span className="text-muted">{t('search.destinationLabel')}</span>
               </span>
@@ -305,11 +456,21 @@ export function SearchBar({
               ref={originInputRef}
               id={originInputId}
               type="text"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={isDropdownOpen && activeField === 'origin'}
+              aria-controls={isDropdownOpen && activeField === 'origin' ? listboxId : undefined}
+              aria-activedescendant={
+                isDropdownOpen && activeField === 'origin' && activeOptionIndex >= 0
+                  ? `${listboxId}-opt-${activeOptionIndex}`
+                  : undefined
+              }
               value={originQuery}
               placeholder={t('search.originInputPlaceholder')}
               autoComplete="off"
               spellCheck={false}
               onFocus={() => setActiveField('origin')}
+              onKeyDown={handleInputKeyDown}
               onChange={(e) => {
                 setOriginQuery(e.target.value);
                 setActiveField('origin');
@@ -374,11 +535,21 @@ export function SearchBar({
               ref={destInputRef}
               id={destInputId}
               type="text"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={isDropdownOpen && activeField === 'destination'}
+              aria-controls={isDropdownOpen && activeField === 'destination' ? listboxId : undefined}
+              aria-activedescendant={
+                isDropdownOpen && activeField === 'destination' && activeOptionIndex >= 0
+                  ? `${listboxId}-opt-${activeOptionIndex}`
+                  : undefined
+              }
               value={destQuery}
               placeholder={t('search.destinationInputPlaceholder')}
               autoComplete="off"
               spellCheck={false}
               onFocus={() => setActiveField('destination')}
+              onKeyDown={handleInputKeyDown}
               onChange={(e) => {
                 setDestQuery(e.target.value);
                 setActiveField('destination');
@@ -475,20 +646,27 @@ export function SearchBar({
 
       {/* Search dropdown — only shown after the user types a query */}
       <AnimatePresence>
-        {activeField && effectiveQuery.length > 0 && (
+        {isDropdownOpen && (
           <motion.div
             key="search-dropdown"
-            initial={{ opacity: 0, y: -4 }}
+            initial={{ opacity: 0, y: isHome && homeDropdownLayout.openUpward ? 4 : -4 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
+            exit={{ opacity: 0, y: isHome && homeDropdownLayout.openUpward ? 4 : -4 }}
             transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
             className={`overflow-hidden rounded-[14px] border border-line bg-card ${
-              isHome ? 'absolute left-0 right-0 top-[calc(100%+8px)] z-40' : ''
+              isHome
+                ? homeDropdownLayout.openUpward
+                  ? 'absolute bottom-[calc(100%+8px)] left-0 right-0 z-40'
+                  : 'absolute left-0 right-0 top-[calc(100%+8px)] z-40'
+                : ''
             }`}
             style={{ boxShadow: 'var(--shadow-panel)' }}
           >
             {/* Active target context & pin actions */}
-            <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <div
+              ref={dropdownHeaderRef}
+              className="flex items-center justify-between gap-2 border-b border-line px-3 py-2"
+            >
               <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.06em] text-muted">
                 {isHome
                   ? t('search.resultsLabel')
@@ -511,24 +689,44 @@ export function SearchBar({
             </div>
 
             {matchingPlaces.length > 0 ? (
-              <ul role="listbox" aria-label={t('search.resultsLabel')} className="scroll-subtle flex max-h-[240px] flex-col gap-0.5 overflow-y-auto p-1.5">
-                {matchingPlaces.map((place) => (
-                  <li key={place.id}>
-                    <button
-                      type="button"
+              <ul
+                id={listboxId}
+                role="listbox"
+                aria-label={t('search.resultsLabel')}
+                style={
+                  isHome ? { maxHeight: `${homeDropdownLayout.maxListHeight}px` } : undefined
+                }
+                className={`scroll-subtle flex flex-col gap-0.5 overflow-y-auto p-1.5 ${
+                  isHome ? '' : 'max-h-[260px]'
+                }`}
+              >
+                {matchingPlaces.map((place, index) => {
+                  const isHighlighted = index === activeOptionIndex;
+                  return (
+                    <li
+                      key={place.id}
+                      id={`${listboxId}-opt-${index}`}
+                      ref={(el) => {
+                        optionRefs.current[index] = el;
+                      }}
+                      role="option"
+                      aria-selected={isHighlighted}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setHighlightedIndex(index)}
                       onClick={() => handlePickPlace(place)}
-                      className="flex min-h-[44px] w-full flex-col justify-center rounded-[10px] px-3 py-1.5 text-left transition-colors duration-150 hover:bg-surface/65"
+                      className={`flex min-h-[44px] w-full cursor-pointer flex-col justify-center rounded-[10px] px-3 py-1.5 text-left transition-colors duration-150 ${
+                        isHighlighted ? 'bg-surface/85' : 'hover:bg-surface/65'
+                      }`}
                     >
                       <div className="w-full truncate text-[13.5px] font-semibold text-ink">
-                        {place.name}
+                        {formatPlaceDisplayName(place.name, lang)}
                       </div>
                       <div className="w-full truncate text-[11.5px] text-muted">
-                        {place.district}
-                        {place.aliases.length > 0 ? ` · ${place.aliases[0].toUpperCase()}` : ''}
+                        {formatPlaceMeta(place)}
                       </div>
-                    </button>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <div className="px-3 py-4 text-center">

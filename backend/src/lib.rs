@@ -31,7 +31,7 @@ use crate::db::{DbError, ReportStore};
 use crate::dipml::DipmlTraffic;
 use crate::error::AppError;
 use crate::live_context::LiveContextService;
-use crate::places::{CuratedPlaceGeocoder, PlaceGeocoder};
+use crate::places::{CuratedPlaceGeocoder, HybridPlaceGeocoder, PlaceGeocoder};
 use crate::router::RoutingGraph;
 
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -119,12 +119,38 @@ impl AppState {
         static_dir: Option<PathBuf>,
         allowed_origins: Vec<String>,
     ) -> Result<Self, StartupError> {
+        let geocoder: Arc<dyn PlaceGeocoder> =
+            Arc::new(CuratedPlaceGeocoder::from_places_network_and_kecamatan(
+                &places,
+                &network,
+                &live_context.kecamatan_data,
+            ));
+        Self::new_with_dipml_and_geocoder(
+            network,
+            dipml,
+            live_context,
+            places,
+            geocoder,
+            reports,
+            static_dir,
+            allowed_origins,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_dipml_and_geocoder(
+        network: TransitNetwork,
+        dipml: DipmlTraffic,
+        live_context: LiveContextService,
+        places: PlacesData,
+        geocoder: Arc<dyn PlaceGeocoder>,
+        reports: ReportStore,
+        static_dir: Option<PathBuf>,
+        allowed_origins: Vec<String>,
+    ) -> Result<Self, StartupError> {
         let routing_graph = RoutingGraph::build(&network);
         let kecamatan = Arc::clone(&live_context.kecamatan_data);
         let dipml = Arc::new(dipml);
-        let geocoder: Arc<dyn PlaceGeocoder> = Arc::new(
-            CuratedPlaceGeocoder::from_places_and_network(&places, &network),
-        );
         let network_json = Bytes::from(serde_json::to_vec(&network.payload)?);
         let places_json = Bytes::from(serde_json::to_vec(&places.payload)?);
 
@@ -146,6 +172,12 @@ impl AppState {
         })
     }
 
+    /// Override the active place geocoder (useful for isolated FTS5 integration tests).
+    pub fn with_geocoder(mut self, geocoder: Arc<dyn PlaceGeocoder>) -> Self {
+        self.geocoder = geocoder;
+        self
+    }
+
     /// Build application state using local SQLite (kept synchronous for existing callers/tests).
     pub fn from_config(config: &AppConfig) -> Result<Self, StartupError> {
         let network = TransitNetwork::load_from_dir(&config.data_dir)?;
@@ -155,12 +187,17 @@ impl AppState {
         let places = PlacesData::load_from_dir(&config.data_dir)?;
         places.validate()?;
         let reports = ReportStore::open(&config.db_path)?;
+        let layer1 =
+            CuratedPlaceGeocoder::from_places_network_and_kecamatan(&places, &network, &kecamatan);
+        let places_db_path = resolve_places_db_path(&config.data_dir);
+        let geocoder = HybridPlaceGeocoder::open_or_fallback(layer1, &places_db_path);
 
-        Self::new_with_dipml(
+        Self::new_with_dipml_and_geocoder(
             network,
             dipml,
             LiveContextService::with_kecamatan(kecamatan),
             places,
+            geocoder,
             reports,
             config.static_dir.clone(),
             config.allowed_origins.clone(),
@@ -176,16 +213,28 @@ impl AppState {
         let places = PlacesData::load_from_dir(&config.data_dir)?;
         places.validate()?;
         let reports = ReportStore::from_config(config).await?;
+        let layer1 =
+            CuratedPlaceGeocoder::from_places_network_and_kecamatan(&places, &network, &kecamatan);
+        let places_db_path = resolve_places_db_path(&config.data_dir);
+        let geocoder = HybridPlaceGeocoder::open_or_fallback(layer1, &places_db_path);
 
-        Self::new_with_dipml(
+        Self::new_with_dipml_and_geocoder(
             network,
             dipml,
             LiveContextService::with_kecamatan(kecamatan),
             places,
+            geocoder,
             reports,
             config.static_dir.clone(),
             config.allowed_origins.clone(),
         )
+    }
+}
+
+fn resolve_places_db_path(data_dir: &std::path::Path) -> PathBuf {
+    match std::env::var("PLACES_DB_PATH") {
+        Ok(raw) if !raw.trim().is_empty() => PathBuf::from(raw.trim()),
+        _ => data_dir.join("jakarta_places.db"),
     }
 }
 

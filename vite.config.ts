@@ -11,15 +11,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       // Use public/manifest.webmanifest as single source of truth
       manifest: false,
-      includeAssets: [
-        'favicon.ico',
-        'favicon.svg',
-        'apple-touch-icon.png',
-        'icon-192.png',
-        'icon-512.png',
-        'maskable-512.png',
-        'manifest.webmanifest',
-      ],
+      // Only list assets not already covered by workbox.globPatterns to prevent duplicate precache entries
+      includeAssets: ['favicon.ico'],
       workbox: {
         skipWaiting: true,
         clientsClaim: true,

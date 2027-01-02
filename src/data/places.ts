@@ -1,13 +1,14 @@
 import rawPlaces from '../../data/places.json';
-import type { Place, PlacesPayload, QuickTrip, Stop } from '../types';
+import type { JakartaRegionId, Place, PlacesPayload, QuickTrip, Stop } from '../types';
+import { MAINLAND_KECAMATAN } from './kecamatan';
 import { LINE_BY_ID, STOPS } from './transitNetwork';
 
 export type { QuickTrip };
 
 /**
  * Single-source-of-truth curated Core DKI Jakarta places loaded from `data/places.json`,
- * augmented at module load with all deduplicated real transit stops/halte/stations from
- * `STOPS` (`data/transit_network.json`).
+ * augmented at module load with the 42 mainland kecamatan (`data/jakarta_kecamatan.json`)
+ * and all deduplicated real transit stops/halte/stations from `STOPS` (`data/transit_network.json`).
  */
 export const PLACES_PAYLOAD = rawPlaces as PlacesPayload;
 
@@ -22,6 +23,65 @@ export const FEATURED_PLACES: Place[] = PLACES_PAYLOAD.featuredPlaceIds
   .filter((p): p is Place => Boolean(p));
 
 const STOP_DEDUPE_CELL_DEG = 0.0015; // ~167m cell at Jakarta latitude (-6.2)
+const DEFAULT_SEARCH_LIMIT = 10;
+
+const ENGLISH_DISTRICT_BY_KOTA: Readonly<Record<JakartaRegionId, string>> = {
+  pusat: 'Central Jakarta',
+  selatan: 'South Jakarta',
+  barat: 'West Jakarta',
+  timur: 'East Jakarta',
+  utara: 'North Jakarta',
+};
+
+const ID_DISTRICT_BY_EN: Readonly<Record<string, string>> = {
+  'central jakarta': 'Jakarta Pusat',
+  'south jakarta': 'Jakarta Selatan',
+  'west jakarta': 'Jakarta Barat',
+  'east jakarta': 'Jakarta Timur',
+  'north jakarta': 'Jakarta Utara',
+};
+
+const EN_DISTRICT_BY_ID: Readonly<Record<string, string>> = {
+  'jakarta pusat': 'Central Jakarta',
+  'jakarta selatan': 'South Jakarta',
+  'jakarta barat': 'West Jakarta',
+  'jakarta timur': 'East Jakarta',
+  'jakarta utara': 'North Jakarta',
+};
+
+const DISTRICT_TOKEN_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  'central jakarta': ['central', 'jakarta', 'pusat', 'jakpus'],
+  'south jakarta': ['south', 'jakarta', 'selatan', 'jaksel'],
+  'west jakarta': ['west', 'jakarta', 'barat', 'jakbar'],
+  'east jakarta': ['east', 'jakarta', 'timur', 'jaktim'],
+  'north jakarta': ['north', 'jakarta', 'utara', 'jakut'],
+  'jakarta pusat': ['central', 'jakarta', 'pusat', 'jakpus'],
+  'jakarta selatan': ['south', 'jakarta', 'selatan', 'jaksel'],
+  'jakarta barat': ['west', 'jakarta', 'barat', 'jakbar'],
+  'jakarta timur': ['east', 'jakarta', 'timur', 'jaktim'],
+  'jakarta utara': ['north', 'jakarta', 'utara', 'jakut'],
+};
+
+/**
+ * Display-only expansion of Indonesian stop abbreviation `Sbr.` / `Sbr`
+ * (`en` -> `Across`, `id` -> `Seberang`). Canonical `data/transit_network.json`,
+ * endpoint labels, IDs, and routing logic remain untouched.
+ */
+export function formatPlaceDisplayName(name: string, lang: string): string {
+  if (!name) return name;
+  const word = lang.toLowerCase().startsWith('id') ? 'Seberang' : 'Across';
+  return name.replace(/(^|[\s([\-/])sbr\.?(?=\s|$)/gi, `$1${word}`);
+}
+
+/** Localize Jakarta kota district labels cleanly between `en` and `id`. */
+export function formatDistrictLabel(district: string, lang: string): string {
+  const key = district.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!key) return district;
+  if (lang.toLowerCase().startsWith('id')) {
+    return ID_DISTRICT_BY_EN[key] ?? district;
+  }
+  return EN_DISTRICT_BY_ID[key] ?? district;
+}
 
 function normalize(value: string): string {
   return value
@@ -33,6 +93,130 @@ function normalize(value: string): string {
 
 function cmpAscii(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Canonicalize normalized Jakarta transit tokens left-to-right into a shared form
+ * matching `backend/src/places.rs` identically. `allowTj` expands `tj` -> `tanjung`
+ * on place names and queries while keeping transit route aliases (`TJ`, `TJ 1`) intact.
+ */
+function canonicalizeTokens(tokens: readonly string[], allowTj: boolean): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    const next = tokens[i + 1];
+
+    if (tok === 'jakarta' && next) {
+      if (next === 'selatan') {
+        out.push('south', 'jakarta');
+        i += 2;
+        continue;
+      }
+      if (next === 'pusat') {
+        out.push('central', 'jakarta');
+        i += 2;
+        continue;
+      }
+      if (next === 'barat') {
+        out.push('west', 'jakarta');
+        i += 2;
+        continue;
+      }
+      if (next === 'timur') {
+        out.push('east', 'jakarta');
+        i += 2;
+        continue;
+      }
+      if (next === 'utara') {
+        out.push('north', 'jakarta');
+        i += 2;
+        continue;
+      }
+    }
+
+    switch (tok) {
+      case 'sbr':
+      case 'seberang':
+      case 'across':
+        out.push('seberang');
+        break;
+      case 'jln':
+      case 'jl':
+      case 'jalan':
+        out.push('jalan');
+        break;
+      case 'gg':
+      case 'gang':
+        out.push('gang');
+        break;
+      case 'ps':
+      case 'pasar':
+        out.push('pasar');
+        break;
+      case 'st':
+      case 'stasiun':
+        out.push('stasiun');
+        break;
+      case 'rsud':
+        out.push('rumah', 'sakit', 'umum', 'daerah');
+        break;
+      case 'rs':
+        out.push('rumah', 'sakit');
+        break;
+      case 'sman':
+        out.push('sma', 'negeri');
+        break;
+      case 'smpn':
+        out.push('smp', 'negeri');
+        break;
+      case 'smkn':
+        out.push('smk', 'negeri');
+        break;
+      case 'sdn':
+        out.push('sd', 'negeri');
+        break;
+      case 'term':
+      case 'terminal':
+        out.push('terminal');
+        break;
+      case 'perum':
+      case 'perumahan':
+        out.push('perumahan');
+        break;
+      case 'kb':
+      case 'kebon':
+        out.push('kebon');
+        break;
+      case 'kp':
+      case 'kampung':
+        out.push('kampung');
+        break;
+      case 'tj':
+        out.push(allowTj ? 'tanjung' : 'tj');
+        break;
+      case 'jaksel':
+        out.push('south', 'jakarta');
+        break;
+      case 'jakpus':
+        out.push('central', 'jakarta');
+        break;
+      case 'jakbar':
+        out.push('west', 'jakarta');
+        break;
+      case 'jaktim':
+        out.push('east', 'jakarta');
+        break;
+      case 'jakut':
+        out.push('north', 'jakarta');
+        break;
+      default:
+        out.push(tok);
+        break;
+    }
+    i += 1;
+  }
+  return out;
 }
 
 function stopPriority(stop: Stop): number {
@@ -92,33 +276,98 @@ interface SearchEntry {
   priority: number;
   lowerName: string;
   normName: string;
+  canonName: string;
   normDistrict: string;
+  canonDistrict: string;
   normAliases: string[];
+  canonAliases: string[];
+  nameTokens: string[];
   haystackTokens: string[];
+}
+
+function pushUniqueTokens(target: string[], seen: Set<string>, tokens: readonly string[]): void {
+  for (const tok of tokens) {
+    if (!tok || seen.has(tok)) continue;
+    seen.add(tok);
+    target.push(tok);
+  }
 }
 
 function buildSearchEntry(place: Place, isCurated: boolean, priority: number): SearchEntry {
   const normName = normalize(place.name);
+  const nameTokens = normName ? normName.split(' ') : [];
+  const canonNameTokens = canonicalizeTokens(nameTokens, true);
+  const canonName = canonNameTokens.join(' ');
+
   const normDistrict = normalize(place.district);
+  const districtTokens = normDistrict ? normDistrict.split(' ') : [];
+  const canonDistrict = canonicalizeTokens(districtTokens, false).join(' ');
+
   const normAliases = place.aliases.map(normalize).filter(Boolean);
-  const haystackTokens = [
-    ...normName.split(' ').filter(Boolean),
-    ...normAliases.flatMap((a) => a.split(' ').filter(Boolean)),
-  ];
+  const canonAliases: string[] = [];
+  const aliasTokens: string[] = [];
+  const canonAliasTokens: string[] = [];
+
+  for (const alias of normAliases) {
+    const parts = alias.split(' ');
+    const canonParts = canonicalizeTokens(parts, false);
+    canonAliases.push(canonParts.join(' '));
+    aliasTokens.push(...parts);
+    canonAliasTokens.push(...canonParts);
+  }
+
+  const nameTokensOnly: string[] = [];
+  const seenNameTokens = new Set<string>();
+  pushUniqueTokens(nameTokensOnly, seenNameTokens, nameTokens);
+  pushUniqueTokens(nameTokensOnly, seenNameTokens, canonNameTokens);
+
+  const haystackTokens: string[] = [];
+  const seenTokens = new Set<string>();
+  pushUniqueTokens(haystackTokens, seenTokens, nameTokensOnly);
+  pushUniqueTokens(haystackTokens, seenTokens, aliasTokens);
+  pushUniqueTokens(haystackTokens, seenTokens, canonAliasTokens);
+  pushUniqueTokens(haystackTokens, seenTokens, districtTokens);
+
+  const extraDistrictTokens = DISTRICT_TOKEN_ALIASES[normDistrict];
+  if (extraDistrictTokens) {
+    pushUniqueTokens(haystackTokens, seenTokens, extraDistrictTokens);
+  }
+
   return {
     place,
     isCurated,
     priority,
     lowerName: place.name.toLowerCase(),
     normName,
+    canonName,
     normDistrict,
+    canonDistrict,
     normAliases,
+    canonAliases,
+    nameTokens: nameTokensOnly,
     haystackTokens,
   };
 }
 
 function buildSearchIndex(): SearchEntry[] {
   const entries: SearchEntry[] = PLACES.map((place) => buildSearchEntry(place, true, 100));
+
+  // Index all 42 mainland Core DKI Jakarta kecamatan (excluding Kepulauan Seribu islands).
+  // Keep EN/ID/short kota tokens strictly out of `aliases` so district queries stay ordered
+  // behind curated malls/landmarks (`38+15` vs `38`).
+  for (const kec of MAINLAND_KECAMATAN) {
+    if (kec.kota === 'kepulauan_seribu') continue;
+    const aliases = [`Kecamatan ${kec.name}`, ...(kec.aliases ?? [])];
+    const place: Place = {
+      id: `kec-${kec.id}`,
+      name: kec.name,
+      aliases,
+      category: 'kecamatan',
+      district: ENGLISH_DISTRICT_BY_KOTA[kec.kota],
+      coord: [kec.lng, kec.lat],
+    };
+    entries.push(buildSearchEntry(place, false, 82));
+  }
 
   // Deduplicate stops by normalized name + ~167m grid cell, keeping highest-priority stop
   const bestByCluster = new Map<string, { stop: Stop; priority: number }>();
@@ -156,89 +405,182 @@ function buildSearchIndex(): SearchEntry[] {
 
 const SEARCH_INDEX: SearchEntry[] = buildSearchIndex();
 
-/** Bounded Levenshtein edit distance for mild Jakarta typo tolerance (early-exit). */
-function editDistance(a: string, b: string, maxEdits: number): number {
+/**
+ * Bounded Damerau-Levenshtein (Optimal String Alignment) edit distance for mild
+ * Jakarta typo tolerance (adjacent transpositions count as 1 edit, early-exit).
+ */
+function damerauLevenshtein(a: string, b: string, maxEdits: number): number {
   if (a === b) return 0;
-  if (Math.abs(a.length - b.length) > maxEdits) return maxEdits + 1;
-  const dp: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
-    let prev = dp[0];
-    dp[0] = i;
-    let rowMin = dp[0];
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxEdits) return maxEdits + 1;
+
+  let prevPrev: number[] = [];
+  let prev: number[] = Array.from({ length: n + 1 }, (_, i) => i);
+
+  for (let i = 1; i <= m; i++) {
+    const curr = new Array<number>(n + 1);
+    curr[0] = i;
+    let rowMin = i;
     const ca = a.charCodeAt(i - 1);
-    for (let j = 1; j <= b.length; j++) {
-      const temp = dp[j];
-      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
-      const val = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
-      dp[j] = val;
+
+    for (let j = 1; j <= n; j++) {
+      const cb = b.charCodeAt(j - 1);
+      const cost = ca === cb ? 0 : 1;
+      let val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+
+      if (
+        i > 1 &&
+        j > 1 &&
+        ca === b.charCodeAt(j - 2) &&
+        a.charCodeAt(i - 2) === cb
+      ) {
+        const trans = prevPrev[j - 2] + 1;
+        if (trans < val) val = trans;
+      }
+
+      curr[j] = val;
       if (val < rowMin) rowMin = val;
-      prev = temp;
     }
+
     if (rowMin > maxEdits) return maxEdits + 1;
+    prevPrev = prev;
+    prev = curr;
   }
-  return dp[b.length];
+
+  return prev[n];
 }
 
-function scoreEntry(entry: SearchEntry, q: string, qTokens: string[]): number {
-  let base = 0;
+const PURE_CANON_DISTRICTS: ReadonlySet<string> = new Set([
+  'central jakarta',
+  'south jakarta',
+  'west jakarta',
+  'east jakarta',
+  'north jakarta',
+]);
 
-  if (entry.normAliases.includes(q)) base = 100;
-  else if (entry.normName === q) base = 99;
-  else if (entry.normName.startsWith(q)) base = 90;
-  else if (entry.normAliases.some((a) => a.startsWith(q))) base = 85;
-  else if (entry.normName.includes(q)) base = 75;
-  else if (entry.normAliases.some((a) => a.includes(q))) base = 70;
-  else if (entry.normDistrict.includes(q)) base = 38;
-  else {
-    let matched = 0;
-    let tokenBonus = 0;
+function scoreVariant(
+  q: string,
+  qTokens: readonly string[],
+  name: string,
+  aliases: readonly string[],
+  district: string,
+  nameTokens: readonly string[],
+  haystackTokens: readonly string[],
+  canonPenalty: number,
+  allowMultiTokenFallback: boolean,
+): number {
+  if (!q) return 0;
 
-    for (const qt of qTokens) {
-      if (entry.haystackTokens.some((ht) => ht.startsWith(qt))) {
-        matched++;
-        tokenBonus += 18;
-        continue;
-      }
-      if (qt.length >= 4) {
-        const maxEdits = qt.length >= 6 ? 2 : 1;
-        if (
-          entry.haystackTokens.some(
-            (ht) =>
-              ht.length >= 3 &&
-              Math.abs(qt.length - ht.length) <= maxEdits &&
-              editDistance(qt, ht, maxEdits) <= maxEdits,
-          )
-        ) {
-          matched++;
-          tokenBonus += 10;
-        }
+  if (aliases.includes(q)) return 100 - canonPenalty;
+  if (name === q) return 99 - canonPenalty;
+  if (name.startsWith(q)) return 90 - canonPenalty;
+  if (aliases.some((a) => a.startsWith(q))) return 85 - canonPenalty;
+  if (name.includes(q)) return 75 - canonPenalty;
+  if (aliases.some((a) => a.includes(q))) return 70 - canonPenalty;
+  if (district.includes(q)) return 38 - canonPenalty;
+  if (!allowMultiTokenFallback) return 0;
+
+  let matched = 0;
+  let tokenBonus = 0;
+
+  for (const qt of qTokens) {
+    if (nameTokens.some((nt) => nt.startsWith(qt))) {
+      matched += 1;
+      tokenBonus += 18;
+      continue;
+    }
+    if (haystackTokens.some((ht) => ht.startsWith(qt))) {
+      matched += 1;
+      tokenBonus += 10;
+      continue;
+    }
+    if (qt.length >= 4) {
+      const maxEdits = qt.length >= 6 ? 2 : 1;
+      if (
+        haystackTokens.some(
+          (ht) =>
+            ht.length >= 3 &&
+            Math.abs(qt.length - ht.length) <= maxEdits &&
+            damerauLevenshtein(qt, ht, maxEdits) <= maxEdits,
+        )
+      ) {
+        matched += 1;
+        tokenBonus += 8;
       }
     }
-
-    if (matched === qTokens.length && matched > 0) base = 35 + tokenBonus;
-    else if (matched > 0) base = tokenBonus;
   }
 
+  if (matched === qTokens.length && matched > 0) {
+    // Ratio scaling keeps synonym-expanded queries (e.g. `sman` -> `sma negeri`) monotonic
+    // and strictly below exact/substring name matches (`<= 75`), matching `backend/src/places.rs`.
+    const scaled = Math.floor((tokenBonus * 2) / qTokens.length);
+    const startsBonus = qTokens.length > 0 && name.startsWith(qTokens[0]) ? 4 : 0;
+    return Math.max(0, 35 + scaled + startsBonus - canonPenalty);
+  }
+  if (matched > 0) {
+    return Math.max(1, Math.floor((tokenBonus * 2) / qTokens.length) - canonPenalty);
+  }
+  return 0;
+}
+
+function scoreEntry(
+  entry: SearchEntry,
+  q: string,
+  qTokens: readonly string[],
+  canonQ: string,
+  canonQTokens: readonly string[],
+  isPureDistrict: boolean,
+): number {
+  const allowMultiToken = !isPureDistrict;
+  const rawScore = scoreVariant(
+    q,
+    qTokens,
+    entry.normName,
+    entry.normAliases,
+    entry.normDistrict,
+    entry.nameTokens,
+    entry.haystackTokens,
+    0,
+    allowMultiToken,
+  );
+  const canonScore = scoreVariant(
+    canonQ,
+    canonQTokens,
+    entry.canonName,
+    entry.canonAliases,
+    entry.canonDistrict,
+    entry.nameTokens,
+    entry.haystackTokens,
+    1,
+    allowMultiToken,
+  );
+  const base = Math.max(rawScore, canonScore);
   if (base === 0) return 0;
   return base + (entry.isCurated ? 15 : 0);
 }
 
 /**
- * Search curated Core DKI Jakarta places AND all deduplicated transit stops/halte/stations
- * with alias & light typo matching. Returns popular hubs when query is empty.
+ * Search curated Core DKI Jakarta places, all 42 mainland kecamatan, AND all
+ * deduplicated transit stops/halte/stations with bidirectional Indonesian synonym
+ * expansion and Damerau-Levenshtein typo tolerance.
  */
-export function searchPlaces(query: string, limit = 8): Place[] {
+export function searchPlaces(query: string, limit = DEFAULT_SEARCH_LIMIT): Place[] {
+  const clampedLimit = Math.max(1, limit);
   const trimmed = query.trim();
-  if (!trimmed) return FEATURED_PLACES.slice(0, limit);
+  if (!trimmed) return FEATURED_PLACES.slice(0, clampedLimit);
 
   const q = normalize(trimmed);
-  if (!q) return FEATURED_PLACES.slice(0, limit);
+  if (!q) return FEATURED_PLACES.slice(0, clampedLimit);
   const qTokens = q.split(' ').filter(Boolean);
+  const canonQTokens = canonicalizeTokens(qTokens, true);
+  const canonQ = canonQTokens.join(' ');
+  const isPureDistrict = PURE_CANON_DISTRICTS.has(canonQ);
 
   const scored: { entry: SearchEntry; score: number }[] = [];
   for (let i = 0; i < SEARCH_INDEX.length; i++) {
     const entry = SEARCH_INDEX[i];
-    const score = scoreEntry(entry, q, qTokens);
+    const score = scoreEntry(entry, q, qTokens, canonQ, canonQTokens, isPureDistrict);
     if (score > 0) scored.push({ entry, score });
   }
 
@@ -259,7 +601,7 @@ export function searchPlaces(query: string, limit = 8): Place[] {
     if (seenNames.has(entry.normName)) continue;
     seenNames.add(entry.normName);
     results.push(entry.place);
-    if (results.length >= limit) break;
+    if (results.length >= clampedLimit) break;
   }
 
   return results;

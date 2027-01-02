@@ -23,7 +23,21 @@ COPY backend/src ./src
 
 RUN cargo build --release --locked --bin dipjkt-backend
 
-# Stage 3: Minimal Debian runtime serving API routes and static SPA assets
+# Stage 3: Download, verify, and unpack the Layer 2 SQLite FTS5 places database
+FROM debian:bookworm-slim AS places
+ARG PLACES_DB_URL=https://github.com/stockfishZ/DipJKT/releases/download/places-db-v1/jakarta_places.db.gz
+ARG PLACES_DB_SHA256=124ec933843811c918d1d9785188af7ca39f06aaa31a3633ce28c2b7e2290106
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o /tmp/jakarta_places.db.gz "${PLACES_DB_URL}" \
+    && printf '%s  /tmp/jakarta_places.db.gz\n' "${PLACES_DB_SHA256}" | sha256sum -c - \
+    && gzip -d /tmp/jakarta_places.db.gz \
+    && mv /tmp/jakarta_places.db /jakarta_places.db \
+    && chmod 0644 /jakarta_places.db
+
+# Stage 4: Minimal Debian runtime serving API routes and static SPA assets
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
@@ -33,13 +47,16 @@ WORKDIR /app
 
 COPY --from=backend /build/backend/target/release/dipjkt-backend /app/dipjkt-backend
 COPY data /app/data
+COPY --from=places /jakarta_places.db /app/data/jakarta_places.db
 COPY --from=frontend /build/dist /app/dist
 
 # DB_PATH=/tmp/dipjkt.db is ephemeral inside containers.
 # Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel env vars for persistent reports.
+# jakarta_places.db is immutable, read-only SQLite FTS5 (60.06 MiB unpacked).
 ENV HOST=0.0.0.0 \
     PORT=80 \
     DATA_DIR=/app/data \
+    PLACES_DB_PATH=/app/data/jakarta_places.db \
     STATIC_DIR=/app/dist \
     DB_PATH=/tmp/dipjkt.db \
     ALLOWED_ORIGINS=*

@@ -28,7 +28,7 @@ import { RouteDetail, type WeatherUpdateNotice } from './components/planner/Rout
 import { RouteList } from './components/planner/RouteList';
 import { SearchBar } from './components/planner/SearchBar';
 import { TopControls } from './components/planner/TopControls';
-import { PLACES } from './data/places';
+import { formatPlaceDisplayName, PLACES } from './data/places';
 import { nearestKecamatan, preferredKotaFromDistrict } from './data/kecamatan';
 import { STOPS, TRANSIT_LINES } from './data/transitNetwork';
 import { formatIdrShort, haversineMeters } from './engine/geo';
@@ -2030,7 +2030,7 @@ export default function App() {
             >
               <Clock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
               <span className="truncate">
-                {trip.origin.label} → {trip.destination.label}
+                {formatPlaceDisplayName(trip.origin.label, lang)} → {formatPlaceDisplayName(trip.destination.label, lang)}
               </span>
             </button>
           ))}
@@ -2443,7 +2443,7 @@ export default function App() {
                           }}
                           aria-label={
                             origin
-                              ? `${t('search.originLabel')}: ${origin.label}`
+                              ? `${t('search.originLabel')}: ${formatPlaceDisplayName(origin.label, lang)}`
                               : t('search.originPlaceholder')
                           }
                           className="flex min-h-[52px] min-w-0 flex-1 flex-col justify-center pl-3 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06] sm:min-h-[58px] sm:rounded-bl-[19px]"
@@ -2462,7 +2462,7 @@ export default function App() {
                               origin ? 'font-bold' : 'font-semibold'
                             }`}
                           >
-                            {origin ? origin.label : t('search.originShort')}
+                            {origin ? formatPlaceDisplayName(origin.label, lang) : t('search.originShort')}
                           </span>
                         </button>
 
@@ -2524,7 +2524,7 @@ export default function App() {
                           }}
                           aria-label={
                             destination
-                              ? `${t('search.destinationLabel')}: ${destination.label}`
+                              ? `${t('search.destinationLabel')}: ${formatPlaceDisplayName(destination.label, lang)}`
                               : t('search.destinationPlaceholder')
                           }
                           className="flex min-h-[52px] min-w-0 flex-1 flex-col justify-center pl-3 pr-0.5 text-left transition-colors hover:bg-black/[0.03] active:bg-black/[0.06] sm:min-h-[58px] sm:pl-2"
@@ -2543,7 +2543,7 @@ export default function App() {
                               destination ? 'font-bold' : 'font-semibold'
                             }`}
                           >
-                            {destination ? destination.label : t('search.destinationShort')}
+                            {destination ? formatPlaceDisplayName(destination.label, lang) : t('search.destinationShort')}
                           </span>
                         </button>
 

@@ -8,7 +8,7 @@ Single-source-of-truth JSON datasets shared by **both** the Rust backend (`DATA_
 | :--- | ---: | :--- | :--- |
 | `transit_network.json` | 2,683,693 B (~2.56 MiB) | `2.0.0` (`2026-12-29`) | **202** Core DKI Jakarta lines, **6,807** stops, **52** marked interchange stops (`isInterchange: true`; 1,742 stops serve >1 line), **5** `crowdedHubIds`, **70,032** HD road-snapped path vertices. |
 | `dipml_traffic.json` | 158,532 B (~154.8 KB) | `1.0.0` (`2026-12-29`) | Historical traffic delay factors for all **202** lines across **8** periods, normalized 7×24 `cityCurve`, **473** spatial grid cells (`0.015°`), **25** `ganjilGenapRoads`, and `cfdBox`. Built by [../scripts/README.md](../scripts/README.md). |
-| `places.json` | 19,565 B (~19.1 KB) | `1.0.0` | **54** curated Jakarta landmarks/hubs, **10** `featuredPlaceIds`, and **4** `quickTrips` (used for starter search alongside all 6,807 stops). |
+| `places.json` | 19,565 B (~19.1 KB) | `1.0.0` | **54** curated Jakarta landmarks/hubs, **10** `featuredPlaceIds`, and **4** `quickTrips` (paired with `6,212` deduplicated stop clusters from `6,807` stops + `42` mainland *kecamatan* = **6,308** indexed Layer 1 entries). |
 | `jakarta_kecamatan.json` | 13,101 B (~12.8 KB) | verified | **44** DKI Jakarta *kecamatan* ADM4 mappings (**42** mainland + **2** Kepulauan Seribu islands) powering hyperlocal BMKG fetches, strict DKI CAP alert filtering, and `POST /api/weather-votes` validation. |
 
 ## `transit_network.json` Breakdown
@@ -25,7 +25,26 @@ Single-source-of-truth JSON datasets shared by **both** the Rust backend (`DATA_
 
 - `crowdedHubIds`: `krl-manggarai`, `krl-tanah-abang`, `krl-sudirman`, `mrt-dukuh-atas`, `krl-duri`.
 - Road paths are kept unsimplified (`70,032` vertices) for accurate street tracing on MapLibre.
-- `places.json` covers only curated landmarks (plus the 6,807 transit stops indexed at runtime). Full street/alley (*gang*) search remains `[UNSOLVED]` in [../PRD.md](../PRD.md).
+- `places.json` is the curated Layer 1 seed (**6,308** indexed entries total: `54` curated + `6,212` deduplicated stop clusters from `6,807` stops + `42` mainland *kecamatan* in `curated-layer1-v2`). Full Jakarta street/*gang*/POI search runs server-side via the separate `jakarta_places.db` release asset below (`0` bytes in Git or `dist/`).
+
+## Layer 2 Search Database (`jakarta_places.db`, Release Artifact)
+
+Built offline by [../scripts/README.md](../scripts/README.md) (`scripts/build_jakarta_places_db.py`), **excluded from Git and `dist/`**, and fetched during Docker build ([../Dockerfile.vercel](../Dockerfile.vercel)) into `/app/data/jakarta_places.db`. GitHub Pages stays static Layer 1 only.
+
+| Property | Value |
+| :--- | :--- |
+| Version / Format | `jakarta-fts5-v1` (SQLite FTS5, `content=''`, `unicode61 remove_diacritics 2`, `journal_mode=delete`, read-only safe) |
+| Release | [`places-db-v1`](https://github.com/stockfishZ/DipJKT/releases/tag/places-db-v1) (`jakarta_places.db.gz`) |
+| Size | `62,976,000` B (**60.06 MiB**) `.db` / `22,948,964` B (**21.89 MiB**) `.db.gz` |
+| SHA-256 (`.db.gz`) | `124ec933843811c918d1d9785188af7ca39f06aaa31a3633ce28c2b7e2290106` |
+| Built At / Bbox | `2027-01-02T13:45:44Z`, bbox `106.68,-6.37,106.98,-6.09`, clipped strictly to OSM 5-kota polygons (`0` outside rows) |
+| Total / Sources | **200,688** rows — `osm`: **62,633** · `overture`: **133,627** · `osm+overture`: **4,428** |
+| Direct FTS5 latency | Cold `P50 = 3.33 ms`, Warm `P50 = 2.71 ms` (25 queries) |
+
+- **Sources ($0 open):** OpenStreetMap (Geofabrik `java-270101.osm.pbf`, ODbL 1.0) + Overture Maps Places (`2026-12-16.0`, CC0 / CDLA-Permissive-2.0) + `data/jakarta_kecamatan.json`.
+- **By category:** `poi` `147,417` · `street` `24,721` · `office` `11,022` · `alley` `7,484` · `landmark` `4,913` · `campus` `2,135` · `mall` `1,268` · `station` `1,177` · `kelurahan` `262` · `neighborhood` `247` · `kecamatan` `42`.
+- **By district:** South Jakarta `57,672` · East Jakarta `42,506` · West Jakarta `38,634` · Central Jakarta `31,140` · North Jakarta `30,736`.
+- **Static snapshot caveat:** No live opening hours, phone numbers, reviews, photos, house numbers, or same-day openings/closures.
 
 ## `dipml_traffic.json` Coverage & Provenance
 

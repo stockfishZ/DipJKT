@@ -276,6 +276,11 @@ pub enum PlaceCategory {
     Office,
     Landmark,
     Neighborhood,
+    Kecamatan,
+    Kelurahan,
+    Street,
+    Alley,
+    Poi,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -287,6 +292,10 @@ pub struct Place {
     pub category: PlaceCategory,
     pub district: String,
     pub coord: Coord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_area: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -900,6 +909,10 @@ pub struct HealthResponse {
     pub place_count: usize,
     pub report_count: u64,
     pub jakarta_hour: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -940,6 +953,8 @@ pub struct PlaceSearchResponse {
     pub results: Vec<Place>,
     pub source: String,
     pub unsolved_notice: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -991,6 +1006,15 @@ mod tests {
             serde_json::to_string(&MistakeCategory::ClosedEntrance).unwrap(),
             "\"closedEntrance\""
         );
+        for (cat, expected) in [
+            (PlaceCategory::Kecamatan, "\"kecamatan\""),
+            (PlaceCategory::Kelurahan, "\"kelurahan\""),
+            (PlaceCategory::Street, "\"street\""),
+            (PlaceCategory::Alley, "\"alley\""),
+            (PlaceCategory::Poi, "\"poi\""),
+        ] {
+            assert_eq!(serde_json::to_string(&cat).unwrap(), expected);
+        }
     }
 
     #[test]

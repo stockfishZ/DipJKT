@@ -25,7 +25,7 @@ use crate::models::{
 use crate::router::{self, iso_utc_from_unix_ms, now_unix_ms, parse_iso_utc_ms};
 use crate::AppState;
 
-const DEFAULT_PLACE_SEARCH_LIMIT: usize = 8;
+const DEFAULT_PLACE_SEARCH_LIMIT: usize = 10;
 const MAX_PLACE_SEARCH_LIMIT: usize = 20;
 const DEFAULT_REPORT_LIST_LIMIT: usize = 20;
 const MAX_REPORT_LIST_LIMIT: usize = 100;
@@ -340,6 +340,8 @@ pub async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse
         place_count: state.places.places().len(),
         report_count,
         jakarta_hour: router::current_jakarta_hour(),
+        places_count: state.geocoder.places_count(),
+        places_source: Some(state.geocoder.source_id().to_string()),
     }))
 }
 
@@ -379,13 +381,18 @@ pub async fn search_places(
         .limit
         .unwrap_or(DEFAULT_PLACE_SEARCH_LIMIT)
         .clamp(1, MAX_PLACE_SEARCH_LIMIT);
-    let results = state.geocoder.search(&params.q, limit);
+    let geocoder = Arc::clone(&state.geocoder);
+    let q = params.q.clone();
+    let results = tokio::task::spawn_blocking(move || geocoder.search(&q, limit))
+        .await
+        .map_err(|err| AppError::internal("search_places.join", err))?;
 
     Ok(Json(PlaceSearchResponse {
         query: params.q,
         results,
         source: state.geocoder.source_id().to_string(),
         unsolved_notice: state.geocoder.is_unsolved_starter(),
+        total_count: state.geocoder.places_count(),
     }))
 }
 

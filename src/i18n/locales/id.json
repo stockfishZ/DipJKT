@@ -77,7 +77,20 @@
     "pinOriginLabel": "Pin awal",
     "pinDestinationLabel": "Pin tujuan",
     "myLocationLabel": "Lokasi sekarang",
-    "editTrip": "Ubah rute"
+    "editTrip": "Ubah rute",
+    "categories": {
+      "station": "Halte / Stasiun",
+      "mall": "Mal",
+      "campus": "Kampus",
+      "office": "Kantor",
+      "landmark": "Ikon kota",
+      "neighborhood": "Kawasan",
+      "kecamatan": "Kecamatan",
+      "kelurahan": "Kelurahan",
+      "street": "Jalan",
+      "alley": "Gang",
+      "poi": "Tempat"
+    }
   },
   "conditions": {
     "sectionTitle": "Kondisi jalan",

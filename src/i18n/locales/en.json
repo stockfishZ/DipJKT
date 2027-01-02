@@ -77,7 +77,20 @@
     "pinOriginLabel": "Pinned start",
     "pinDestinationLabel": "Pinned destination",
     "myLocationLabel": "Current location",
-    "editTrip": "Edit trip"
+    "editTrip": "Edit trip",
+    "categories": {
+      "station": "Transit stop",
+      "mall": "Mall",
+      "campus": "Campus",
+      "office": "Office",
+      "landmark": "Landmark",
+      "neighborhood": "Area",
+      "kecamatan": "District",
+      "kelurahan": "Sub-district",
+      "street": "Street",
+      "alley": "Alley",
+      "poi": "Place"
+    }
   },
   "conditions": {
     "sectionTitle": "Trip conditions",

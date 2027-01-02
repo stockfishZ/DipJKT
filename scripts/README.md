@@ -43,3 +43,67 @@ python scripts/build_dipml_data.py `
 ```
 
 Requires Python 3.11+ with `numpy`.
+
+---
+
+## `build_jakarta_places_db.py`
+
+Builds the Layer 2 read-only SQLite FTS5 search database (`jakarta_places.db`, schema `jakarta-fts5-v1`) covering all of mainland DKI Jakarta (`106.68..106.98, -6.37..-6.09`). The built `.db.gz` is hosted as a GitHub Release asset (`places-db-v1` on `stockfishZ/DipJKT`) rather than committed to Git so the repository stays slim.
+
+### Free Open Sources (`$0`, Zero Paid APIs)
+
+1. **OpenStreetMap DKI Jakarta** (`Geofabrik java-latest.osm.pbf`, ODbL 1.0) — extracted via DuckDB C++ `spatial` (`ST_ReadOSM`) into intermediate Parquet tables (`jkt_nodes`, `jkt_rels`, `jkt_ways`):
+   - Real mainland admin boundary polygons (`admin_level=5` 5 Kota Administrasi, `admin_level=6` 42 Kecamatan, `admin_level=7`/`8` 262 Kelurahan) assembled with Shapely `polygonize` for exact point-in-polygon clipping (excluding Depok, Bekasi, Tangerang, Bogor, and Kepulauan Seribu) and accurate `district` / `sub_area` tagging.
+   - Named `highway` streets (`Jalan`/`Jl.`) and alleys (`Gang`/`Gg.`), deduplicated to single representative road-midpoint entries (`street` per kota, `alley` per kota + `sub_area`).
+   - Named POIs (nodes, closed ways, and multipolygon relations) across `amenity`, `shop`, `building`, `office`, `leisure`, `tourism`, `healthcare`, `historic`, `aeroway`, `railway`, `public_transport`, and `place`.
+2. **Overture Maps Places** (`s3://overturemaps-us-west-2/release/2026-12-16.0/theme=places/type=place/*`, CC0/CDLA-Permissive-2.0) — queried via DuckDB HTTP/S3 bbox pushdown (never downloads the planet). Supports both `taxonomy` + `basic_category` (`2026-12-16.0`) and legacy `categories` schemas.
+3. **`data/jakarta_kecamatan.json`** — canonical 42 mainland kecamatan rows (`id: kec-<id>`, priority `82`) plus nearest-kecamatan fallback.
+
+### CLI Flags
+
+| Flag | Purpose |
+| :--- | :--- |
+| `--osm-pbf` | Path to Geofabrik `java-latest.osm.pbf`. |
+| `--work-dir` | Intermediate Parquet directory (`jkt_{nodes,rels,ways}.parquet`). |
+| `--reuse-osm-extract` | Skip `ST_ReadOSM` scan and reuse existing Parquets in `--work-dir`. |
+| `--overture-parquet` | Path to local bbox-filtered Overture Places Parquet. |
+| `--fetch-overture` | Pull bbox-filtered Overture Places Parquet via DuckDB S3. |
+| `--overture-release` | Overture Maps release tag (default: `2026-12-16.0`). |
+| `--kecamatan-json` | Canonical `data/jakarta_kecamatan.json` (default: repo file). |
+| `--output-db` | Target SQLite FTS5 DB path (default: `_scratch/places-build/jakarta_places.db`). |
+| `--output-gz` | Target gzip path (default: `<output-db>.gz`, plus `<output-gz>.sha256`). |
+| `--duckdb-tmp` | DuckDB temp & extension directory. |
+| `--bbox` | Bounding box `min_lng,min_lat,max_lng,max_lat` (default: `106.68,-6.37,106.98,-6.09`). |
+| `--min-overture-conf` | Minimum Overture confidence for consumer POIs (default: `0.55`; high-value civic/transit/health/education allowed from `0.48`). |
+| `--skip-bench` | Skip the 25-query FTS5 latency benchmark. |
+
+### SQLite FTS5 Schema (`jakarta-fts5-v1`)
+
+- `places_meta (key TEXT PRIMARY KEY, value TEXT)`: `version`, `built_at`, `sources`, `total_count`, `osm_count`, `overture_count`, `osm_overture_count`, `bbox`, `counts_by_category`, `counts_by_district`.
+- `places (id TEXT PRIMARY KEY, name, norm_name, category, district, sub_area, lat, lng, priority, source, aliases)` — indexed with `idx_places_norm_name` and `PRAGMA journal_mode = DELETE`.
+- `places_fts USING fts5(norm_name, aliases, sub_area, district_search, content='', tokenize='unicode61 remove_diacritics 2')` — inserted with `rowid = places.rowid` (zero duplicated text). Optimized with `INSERT INTO places_fts(places_fts) VALUES('optimize'); VACUUM; ANALYZE;`.
+- Categories: `kecamatan`, `kelurahan`, `neighborhood`, `station`, `mall`, `campus`, `landmark`, `office`, `poi`, `street`, `alley`.
+- Hygiene: strips phone/WhatsApp spam (`08...`, `WhatsApp`, `cs_08`, `021-...`), address-stuffed `rno` scraper entries, junk/numeric/single-char names, noisy commercial categories below `0.85` confidence, and deduplicates `(norm_name, 100m)` merging matches to `source="osm+overture"`.
+
+### Current Build (`places-db-v1`, built `2027-01-02`)
+
+- **Total rows:** `200,688` (`osm`: `62,633` | `overture`: `133,627` | `osm+overture`: `4,428`)
+- **By district:** South `57,672`, East `42,506`, West `38,634`, Central `31,140`, North `30,736` (`0` outside mainland DKI Jakarta)
+- **By category:** `poi` `147,417`, `street` `24,721`, `office` `11,022`, `alley` `7,484`, `landmark` `4,913`, `campus` `2,135`, `mall` `1,268`, `station` `1,177`, `kelurahan` `262`, `neighborhood` `247`, `kecamatan` `42`
+- **Sizes:** `60.06 MB` `.db` / `21.89 MB` `.db.gz`
+- **SHA-256 (`.db.gz`):** `124ec933843811c918d1d9785188af7ca39f06aaa31a3633ce28c2b7e2290106`
+- **Direct FTS5 latency (25 queries):** Cold P50 `3.33 ms`, Warm P50 `2.71 ms` (specific multi-token queries `0.75–3.6 ms`; broad single-token district queries like `jaksel` hit 57k rows at ~70–102 ms without Layer 1 short-circuiting).
+
+### Example Run
+
+```powershell
+# Python 3.11+ with duckdb, shapely (keep scratch/cache dirs off C: if preferred)
+python scripts/build_jakarta_places_db.py `
+  --osm-pbf "D:\Project\DipJKT\_scratch\places-build\downloads\java-latest.osm.pbf" `
+  --work-dir "D:\Project\DipJKT\_scratch\places-build\tmp" `
+  --overture-parquet "D:\Project\DipJKT\_scratch\places-build\downloads\overture_jakarta_v2.parquet" `
+  --fetch-overture `
+  --kecamatan-json data/jakarta_kecamatan.json `
+  --output-db "D:\Project\DipJKT\_scratch\places-build\jakarta_places.db" `
+  --duckdb-tmp "D:\Project\DipJKT\_scratch\places-build\duckdb-tmp"
+```
