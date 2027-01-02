@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -18,8 +18,6 @@ import {
   type TutorialSectionId,
 } from '../../data/tutorial';
 import type { Lang } from '../../types';
-
-const Tutorial3DStory = lazy(() => import('./tutorial3d/Tutorial3DStory'));
 
 export interface TutorialDrawerProps {
   open: boolean;
@@ -123,7 +121,6 @@ function MikrotransLoopDiagram({ lang }: { lang: Lang }) {
 
 export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
   const { t } = useTranslation();
-  const [viewMode, setViewMode] = useState<'story' | 'details'>('story');
   const [activeIndex, setActiveIndex] = useState(0);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -172,11 +169,7 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: 20, opacity: 0 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className={`relative flex w-full max-w-[660px] flex-col overflow-hidden rounded-t-[20px] border border-line text-ink lg:rounded-[20px] ${
-              viewMode === 'story'
-                ? 'h-[86dvh] max-h-[760px] min-h-0 bg-[#f2f0eb]'
-                : 'max-h-[90dvh] bg-card'
-            }`}
+            className="relative flex max-h-[90dvh] w-full max-w-[600px] flex-col rounded-t-[20px] border border-line bg-card text-ink lg:rounded-[20px]"
             style={{
               boxShadow: 'var(--shadow-panel)',
               paddingBottom: 'var(--safe-bottom)',
@@ -188,74 +181,29 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
             </div>
 
             {/* Header */}
-            <header
-              className={`flex items-center justify-between gap-2 px-5 pb-3 pt-3 lg:pt-4 ${
-                viewMode === 'story' ? 'bg-[#f2f0eb]' : 'border-b border-line'
-              }`}
-            >
-              <div className="min-w-0">
+            <header className="flex items-start justify-between gap-3 border-b border-line px-5 pb-3.5 pt-3.5 lg:pt-5">
+              <div>
                 <h2
                   id="tutorial-dialog-title"
-                  className="m-0 truncate text-[17px] font-bold tracking-[-0.02em] text-ink"
+                  className="m-0 text-[18px] font-bold tracking-[-0.02em] text-ink"
                 >
                   {t('tutorial.title')}
                 </h2>
+                <p className="m-0 mt-1 text-[13px] leading-snug text-muted">
+                  {t('tutorial.subtitle')}
+                </p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <div
-                  className="inline-flex items-center gap-0.5 rounded-full border border-line bg-paper/90 p-0.5"
-                  role="group"
-                  aria-label={t('tutorial.navLabel')}
-                >
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === 'story'}
-                    onClick={() => setViewMode('story')}
-                    className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
-                      viewMode === 'story'
-                        ? 'bg-ink text-card'
-                        : 'text-muted hover:text-ink'
-                    }`}
-                  >
-                    {t('tutorial.viewStory')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === 'details'}
-                    onClick={() => setViewMode('details')}
-                    className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
-                      viewMode === 'details'
-                        ? 'bg-ink text-card'
-                        : 'text-muted hover:text-ink'
-                    }`}
-                  >
-                    {t('tutorial.viewDetails')}
-                  </button>
-                </div>
-                <button
-                  ref={closeBtnRef}
-                  type="button"
-                  onClick={onClose}
-                  aria-label={t('tutorial.closeButton')}
-                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-line bg-paper text-ink transition-colors hover:bg-surface lg:h-9 lg:w-9"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
+              <button
+                ref={closeBtnRef}
+                type="button"
+                onClick={onClose}
+                aria-label={t('tutorial.closeButton')}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] border border-line bg-paper text-ink transition-colors hover:bg-surface lg:h-9 lg:w-9"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
             </header>
 
-            {viewMode === 'story' ? (
-              <Suspense
-                fallback={
-                  <div className="flex min-h-0 flex-1 items-center justify-center bg-[#f2f0eb] text-[13px] font-bold text-muted">
-                    {t('tutorial.loading3d')}
-                  </div>
-                }
-              >
-                <Tutorial3DStory lang={lang} />
-              </Suspense>
-            ) : (
-              <>
             {/* Topic selector tabs */}
             <nav
               aria-label={t('tutorial.navLabel')}
@@ -425,8 +373,6 @@ export function TutorialDrawer({ open, lang, onClose }: TutorialDrawerProps) {
                 </button>
               )}
             </footer>
-              </>
-            )}
           </motion.div>
         </div>
       )}

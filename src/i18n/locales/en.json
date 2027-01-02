@@ -285,50 +285,7 @@
       "directions": "Directions"
     },
     "tapInOutRule": "Tap in and out",
-    "footerNote": "Payment selection is not inside route search. Check station signs or operator apps for current tariff updates.",
-    "viewStory": "3D Story",
-    "viewDetails": "Details",
-    "scrollCue": "Scroll down!",
-    "loading3d": "Loading 3D transit models…",
-    "loadError3d": "Could not load 3D scene. Switch to Details above for the full guide.",
-    "slideAria": "Slide {{num}}",
-    "storyBeats": [
-      {
-        "kicker": "01 · TAP & GO",
-        "title": "One card rides everything.",
-        "body": "Tap in when you enter, tap out when you leave. Bank e-money cards (Flazz, e-money, TapCash, BRIZZI) and JakLingko work across MRT, LRT, KRL, TransJakarta, and Mikrotrans.",
-        "chip": "BEEP · Rp3.500",
-        "chipTone": "emerald"
-      },
-      {
-        "kicker": "02 · MRT JAKARTA",
-        "title": "MRT weaves past the jam.",
-        "body": "Elevated and underground rail (Rp3k–14k, every 5–10 min) skips surface traffic and heavy rain entirely—making it the reliable spine whenever Jakarta clogs up.",
-        "chip": "MRT · Rp3k–14k · 5–10m",
-        "chipTone": ""
-      },
-      {
-        "kicker": "03 · TRANSJAKARTA BRT",
-        "title": "TransJakarta fills the gaps.",
-        "body": "Right behind the rail sits the cobalt-and-white BRT (Rp3.5k). Dedicated bus lanes connect across every corridor—including 24-hour night service on major routes.",
-        "chip": "TJ BRT · Rp3.5k · 5–20m",
-        "chipTone": "blue"
-      },
-      {
-        "kicker": "04 · MIKROTRANS JAKLINGKO",
-        "title": "Wave the Mikrotrans.",
-        "body": "Compact blue-and-white Carry angkot loops cost Rp0 with JakLingko. Wait on the curb matching DipJKT's arrow, wave it down, tap on board, and say \"Kiri, pak!\" before your stop.",
-        "chip": "Rp0 · JakLingko · \"Kiri, pak!\"",
-        "chipTone": "emerald"
-      },
-      {
-        "kicker": "05 · FINAL STOP SIGN",
-        "title": "Always read the final stop.",
-        "body": "Every bus and train header names its final terminus—not the stop you are standing at. Match the glowing amber sign above the windshield to DipJKT's direction line.",
-        "chip": "1 · BLOK M → BUNDARAN HI",
-        "chipTone": ""
-      }
-    ]
+    "footerNote": "Payment selection is not inside route search. Check station signs or operator apps for current tariff updates."
   },
   "report": {
     "title": "Report a mistake",

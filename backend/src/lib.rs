@@ -273,7 +273,6 @@ async fn json_payload_too_large(req: Request, next: Next) -> Response {
 async fn normalize_js_mime_for_workers(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_ascii_lowercase();
     let is_js_module = path.ends_with(".js") || path.ends_with(".mjs");
-    let is_glb = path.ends_with(".glb");
     let mut res = next.run(req).await;
     if is_js_module && res.status().is_success() {
         let needs_fix = res
@@ -287,11 +286,6 @@ async fn normalize_js_mime_for_workers(req: Request, next: Next) -> Response {
                 HeaderValue::from_static("text/javascript; charset=utf-8"),
             );
         }
-    } else if is_glb && res.status().is_success() {
-        res.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("model/gltf-binary"),
-        );
     }
 
     if res.status().is_success() && !path.starts_with("/api") {
@@ -310,11 +304,6 @@ async fn normalize_js_mime_for_workers(req: Request, next: Next) -> Response {
             res.headers_mut().insert(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("public, max-age=31536000, immutable"),
-            );
-        } else if is_glb {
-            res.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=604800"),
             );
         }
     }

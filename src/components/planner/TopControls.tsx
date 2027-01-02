@@ -23,6 +23,7 @@ export function TopControls({
 }: TopControlsProps) {
   const { t } = useTranslation();
   const nextLang: Lang = lang === 'en' ? 'id' : 'en';
+  void onOpenTutorial;
 
   if (variant === 'home') {
     return (
@@ -63,10 +64,11 @@ export function TopControls({
 
         <button
           type="button"
-          onClick={onOpenTutorial}
+          disabled
+          aria-disabled="true"
           aria-label={t('nav.tutorialAria')}
           title={t('nav.tutorialFull')}
-          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98] lg:h-9"
+          className="inline-flex h-11 min-w-[44px] cursor-not-allowed items-center justify-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-semibold text-muted opacity-45 lg:h-9"
         >
           <BookOpen className="h-[15px] w-[15px] shrink-0 text-muted" aria-hidden="true" />
           <span className="hidden min-[480px]:inline">{t('nav.tutorial')}</span>
@@ -122,10 +124,11 @@ export function TopControls({
 
         <button
           type="button"
-          onClick={onOpenTutorial}
+          disabled
+          aria-disabled="true"
           aria-label={t('nav.tutorialAria')}
           title={t('nav.tutorialFull')}
-          className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
+          className="inline-flex h-11 min-w-[44px] cursor-not-allowed items-center justify-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-muted opacity-45"
         >
           <BookOpen className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
           <span className="hidden min-[520px]:inline">{t('nav.tutorial')}</span>
@@ -206,9 +209,11 @@ export function TopControls({
 
       <button
         type="button"
-        onClick={onOpenTutorial}
+        disabled
+        aria-disabled="true"
         aria-label={t('nav.tutorialAria')}
-        className="inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-semibold text-ink transition-all duration-150 hover:-translate-y-px hover:bg-surface active:translate-y-px active:scale-[0.985]"
+        title={t('nav.tutorialFull')}
+        className="inline-flex h-9 cursor-not-allowed items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-semibold text-muted opacity-45"
       >
         <BookOpen className="h-4 w-4 text-muted" aria-hidden="true" />
         <span>{t('nav.tutorialFull')}</span>
