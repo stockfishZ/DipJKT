@@ -727,11 +727,11 @@ export default function Tutorial3DStory({ lang }: Tutorial3DStoryProps) {
         const tj = models.tj!;
         const mikro = models.mikro!;
 
-        matUpgrader(card, { modelName: 'card' });
-        matUpgrader(reader, { modelName: 'reader' });
-        const mrtMeta = matUpgrader(mrt, { modelName: 'mrt' });
-        const tjMeta = matUpgrader(tj, { modelName: 'tj' });
-        const mikroMeta = matUpgrader(mikro, { modelName: 'mikro' });
+        matUpgrader.upgradeObject(card, 'card');
+        matUpgrader.upgradeObject(reader, 'reader');
+        const mrtMeta = matUpgrader.upgradeObject(mrt, 'mrt');
+        const tjMeta = matUpgrader.upgradeObject(tj, 'tj');
+        const mikroMeta = matUpgrader.upgradeObject(mikro, 'mikro');
 
         // 1. Reader & graphite plinth
         reader.position.set(0, 0, 0);
@@ -1038,7 +1038,8 @@ export default function Tutorial3DStory({ lang }: Tutorial3DStoryProps) {
         applyScene(0, performance.now());
         rafId = window.requestAnimationFrame(tick);
       })
-      .catch(() => {
+      .catch((err) => {
+        console.error('[DipJKT 3D] failed to initialize scene:', err);
         if (!disposed) setLoadError(true);
       });
 
@@ -1074,6 +1075,7 @@ export default function Tutorial3DStory({ lang }: Tutorial3DStoryProps) {
         concretePBR.roughnessMap,
         contactShadowTex,
       ].forEach((tex) => tex?.dispose());
+      matUpgrader.dispose();
       studioEnv.dispose();
       renderer.dispose();
     };

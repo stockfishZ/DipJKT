@@ -5,23 +5,21 @@ export function createStudioEnvironment(renderer: THREE.WebGLRenderer): {
   dispose(): void;
 };
 
+export interface UpgradedObjectMeta {
+  glassMeshes: THREE.Mesh[];
+  headlampMeshes: THREE.Mesh[];
+  taillampMeshes: THREE.Mesh[];
+  emeraldMeshes: THREE.Mesh[];
+}
+
 export function createMaterialUpgrader(textures: {
   brushedSteel?: Record<string, unknown>;
   brushedGold?: Record<string, unknown>;
   anodizedDark?: Record<string, unknown>;
   tireTread?: Record<string, unknown>;
-}): (
-  root: THREE.Object3D,
-  opts?: { modelName?: string }
-) => {
-  headlampMeshes: THREE.Mesh[];
-  taillampMeshes: THREE.Mesh[];
-  ledScreenMeshes: THREE.Mesh[];
-  glassMeshes: THREE.Mesh[];
-  tireMeshes: THREE.Mesh[];
-  rimMeshes: THREE.Mesh[];
-  wheelMeshes: THREE.Mesh[];
-  upgradedCount: number;
+}): {
+  upgradeObject(root: THREE.Object3D, modelTag: string): UpgradedObjectMeta;
+  dispose(): void;
 };
 
 export function createGlowSprite(
@@ -43,6 +41,4 @@ export function buildWheelSpinners(
 ): Array<{
   pivot: THREE.Group;
   radius: number;
-  center: THREE.Vector3;
-  modelTag: string;
 }>;
