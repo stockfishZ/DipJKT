@@ -21,6 +21,8 @@ import {
   Waves,
   X,
 } from 'lucide-react';
+import { formatPlaceDisplayName } from '../../data/places';
+import { LINE_BY_ID } from '../../data/transitNetwork';
 import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
 import type {
   JakartaRegionId,
@@ -298,6 +300,9 @@ export function RouteDetail({
   const [copiedLegId, setCopiedLegId] = useState<string | null>(null);
   const [handoffLegId, setHandoffLegId] = useState<string | null>(null);
 
+  const displayOriginLabel = formatPlaceDisplayName(originLabel, lang);
+  const displayDestinationLabel = formatPlaceDisplayName(destinationLabel, lang);
+
   const [minDur, maxDur] = route.totalDurationMin;
   const durationText = minDur === maxDur ? `${minDur}` : `${minDur}–${maxDur}`;
 
@@ -373,7 +378,7 @@ export function RouteDetail({
               {t('routeDetail.summaryTitle')}
             </h2>
             <p className="m-0 truncate text-[12px] font-medium text-muted">
-              {originLabel} → {destinationLabel}
+              {displayOriginLabel} → {displayDestinationLabel}
             </p>
             <div className="mt-1.5 flex items-baseline gap-1.5">
               <span className="font-num text-[30px] font-extrabold leading-none tracking-[-0.03em] text-ink">
@@ -473,6 +478,7 @@ export function RouteDetail({
         route={route}
         originLabel={originLabel}
         destinationLabel={destinationLabel}
+        lang={lang}
       />
 
       {/* Operating-hour banner */}
@@ -522,8 +528,13 @@ export function RouteDetail({
             const isMikro = leg.mode === 'mikrotrans';
             const isOjol = leg.mode === 'ojol_moto' || leg.mode === 'ojol_car';
             const isRailOrBrt = !isWalk && !isMikro && !isOjol;
-            const isNightCorridor = leg.lineId === 'tj-1' || leg.lineId === 'tj-9';
+            const isNightCorridor = Boolean(
+              leg.lineId && LINE_BY_ID.get(leg.lineId)?.operatingHours?.is24h === true,
+            );
             const copyTarget = leg.deepLink?.targetLabel || leg.fromName;
+            const displayTarget = formatPlaceDisplayName(copyTarget, lang);
+            const displayFromName = formatPlaceDisplayName(leg.fromName, lang);
+            const displayToName = formatPlaceDisplayName(leg.toName, lang);
 
             const lineStyle: React.CSSProperties = isWalk
               ? { borderLeft: `3px dotted ${leg.color}` }
@@ -583,14 +594,49 @@ export function RouteDetail({
                   </div>
 
                   {/* Plain-English per-step traffic, rain, GG, CFD, flood notes */}
-                  {leg.mode !== 'walk' && leg.dipml && (() => {
+                  {leg.dipml && (() => {
                     const info = leg.dipml;
-                    const isRail = info.confidence === 'rail_immune';
+                    const isRail =
+                      (leg.mode === 'mrt' || leg.mode === 'lrt' || leg.mode === 'krl') &&
+                      info.confidence === 'rail_immune';
                     const hasFlood = Boolean(info.floodSeverity && info.floodSeverity !== 'unknown');
-                    const hasRain = Boolean(route.dipml?.rainAdjusted && !isRail && info.addedMinutes > 0);
+                    const hasRain = Boolean(
+                      !isWalk && route.dipml?.rainAdjusted && !isRail && info.addedMinutes > 0,
+                    );
                     const chips: Array<{ key: string; label: string; tone: string; Icon?: typeof TrainFront }> = [];
 
-                    if (isRail && hasAnyRoadDisruption) {
+                    if (isWalk) {
+                      if (info.stormAlert) {
+                        chips.push({
+                          key: 'storm',
+                          label: t('strip.details.stormAlert', { alert: info.stormAlert }),
+                          tone: 'bg-danger-bg text-danger',
+                          Icon: AlertTriangle,
+                        });
+                      }
+                      if (hasFlood) {
+                        chips.push({
+                          key: 'flood',
+                          label: t('dipml.step.floodNearby'),
+                          tone: 'bg-danger-bg text-danger',
+                          Icon: Waves,
+                        });
+                      } else if (info.legHeavyRain) {
+                        chips.push({
+                          key: 'heavy-rain',
+                          label: t('dipml.live.heavyRainLabel'),
+                          tone: 'bg-[#e6eef3] text-[#1d4058]',
+                          Icon: CloudRain,
+                        });
+                      } else if (info.legRaining) {
+                        chips.push({
+                          key: 'rain',
+                          label: t('dipml.live.rainLabel'),
+                          tone: 'bg-[#e6eef3] text-[#1d4058]',
+                          Icon: CloudRain,
+                        });
+                      }
+                    } else if (isRail && hasAnyRoadDisruption) {
                       chips.push({
                         key: 'rail',
                         label: t('dipml.step.railClear'),
@@ -684,7 +730,7 @@ export function RouteDetail({
                               })}
                         </p>
                         <p className="text-[12px] text-muted">
-                          {leg.fromName} → {leg.toName}
+                          {displayFromName} → {displayToName}
                         </p>
                       </>
                     ) : isOjol ? (
@@ -692,7 +738,7 @@ export function RouteDetail({
                         <p className="text-[13.5px] font-semibold text-ink">
                           {t('routeDetail.ojolStep', {
                             service: leg.mode === 'ojol_moto' ? 'GoRide / GrabBike' : 'GoCar / GrabCar',
-                            target: copyTarget,
+                            target: displayTarget,
                           })}
                         </p>
                         <p className="text-[12px] text-muted tabular-nums">
@@ -762,10 +808,10 @@ export function RouteDetail({
                           </p>
                         )}
                         <p className="m-0 text-[12.5px] font-medium text-ink">
-                          {t('routeDetail.boardAt', { stop: leg.fromName })}
+                          {t('routeDetail.boardAt', { stop: displayFromName })}
                         </p>
                         <p className="m-0 text-[12.5px] text-muted">
-                          {t('routeDetail.exitAt', { stop: leg.toName })}
+                          {t('routeDetail.exitAt', { stop: displayToName })}
                           {leg.stopCount && leg.stopCount > 0 ? (
                             <span className="tabular-nums">
                               {' '}

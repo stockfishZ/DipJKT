@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{params, Connection, OpenFlags};
 
 use crate::data::{KecamatanData, PlacesData, TransitNetwork};
+use crate::geo::haversine_meters;
 use crate::models::{Place, PlaceCategory, Stop, TransitMode};
 
 const STOP_DEDUPE_CELL_DEG: f64 = 0.0015; // ~167m cell at Jakarta latitude (-6.2)
 const MERGE_DEDUPE_CELL_DEG: f64 = 0.0009; // ~100m cell at Jakarta latitude (-6.2)
+const STATION_NEAR_DEDUPE_METERS: f64 = 200.0;
 const FTS_CANDIDATE_LIMIT: usize = 120;
 const MAX_FTS_QUERY_TOKENS: usize = 8;
 const MAX_SEARCH_QUERY_CHARS: usize = 128;
@@ -18,16 +20,69 @@ pub const LAYER1_SOURCE_ID: &str = "curated-layer1-v2";
 pub const LAYER2_SOURCE_ID: &str = "jakarta-fts5-v1";
 const CURATED_PRIORITY: u32 = 100;
 const KECAMATAN_PRIORITY: u32 = 82;
+const DIST1_AUTHORITY_BOOST: u32 = 6;
+const KIOSK_POI_PENALTY: u32 = 25;
+
+/// Station qualifier tokens used to detect near-duplicate station/halte variants.
+const STATION_INDICATOR_TOKENS: &[&str] = &["stasiun", "st", "halte", "transjakarta", "ka"];
+
+/// Tokens stripped when building a canonical core station key for ~200m deduplication.
+const STATION_STRIP_TOKENS: &[&str] = &[
+    "stasiun",
+    "st",
+    "ka",
+    "halte",
+    "transjakarta",
+    "plaza",
+    "jakarta",
+];
+
+/// Retail/kiosk/facility POI keywords de-ranked on non-kiosk queries so real stations win.
+const KIOSK_POI_TOKENS: &[&str] = &[
+    "lawson",
+    "indomaret",
+    "alfamart",
+    "alfamidi",
+    "familymart",
+    "kfc",
+    "mcd",
+    "mcdonalds",
+    "burger",
+    "starbucks",
+    "subway",
+    "hokben",
+    "solaria",
+    "mixue",
+    "chatime",
+    "atm",
+    "musala",
+    "mushola",
+    "musholla",
+    "mushalla",
+    "toilet",
+    "wc",
+    "warung",
+    "kios",
+    "kiosk",
+    "konter",
+    "minimarket",
+    "apotek",
+    "laundry",
+    "parkir",
+    "parking",
+    "loket",
+];
 
 /// Multi-word and shorthand phrase replacements (checked longest-first on token boundaries).
 /// District aliases are included here so `canon_q` and `canon_district` normalize identically.
 const PHRASE_CANON_RULES: &[(&[&str], &str)] = &[
-    (
-        &["rumah", "sakit", "umum", "daerah"],
-        "rumah sakit umum daerah",
-    ),
-    (&["rsud"], "rumah sakit umum daerah"),
+    (&["rumah", "sakit", "umum", "daerah"], "rumah sakit"),
+    (&["rumah", "sakit", "umum", "pusat"], "rumah sakit"),
+    (&["rumah", "sakit", "umum"], "rumah sakit"),
     (&["rumah", "sakit"], "rumah sakit"),
+    (&["rsup"], "rumah sakit"),
+    (&["rsud"], "rumah sakit"),
+    (&["rsu"], "rumah sakit"),
     (&["rs"], "rumah sakit"),
     (&["sma", "negeri"], "sma negeri"),
     (&["sman"], "sma negeri"),
@@ -105,6 +160,8 @@ struct SearchEntry {
     norm_aliases: Vec<String>,
     canon_aliases: Vec<String>,
     has_canon_diff: bool,
+    station_core: Option<String>,
+    has_kiosk_token: bool,
     name_tokens: Vec<String>,
     haystack_tokens: Vec<String>,
     cell_100m: (i32, i32),
@@ -209,10 +266,30 @@ impl CuratedPlaceGeocoder {
             }
         }
 
-        let mut clustered: Vec<(&Stop, u32)> = best_by_cluster.into_values().collect();
-        clustered.sort_by(|(sa, _), (sb, _)| sa.id.cmp(&sb.id));
+        let mut clustered: Vec<(&Stop, u32, Option<String>)> = best_by_cluster
+            .into_iter()
+            .map(|((nn, _, _), (stop, priority))| (stop, priority, station_core_key(&nn)))
+            .collect();
+        clustered.sort_by(|(sa, pa, _), (sb, pb, _)| pb.cmp(pa).then_with(|| sa.id.cmp(&sb.id)));
 
-        for (stop, priority) in clustered {
+        // Collapse near-duplicate station/halte variants sharing a normalized core within ~200m
+        // (e.g. `Plaza St. Manggarai` & `St. Manggarai` collapse to `Stasiun Manggarai`).
+        let mut kept_station_cores: HashMap<String, Vec<[f64; 2]>> = HashMap::new();
+        for (stop, priority, core_opt) in clustered {
+            if let Some(ref core) = core_opt {
+                if let Some(coords) = kept_station_cores.get(core) {
+                    if coords
+                        .iter()
+                        .any(|&c| haversine_meters(c, stop.coord) <= STATION_NEAR_DEDUPE_METERS)
+                    {
+                        continue;
+                    }
+                }
+                kept_station_cores
+                    .entry(core.clone())
+                    .or_default()
+                    .push(stop.coord);
+            }
             let place = Place {
                 id: format!("stop-{}", stop.id),
                 name: stop.name.clone(),
@@ -269,8 +346,12 @@ impl PlaceGeocoder for CuratedPlaceGeocoder {
 
         let mut results = Vec::with_capacity(clamped_limit.min(scored.len()));
         let mut seen_names: HashSet<&str> = HashSet::new();
+        let mut seen_station_cores: HashMap<&str, Vec<[f64; 2]>> = HashMap::new();
         for (_, entry) in scored {
             if !seen_names.insert(entry.norm_name.as_str()) {
+                continue;
+            }
+            if is_near_duplicate_station(entry, &mut seen_station_cores) {
                 continue;
             }
             results.push(entry.place.clone());
@@ -516,6 +597,7 @@ impl PlaceGeocoder for HybridPlaceGeocoder {
         let l1_scored = self.layer1.score_all(&query_ctx);
         let mut l1_names: HashSet<&str> = HashSet::new();
         let mut l1_cells: HashSet<(&str, i32, i32)> = HashSet::new();
+        let mut l1_station_cores: HashMap<&str, Vec<[f64; 2]>> = HashMap::new();
 
         let mut combined: Vec<(u32, &SearchEntry)> =
             Vec::with_capacity(l1_scored.len() + FTS_CANDIDATE_LIMIT);
@@ -526,12 +608,18 @@ impl PlaceGeocoder for HybridPlaceGeocoder {
                 entry.cell_100m.0,
                 entry.cell_100m.1,
             ));
+            if let Some(core) = entry.station_core.as_deref() {
+                l1_station_cores
+                    .entry(core)
+                    .or_default()
+                    .push(entry.place.coord);
+            }
             combined.push((score, entry));
         }
 
         let l2_entries = self.query_fts(&query_ctx);
         for entry in &l2_entries {
-            // Layer 1 always wins on exact norm_name or same ~100m grid cell.
+            // Layer 1 always wins on exact norm_name, same ~100m grid cell, or station core within ~200m.
             if l1_names.contains(entry.norm_name.as_str()) {
                 continue;
             }
@@ -541,6 +629,15 @@ impl PlaceGeocoder for HybridPlaceGeocoder {
                 entry.cell_100m.1,
             )) {
                 continue;
+            }
+            if let Some(core) = entry.station_core.as_deref() {
+                if let Some(coords) = l1_station_cores.get(core) {
+                    if coords.iter().any(|&c| {
+                        haversine_meters(c, entry.place.coord) <= STATION_NEAR_DEDUPE_METERS
+                    }) {
+                        continue;
+                    }
+                }
             }
             // Floor FTS5-matched hits at score 1 so multi-column FTS hits are retained if sparse.
             let score = score_entry(entry, &query_ctx).max(1);
@@ -553,6 +650,7 @@ impl PlaceGeocoder for HybridPlaceGeocoder {
         let mut seen_l1_names: HashSet<&str> = HashSet::new();
         let mut seen_cells: HashSet<(&str, i32, i32)> = HashSet::new();
         let mut seen_l2_area: HashSet<(&str, &str, &str)> = HashSet::new();
+        let mut seen_station_cores: HashMap<&str, Vec<[f64; 2]>> = HashMap::new();
 
         for (_, entry) in combined {
             let cell_key = (
@@ -577,6 +675,9 @@ impl PlaceGeocoder for HybridPlaceGeocoder {
                 if !seen_l2_area.insert(area_key) {
                     continue;
                 }
+            }
+            if is_near_duplicate_station(entry, &mut seen_station_cores) {
+                continue;
             }
             results.push(entry.place.clone());
             if results.len() >= clamped_limit {
@@ -805,6 +906,8 @@ fn build_search_entry_with_extra_aliases(
 
     let lower_name = place.name.to_lowercase();
     let cell = cell_100m(place.coord);
+    let station_core = station_core_key(&norm_name);
+    let has_kiosk_token = contains_kiosk_token(&norm_name);
     let has_canon_diff = canon_name != norm_name
         || canon_district != norm_district
         || canon_sub_area != norm_sub_area
@@ -825,10 +928,81 @@ fn build_search_entry_with_extra_aliases(
         norm_aliases,
         canon_aliases,
         has_canon_diff,
+        station_core,
+        has_kiosk_token,
         name_tokens,
         haystack_tokens,
         cell_100m: cell,
     }
+}
+
+/// Canonical core station name for ~200m near-duplicate station/halte deduplication.
+/// Returns `None` unless the normalized name contains a station qualifier token so malls
+/// like `Plaza Indonesia` or `Plaza Senayan` are never collapsed.
+fn station_core_key(norm_name: &str) -> Option<String> {
+    let tokens: Vec<&str> = norm_name.split(' ').filter(|t| !t.is_empty()).collect();
+    if !tokens.iter().any(|t| STATION_INDICATOR_TOKENS.contains(t)) {
+        return None;
+    }
+    let core_parts: Vec<&str> = tokens
+        .into_iter()
+        .filter(|t| !STATION_STRIP_TOKENS.contains(t))
+        .collect();
+    if core_parts.is_empty() {
+        return None;
+    }
+    Some(core_parts.join(" "))
+}
+
+fn is_near_duplicate_station<'a>(
+    entry: &'a SearchEntry,
+    seen_station_cores: &mut HashMap<&'a str, Vec<[f64; 2]>>,
+) -> bool {
+    let Some(core) = entry.station_core.as_deref() else {
+        return false;
+    };
+    if let Some(coords) = seen_station_cores.get(core) {
+        if coords
+            .iter()
+            .any(|&c| haversine_meters(c, entry.place.coord) <= STATION_NEAR_DEDUPE_METERS)
+        {
+            return true;
+        }
+    }
+    seen_station_cores
+        .entry(core)
+        .or_default()
+        .push(entry.place.coord);
+    false
+}
+
+fn contains_kiosk_token(norm_text: &str) -> bool {
+    let tokens: Vec<&str> = norm_text.split(' ').filter(|t| !t.is_empty()).collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        if KIOSK_POI_TOKENS.contains(tok) {
+            return true;
+        }
+        if *tok == "circle" && tokens.get(i + 1) == Some(&"k") {
+            return true;
+        }
+    }
+    false
+}
+
+/// For 1–2 char queries (`gg`, `ps`, `st`, `rs`, `jl`), require exact token or word-prefix
+/// matching so inner substrings (`gg` inside `anggrek`/`manggarai`) never false-match.
+fn contains_match(text: &str, q: &str) -> bool {
+    if q.len() <= 2 {
+        text.split(' ').any(|tok| tok.starts_with(q))
+    } else {
+        text.contains(q)
+    }
+}
+
+fn is_boosted_authority(entry: &SearchEntry) -> bool {
+    entry.is_curated
+        || entry.place.category == PlaceCategory::Kecamatan
+        || (entry.place.category == PlaceCategory::Station && entry.priority >= 50)
 }
 
 /// Normalize text to lowercase ASCII alphanumeric words with single spaces,
@@ -927,6 +1101,7 @@ struct QueryContext {
     q_tokens: Vec<String>,
     canon_tokens: Vec<String>,
     is_pure_district: bool,
+    query_has_kiosk_token: bool,
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> &str {
@@ -961,12 +1136,14 @@ impl QueryContext {
             .map(str::to_string)
             .collect();
         let is_pure_district = is_pure_district_query(&q);
+        let query_has_kiosk_token = contains_kiosk_token(&q);
         Some(Self {
             q,
             canon_q,
             q_tokens,
             canon_tokens,
             is_pure_district,
+            query_has_kiosk_token,
         })
     }
 }
@@ -975,12 +1152,13 @@ impl QueryContext {
 /// District tokens (`jaksel`, `jakpus`, etc.) are ALREADY pre-expanded in `places_fts.district_search`,
 /// so skipping district expansion avoids scanning `"jakarta"` across all 200k+ rows.
 const NON_DISTRICT_PHRASE_RULES: &[(&[&str], &str)] = &[
-    (
-        &["rumah", "sakit", "umum", "daerah"],
-        "rumah sakit umum daerah",
-    ),
-    (&["rsud"], "rumah sakit umum daerah"),
+    (&["rumah", "sakit", "umum", "daerah"], "rumah sakit"),
+    (&["rumah", "sakit", "umum", "pusat"], "rumah sakit"),
+    (&["rumah", "sakit", "umum"], "rumah sakit"),
     (&["rumah", "sakit"], "rumah sakit"),
+    (&["rsup"], "rumah sakit"),
+    (&["rsud"], "rumah sakit"),
+    (&["rsu"], "rumah sakit"),
     (&["rs"], "rumah sakit"),
     (&["sma", "negeri"], "sma negeri"),
     (&["sman"], "sma negeri"),
@@ -1163,11 +1341,17 @@ fn score_entry(entry: &SearchEntry, ctx: &QueryContext) -> u32 {
         raw_base
     };
     if base == 0 {
-        0
-    } else if entry.is_curated {
-        base + 15
+        return 0;
+    }
+    let score = if entry.is_curated { base + 15 } else { base };
+    if !entry.is_curated
+        && entry.place.category == PlaceCategory::Poi
+        && entry.has_kiosk_token
+        && !ctx.query_has_kiosk_token
+    {
+        score.saturating_sub(KIOSK_POI_PENALTY).max(1)
     } else {
-        base
+        score
     }
 }
 
@@ -1208,19 +1392,20 @@ fn score_pass(
         90 - penalty
     } else if aliases.iter().any(|a| a.starts_with(q)) {
         85 - penalty
-    } else if name.contains(q) {
+    } else if contains_match(name, q) {
         75 - penalty
-    } else if aliases.iter().any(|a| a.contains(q)) {
+    } else if aliases.iter().any(|a| contains_match(a, q)) {
         70 - penalty
-    } else if !sub_area.is_empty() && sub_area.contains(q) {
+    } else if !sub_area.is_empty() && contains_match(sub_area, q) {
         40 - penalty
-    } else if district.contains(q) {
+    } else if contains_match(district, q) {
         38 - penalty
     } else if !allow_token_fallback {
         0
     } else {
         let mut matched = 0usize;
         let mut token_bonus = 0u32;
+        let mut had_dist1_name_fuzzy = false;
 
         for qt in q_tokens {
             if entry
@@ -1244,13 +1429,33 @@ fn score_pass(
             let q_len = qt.len();
             if q_len >= 4 {
                 let max_edits = if q_len >= 6 { 2 } else { 1 };
-                if entry.haystack_tokens.iter().any(|ht| {
-                    ht.len() >= 3
-                        && q_len.abs_diff(ht.len()) <= max_edits
-                        && damerau_levenshtein(qt, ht, max_edits) <= max_edits
-                }) {
+                let best_name_dist = entry
+                    .name_tokens
+                    .iter()
+                    .filter(|ht| ht.len() >= 3 && q_len.abs_diff(ht.len()) <= max_edits)
+                    .map(|ht| damerau_levenshtein(qt, ht, max_edits))
+                    .filter(|&d| d <= max_edits)
+                    .min();
+                if let Some(dist) = best_name_dist {
                     matched += 1;
-                    token_bonus += 8;
+                    if dist <= 1 {
+                        token_bonus += 16;
+                        had_dist1_name_fuzzy = true;
+                    } else {
+                        token_bonus += 12;
+                    }
+                    continue;
+                }
+                let best_hay_dist = entry
+                    .haystack_tokens
+                    .iter()
+                    .filter(|ht| ht.len() >= 3 && q_len.abs_diff(ht.len()) <= max_edits)
+                    .map(|ht| damerau_levenshtein(qt, ht, max_edits))
+                    .filter(|&d| d <= max_edits)
+                    .min();
+                if let Some(dist) = best_hay_dist {
+                    matched += 1;
+                    token_bonus += if dist <= 1 { 8 } else { 6 };
                 }
             }
         }
@@ -1264,8 +1469,13 @@ fn score_pass(
                         || entry.canon_name.starts_with(first.as_str())
                 })
                 .map_or(0, |_| 4);
+            let authority_boost = if had_dist1_name_fuzzy && is_boosted_authority(entry) {
+                DIST1_AUTHORITY_BOOST
+            } else {
+                0
+            };
             let scaled = (token_bonus * 2) / q_len_u32;
-            (35 + scaled + start_bonus).saturating_sub(penalty)
+            (35 + scaled + start_bonus + authority_boost).saturating_sub(penalty)
         } else if matched > 0 {
             let scaled = (token_bonus * 2) / q_len_u32;
             scaled.saturating_sub(penalty).max(1)
@@ -1764,5 +1974,301 @@ mod tests {
         let geo = sample_geocoder();
         let hits = geo.search(&huge_ascii, 5);
         assert!(hits.len() <= 5);
+    }
+
+    #[test]
+    fn phase2_search_parity_hospitals_aliases_two_char_typos_and_dedup() {
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let places = PlacesData::load_from_dir(&data_dir).expect("load places");
+        let network = TransitNetwork::load_from_dir(&data_dir).expect("load network");
+        let kecamatan = KecamatanData::load_from_dir(&data_dir).expect("load kecamatan");
+        let geo =
+            CuratedPlaceGeocoder::from_places_network_and_kecamatan(&places, &network, &kecamatan);
+
+        // 1. Curated aliases & new landmarks
+        assert_eq!(geo.search("blokm", 5)[0].id, "place-blok-m");
+        let pik = geo.search("pik", 5);
+        assert_eq!(pik[0].id, "place-pik");
+        assert_eq!(pik[0].district, "North Jakarta");
+        assert_eq!(geo.search("pantai indah kapuk", 5)[0].id, "place-pik");
+        assert_eq!(geo.search("rscm", 5)[0].id, "place-rscm");
+        assert_eq!(geo.search("rs cipto", 5)[0].id, "place-rscm");
+
+        // 2. Hospital abbreviation equivalence (rs <-> rsup / rsud / rsu)
+        // `place-rsup-fatmawati` intentionally omits `"rs fatmawati"` from aliases so this
+        // verifies canonical equivalence directly.
+        for q in [
+            "rs fatmawati",
+            "rsup fatmawati",
+            "rsud fatmawati",
+            "rsu fatmawati",
+            "rumah sakit fatmawati",
+        ] {
+            let hits = geo.search(q, 5);
+            assert_eq!(
+                hits[0].id,
+                "place-rsup-fatmawati",
+                "expected RSUP Fatmawati #1 for '{q}', got {:?}",
+                hits.iter().map(|p| &p.name).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(
+            geo.search("rs persahabatan", 5)[0].name,
+            "RSUP Persahabatan"
+        );
+        assert_eq!(geo.search("rs tarakan", 5)[0].name, "RSUD Tarakan");
+        assert_eq!(geo.search("rs dr euis", 5)[0].name, "RSU Dr Euis");
+
+        // 3. No 2-char inner-substring false positives (gg, ps, st, rs, jl)
+        let gg_hits = geo.search("gg", 25);
+        assert!(!gg_hits.is_empty(), "expected actual Gg./Gang hits");
+        assert!(
+            gg_hits.iter().all(|p| {
+                let n = normalize(&p.name);
+                n.split(' ').any(|t| t.starts_with("gg")) || n.contains("gang")
+            }),
+            "unexpected non-gg/gang hit in {:?}",
+            gg_hits.iter().map(|p| &p.name).collect::<Vec<_>>()
+        );
+        assert!(gg_hits.iter().all(|p| p.id != "place-binus"));
+        assert!(gg_hits.iter().all(|p| p.id != "place-taman-anggrek"));
+        assert!(gg_hits.iter().all(|p| p.id != "place-manggarai"));
+
+        let st_hits = geo.search("st", 25);
+        assert!(!st_hits.is_empty());
+        assert!(st_hits.iter().all(|p| p.id != "place-istiqlal"));
+
+        let rs_hits = geo.search("rs", 25);
+        assert!(!rs_hits.is_empty());
+        assert!(rs_hits.iter().all(|p| p.id != "place-trisakti"));
+
+        // 4. Typo ranking boost for curated landmarks, major stations, and kecamatan
+        let bundarn = geo.search("bundarn hi", 5);
+        assert_eq!(
+            bundarn[0].id,
+            "stop-mrt-bundaran-hi",
+            "expected Bundaran HI #1 for 'bundarn hi', got {:?}",
+            bundarn.iter().map(|p| (&p.id, &p.name)).collect::<Vec<_>>()
+        );
+        let mangarai = geo.search("mangarai", 5);
+        assert_eq!(
+            mangarai[0].id,
+            "place-manggarai",
+            "expected Stasiun Manggarai #1 for 'mangarai', got {:?}",
+            mangarai
+                .iter()
+                .map(|p| (&p.id, &p.name))
+                .collect::<Vec<_>>()
+        );
+        let kemayran = geo.search("kemayran", 5);
+        assert_eq!(
+            kemayran[0].id,
+            "kec-jakpus-kemayoran",
+            "expected Kemayoran #1 for 'kemayran', got {:?}",
+            kemayran
+                .iter()
+                .map(|p| (&p.id, &p.name))
+                .collect::<Vec<_>>()
+        );
+
+        // 5. Station core normalization & Layer 1 near-duplicate collapsing
+        assert_eq!(
+            station_core_key("stasiun manggarai").as_deref(),
+            Some("manggarai")
+        );
+        assert_eq!(
+            station_core_key("plaza st manggarai").as_deref(),
+            Some("manggarai")
+        );
+        assert_eq!(
+            station_core_key("st ka manggarai").as_deref(),
+            Some("manggarai")
+        );
+        assert_eq!(
+            station_core_key("halte transjakarta manggarai").as_deref(),
+            Some("manggarai")
+        );
+        assert_eq!(
+            station_core_key("stasiun manggarai jakarta").as_deref(),
+            Some("manggarai")
+        );
+        assert_eq!(
+            station_core_key("sbr st manggarai").as_deref(),
+            Some("sbr manggarai")
+        );
+        assert_eq!(station_core_key("plaza indonesia"), None);
+        assert_eq!(station_core_key("plaza senayan"), None);
+
+        let st_manggarai = geo.search("stasiun manggarai", 10);
+        assert_eq!(st_manggarai[0].id, "place-manggarai");
+        assert!(
+            st_manggarai
+                .iter()
+                .all(|p| p.id != "stop-tj-g00639" && p.id != "stop-mik-b06543p"),
+            "expected near-duplicate Plaza St./St. Manggarai collapsed, got {:?}",
+            st_manggarai
+                .iter()
+                .map(|p| (&p.id, &p.name))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn hybrid_station_dedup_and_kiosk_deranking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("station_kiosk.db");
+        let conn = Connection::open(&db_path).expect("create db");
+        conn.execute_batch(
+            "CREATE TABLE places_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE places (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 norm_name TEXT NOT NULL,
+                 category TEXT NOT NULL,
+                 district TEXT NOT NULL,
+                 sub_area TEXT NOT NULL DEFAULT '',
+                 lat REAL NOT NULL,
+                 lng REAL NOT NULL,
+                 priority INTEGER NOT NULL,
+                 source TEXT NOT NULL,
+                 aliases TEXT NOT NULL DEFAULT ''
+             );
+             CREATE VIRTUAL TABLE places_fts USING fts5(
+                 norm_name, aliases, sub_area, district_search,
+                 content='', tokenize='unicode61 remove_diacritics 2'
+             );
+             INSERT INTO places_meta (key, value) VALUES
+                 ('version', 'jakarta-fts5-v1'),
+                 ('total_count', '7');",
+        )
+        .expect("schema");
+
+        let rows = [
+            (
+                "osm-st-ka-manggarai",
+                "St. KA Manggarai",
+                "st ka manggarai",
+                "station",
+                -6.20990,
+                106.85050,
+                70i64,
+            ),
+            (
+                "osm-tj-manggarai",
+                "Halte Transjakarta Manggarai",
+                "halte transjakarta manggarai",
+                "station",
+                -6.21020,
+                106.85080,
+                68i64,
+            ),
+            (
+                "osm-manggarai-west",
+                "Stasiun Manggarai Barat",
+                "stasiun manggarai barat",
+                "station",
+                -6.21250,
+                106.84700,
+                60i64,
+            ),
+            (
+                "osm-lawson-manggarai",
+                "Lawson Stasiun Manggarai",
+                "lawson stasiun manggarai",
+                "poi",
+                -6.20985,
+                106.85025,
+                55i64,
+            ),
+            (
+                "osm-kfc-manggarai",
+                "KFC Stasiun Manggarai",
+                "kfc stasiun manggarai",
+                "poi",
+                -6.20982,
+                106.85022,
+                54i64,
+            ),
+            (
+                "osm-musala-manggarai",
+                "Musala Stasiun Manggarai",
+                "musala stasiun manggarai",
+                "poi",
+                -6.20981,
+                106.85021,
+                53i64,
+            ),
+            (
+                "osm-alfamart-manggarai",
+                "Alfamart Stasiun Manggarai",
+                "alfamart stasiun manggarai",
+                "poi",
+                -6.20988,
+                106.85028,
+                52i64,
+            ),
+        ];
+
+        for (id, name, norm_name, category, lat, lng, priority) in rows {
+            conn.execute(
+                "INSERT INTO places (id, name, norm_name, category, district, sub_area, lat, lng, priority, source, aliases)
+                 VALUES (?1, ?2, ?3, ?4, 'South Jakarta', 'Tebet', ?5, ?6, ?7, 'osm', '')",
+                params![id, name, norm_name, category, lat, lng, priority],
+            )
+            .expect("insert");
+            let rowid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO places_fts (rowid, norm_name, aliases, sub_area, district_search)
+                 VALUES (?1, ?2, '', 'tebet', 'south jakarta jakarta selatan jaksel')",
+                params![rowid, norm_name],
+            )
+            .expect("insert fts");
+        }
+        conn.execute("INSERT INTO places_fts(places_fts) VALUES('optimize')", [])
+            .expect("optimize");
+
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let places = PlacesData::load_from_dir(&data_dir).expect("load places");
+        let network = TransitNetwork::load_from_dir(&data_dir).expect("load network");
+        let kecamatan = KecamatanData::load_from_dir(&data_dir).expect("load kecamatan");
+        let layer1 =
+            CuratedPlaceGeocoder::from_places_network_and_kecamatan(&places, &network, &kecamatan);
+        let hybrid = HybridPlaceGeocoder::open(layer1, &db_path).expect("open hybrid");
+
+        let hits = hybrid.search("stasiun manggarai", 10);
+        assert_eq!(hits[0].id, "place-manggarai");
+        assert!(
+            hits.iter()
+                .all(|p| p.id != "osm-st-ka-manggarai" && p.id != "osm-tj-manggarai"),
+            "expected Layer 2 near-duplicate station variants collapsed, got {:?}",
+            hits.iter().map(|p| (&p.id, &p.name)).collect::<Vec<_>>()
+        );
+
+        let west_idx = hits
+            .iter()
+            .position(|p| p.id == "osm-manggarai-west")
+            .expect("expected real station Stasiun Manggarai Barat");
+        for kiosk_id in [
+            "osm-lawson-manggarai",
+            "osm-kfc-manggarai",
+            "osm-musala-manggarai",
+            "osm-alfamart-manggarai",
+        ] {
+            if let Some(kiosk_idx) = hits.iter().position(|p| p.id == kiosk_id) {
+                assert!(
+                    west_idx < kiosk_idx,
+                    "expected real station before kiosk {kiosk_id}, got {:?}",
+                    hits.iter().map(|p| (&p.id, &p.name)).collect::<Vec<_>>()
+                );
+            }
+        }
+
+        // Explicit kiosk query must not penalize the requested brand
+        let lawson = hybrid.search("lawson manggarai", 5);
+        assert_eq!(lawson[0].id, "osm-lawson-manggarai");
     }
 }

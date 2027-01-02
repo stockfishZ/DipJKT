@@ -118,7 +118,7 @@ async fn health_network_and_places_endpoints() {
     assert_eq!(health["engine"], "rust-axum-v1");
     assert_eq!(health["stopCount"], 6807);
     assert_eq!(health["lineCount"], 202);
-    assert_eq!(health["placeCount"], 54);
+    assert_eq!(health["placeCount"], 56);
     assert_eq!(health["reportCount"], 0);
     assert_eq!(health["placesSource"], "curated-layer1-v2");
     assert!(health.get("placesCount").is_none());
@@ -141,7 +141,7 @@ async fn health_network_and_places_endpoints() {
     let (status, headers, places) = send_json(app, Method::GET, "/api/places", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers.get(header::CACHE_CONTROL).is_some());
-    assert_eq!(places["places"].as_array().expect("places").len(), 54);
+    assert_eq!(places["places"].as_array().expect("places").len(), 56);
     assert_eq!(
         places["featuredPlaceIds"]
             .as_array()
@@ -2157,4 +2157,180 @@ async fn security_headers_and_scoped_cors() {
         .headers()
         .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
         .is_none());
+}
+
+#[tokio::test]
+async fn phase2_integrated_fares_generalized_amari_and_jak47_audit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, _) = test_state(&dir.path().join("phase2_fares.db"), None);
+
+    // 1. Canonical network audit: jak-47 is 05:00-22:00 (not 24h), only tj-1..tj-14 are 24h
+    let jak47 = state.network.line("jak-47").expect("jak-47 exists");
+    assert_eq!(jak47.operating_hours.open, 5.0);
+    assert_eq!(jak47.operating_hours.close, 22.0);
+    assert_ne!(jak47.operating_hours.is_24h, Some(true));
+    let mut is24h_ids: Vec<&str> = state
+        .network
+        .lines()
+        .iter()
+        .filter(|l| l.operating_hours.is_24h == Some(true))
+        .map(|l| l.id.as_str())
+        .collect();
+    is24h_ids.sort_unstable();
+    assert_eq!(
+        is24h_ids.len(),
+        14,
+        "expected 14 24h BRT lines: {is24h_ids:?}"
+    );
+    assert!(is24h_ids.iter().all(|id| id.starts_with("tj-")));
+
+    let app = build_app(state);
+
+    // 2. After-hours tj-6 corridor (Ragunan -> Kuningan / Setiabudi) shows generalized AMARI note
+    let tj6_night_req = json!({
+        "origin": { "label": "Ragunan", "coord": [106.8204, -6.3060] },
+        "destination": { "label": "Kuningan", "coord": [106.8295, -6.2248] },
+        "preferences": {
+            "maxWalkMeters": 1200,
+            "allowOjolMoto": true,
+            "allowOjolCar": true,
+            "maxBudgetIdr": 50000,
+            "maxTransfers": 2
+        },
+        "conditions": [],
+        "departureHour": 2,
+        "useLiveContext": false
+    });
+    let (status, _, night_body) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(tj6_night_req.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tj6_route = night_body["routes"]
+        .as_array()
+        .expect("routes")
+        .iter()
+        .find(|r| {
+            let legs = r["legs"].as_array().expect("legs");
+            let has_tj6 = legs.iter().any(|l| l["lineId"] == "tj-6");
+            let has_closed = legs.iter().any(|l| l["closedWarning"] == true);
+            has_tj6 && !has_closed
+        })
+        .expect("expected open after-hours route using tj-6");
+    let tj6_leg = tj6_route["legs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["lineId"] == "tj-6")
+        .unwrap();
+    assert_ne!(tj6_leg["closedWarning"], true);
+    let amari_en = tj6_route["summaryNote"]["en"].as_str().unwrap_or("");
+    let amari_id = tj6_route["summaryNote"]["id"].as_str().unwrap_or("");
+    assert!(amari_en.contains("AMARI"), "unexpected EN note: {amari_en}");
+    assert!(amari_id.contains("AMARI"), "unexpected ID note: {amari_id}");
+
+    // 3. Consecutive TJ -> TJ routes charge a single Rp3,500 transit fare (never Rp7,000+)
+    for (orig, dest) in [
+        (
+            json!({ "label": "Ragunan", "coord": [106.8204, -6.3060] }),
+            json!({ "label": "Kota Tua", "coord": [106.8133, -6.1352] }),
+        ),
+        (
+            json!({ "label": "Pulo Gadung", "coord": [106.9062, -6.1834] }),
+            json!({ "label": "Blok M", "coord": [106.7981, -6.2445] }),
+        ),
+        (
+            json!({ "label": "Tanjung Priok", "coord": [106.8810, -6.1110] }),
+            json!({ "label": "Lebak Bulus", "coord": [106.7749, -6.2895] }),
+        ),
+    ] {
+        let req = json!({
+            "origin": orig,
+            "destination": dest,
+            "preferences": {
+                "maxWalkMeters": 1500,
+                "allowOjolMoto": true,
+                "allowOjolCar": true,
+                "maxBudgetIdr": 100000,
+                "maxTransfers": 3
+            },
+            "conditions": [],
+            "departureHour": 10,
+            "useLiveContext": false
+        });
+        let (status, _, body) = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/route",
+            Some(req.to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for r in body["routes"].as_array().expect("routes") {
+            let legs = r["legs"].as_array().expect("legs");
+            let non_walk_modes: Vec<&str> = legs
+                .iter()
+                .filter_map(|l| l["mode"].as_str())
+                .filter(|m| *m != "walk")
+                .collect();
+            if non_walk_modes.len() >= 2 && non_walk_modes.iter().all(|m| *m == "tj") {
+                assert_eq!(
+                    r["totalFareIdr"][0], 3500,
+                    "TJ->TJ route {} should charge single Rp3,500, got {}",
+                    r["id"], r["totalFareIdr"]
+                );
+                assert_eq!(
+                    r["totalFareIdr"][1], 3500,
+                    "TJ->TJ route {} should charge single Rp3,500, got {}",
+                    r["id"], r["totalFareIdr"]
+                );
+            }
+            let has_tj = non_walk_modes.contains(&"tj");
+            let has_rail_cap = non_walk_modes.contains(&"mrt") || non_walk_modes.contains(&"lrt");
+            if has_tj && has_rail_cap {
+                let mut ojol_low = 0u64;
+                let mut ojol_high = 0u64;
+                let mut transit_high = 0u64;
+                let mut prev_mode = "";
+                for l in legs {
+                    let mode = l["mode"].as_str().unwrap_or("");
+                    if mode == "walk" {
+                        continue;
+                    }
+                    let lo = l["fareIdr"][0].as_u64().unwrap_or(0);
+                    let hi = l["fareIdr"][1].as_u64().unwrap_or(0);
+                    if mode == "ojol_moto" || mode == "ojol_car" {
+                        ojol_low += lo;
+                        ojol_high += hi;
+                    } else if mode != "tj" || prev_mode != "tj" {
+                        transit_high += hi;
+                    }
+                    prev_mode = mode;
+                }
+                if transit_high > 10_000 {
+                    assert_eq!(
+                        r["totalFareIdr"][0].as_u64().unwrap(),
+                        10_000 + ojol_low,
+                        "JakLingko low bound mismatch on {}",
+                        r["id"]
+                    );
+                    assert_eq!(
+                        r["totalFareIdr"][1].as_u64().unwrap(),
+                        transit_high + ojol_high,
+                        "JakLingko high bound mismatch on {}",
+                        r["id"]
+                    );
+                    let en = r["summaryNote"]["en"].as_str().unwrap_or("");
+                    assert!(
+                        en.contains("Rp10k") && en.contains("JakLingko"),
+                        "missing JakLingko cap note on {}: {en}",
+                        r["id"]
+                    );
+                }
+            }
+        }
+    }
 }

@@ -68,11 +68,15 @@ from shapely.strtree import STRtree
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DEFAULT_KECAMATAN_JSON = os.path.join(REPO_ROOT, "data", "jakarta_kecamatan.json")
+DEFAULT_CURATED_PLACES_JSON = os.path.join(REPO_ROOT, "data", "places.json")
+DEFAULT_TRANSIT_NETWORK_JSON = os.path.join(REPO_ROOT, "data", "transit_network.json")
 DEFAULT_SCRATCH_DIR = os.path.join(REPO_ROOT, "_scratch", "places-build")
 DEFAULT_OVERTURE_RELEASE = "2026-12-16.0"
 
 SCHEMA_VERSION = "jakarta-fts5-v1"
 DEDUPE_CELL_DEG = 0.00072  # ~80 m at Jakarta latitude (-6.2)
+DEFAULT_CANONICAL_MAX_DIST_M = 1500.0
+WIDE_PARK_MAX_DIST_M = 2500.0  # Ancol waterfront spans ~2.5 km E-W (Dufan <-> Ancol Timur)
 
 KOTA_ID_TO_EN = {
     "pusat": "Central Jakarta",
@@ -118,6 +122,7 @@ ABBR_PAIRS: List[Tuple[str, str]] = [
     ("sbr", "seberang"),
     ("sbr", "across"),
     ("seberang", "across"),
+    ("rsupn", "rumah sakit umum pusat nasional"),
     ("rsud", "rumah sakit umum daerah"),
     ("rsup", "rumah sakit umum pusat"),
     ("rsu", "rumah sakit umum"),
@@ -497,6 +502,10 @@ def expand_aliases(norm_name: str, extra_names: Iterable[str], category_keywords
     for w in words:
         for alt in _ABBR_WORD_MAP.get(w, ()):
             tokens.add(alt)
+
+    # Guarantee every RSUP/RSUD/RSU/RSUPN row also indexes `rs` (even non-hospital sub-entries).
+    if any(w in name_words for w in ("rsup", "rsud", "rsu", "rsupn")):
+        tokens.add("rs")
 
     for pat_a, b, pat_b, a in _ABBR_PHRASE_PATTERNS:
         if pat_a.search(norm_name):
@@ -1519,6 +1528,354 @@ def load_osm_records(
 
 
 # ---------------------------------------------------------------------------
+# Geo-hygiene filters (Overture-only outside cities, canonical consistency,
+# and retail/kiosk/in-hub amenity de-prioritization)
+# ---------------------------------------------------------------------------
+
+_DKI_SAFE_LANDMARK_RE = re.compile(
+    r"\b(halim\s+perdana\s*kusuma|kampung\s+rambutan)\b"
+)
+
+# Real Jakarta arterial road / street phrases that legitimately mention Bogor/Bekasi/Ciputat.
+_JKT_SAFE_ARTERIAL_RE = re.compile(
+    r"\b("
+    r"(?:jl|jln|jalan|gg|gang)\s+raya\s+bogor"
+    r"|(?<!kebun\s)(?<!danau\s)raya\s+bogor"
+    r"|bogor\s+raya"
+    r"|(?:jl|jln|jalan|gg|gang)\s+raya\s+bekasi"
+    r"|raya\s+bekasi"
+    r"|bekasi\s+raya"
+    r"|bekasi\s+(?:timur|barat)\s+raya"
+    r"|(?:jl|jln|jalan|gg|gang)\s+bekasi\s+(?:timur|barat)"
+    r"|ciputat\s+raya"
+    r"|pondok\s+cabe\s+raya"
+    r")\b"
+)
+
+# Outside-Jakarta landmarks checked BEFORE stripping arterial phrases (e.g. `kebun raya bogor`).
+_OUTSIDE_LANDMARK_PRE_RE = re.compile(
+    r"\b(kebun\s+raya\s+bogor|danau\s+bogor\s+raya|taman\s+safari|botani\s+square)\b"
+)
+
+# Outside-Jakarta airports (CGK/Soetta is in Banten, never mainland DKI Jakarta).
+_OUTSIDE_AIRPORT_RE = re.compile(
+    r"\b("
+    r"soetta"
+    r"|soekarno\s+hat+a+"
+    r"|bandara\b.*\bcengkareng"
+    r"|cengkareng\b.*\bbandara"
+    r"|airport\b.*\bcengkareng"
+    r"|cengkareng\b.*\bairport"
+    r"|cgk\b.*\b(?:airport|bandara|terminal)"
+    r"|(?:airport|bandara)\b.*\bcgk"
+    r"|terminal\s+[123]\s*[a-f]?\b.*\b(?:soetta|soekarno|cengkareng|airport|bandara)"
+    r")\b"
+)
+
+# Outside-Jakarta satellite cities/towns (checked after stripping _JKT_SAFE_ARTERIAL_RE).
+_OUTSIDE_CITY_HARD_RE = re.compile(
+    r"\b("
+    r"depok|itcdepok|ui\s+depok|universitas\s+indonesia\s+depok"
+    r"|tangerang|tangsel|karawaci|lippo\s+karawaci"
+    r"|alam\s+sutera|alam\s+sutra"
+    r"|serpong|gading\s+serpong|bsd\s+city|bsd"
+    r"|citra\s+raya|pamulang|ciputat|pondok\s+cabe|sawangan"
+    r"|bekasi|summarecon\s+bekasi|cikarang|lippo\s+cikarang|jababeka|meikarta|cibitung|tambun|jatiasih"
+    r"|sentul|cibinong|cisarua|rancamaya|ciapus|dramaga|parung|cileungsi|gunung\s+putri"
+    r"|ciomas|puncak\s+bogor|puncak\s+cisarua|botani\s+square|kebun\s+raya\s+bogor|taman\s+safari"
+    r"|margonda|cinere|pik\s*2"
+    r")\b"
+)
+
+_BOGOR_TOKEN_RE = re.compile(r"\bbogor\b")
+_BOGOR_FOOD_RE = re.compile(
+    r"\b(soto|sotomie|sop|bakso|baso|mie|mi|sate|asinan|laksa|toge|roti|bolu|talas|buntut|warung|kedai|martabak|bubur|nasi|pecel|cimol|cireng|gado|ketoprak|kantin|depot|kuliner)\b"
+)
+_BOGOR_NON_FOOD_RE = re.compile(
+    r"\b(stasiun|station|krl|commuter|terminal|hotel|resort|villa|samsat|imigrasi|pemda"
+    r"|rs|rsud|rsup|rsu|rumah\s+sakit|klinik|ipb|universitas|univ|kampus|sekolah|sma|smp|sdn|pesantren"
+    r"|kebun\s+raya|taman\s+safari|botani|futsal|lapangan|cluster|residence|perumahan|perum|tol|gunung"
+    r"|kab|kota|padjajaran|pajajaran|semplak|dramaga|ciapus|rancamaya|parung|cisarua|puncak|sentul|cibinong|ciomas"
+    r"|swimming|pool|bri|bca|bni|mandiri|fore|padjadjaran)\b"
+)
+
+# Convenience stores, F&B chains, kiosks, and secondary in-hub amenities that must
+# never outrank real stations, malls, landmarks, or campuses in Overture data.
+_OVERTURE_MINIMARKET_RE = re.compile(
+    r"\b(indomaret|alfamart|alfamidi|lawson|familymart|family\s+mart|circle\s+k|seven\s+eleven|7\s+eleven)\b"
+)
+_OVERTURE_SUPERMARKET_RE = re.compile(r"\b(superindo|super\s+indo|hypermart|transmart)\b")
+_OVERTURE_LOW_PRIO_AMENITY_RE = re.compile(
+    r"\b(atm|musala|mushola|musholla|parkir|parking|toilet|wc|restroom|loker|locker|pickup|drop\s*off|dropoff)\b"
+)
+_OVERTURE_RETAIL_KIOSK_RE = re.compile(
+    r"\b("
+    r"kfc|mcd|mcdonald|mcdonalds|burger\s+king|pizza\s+hut|hokben|hoka\s+hoka\s+bento"
+    r"|subway|starbucks|jco|j\s+co|kopi\s+kenangan|janji\s+jiwa|fore\s+coffee|chatime|mixue"
+    r"|bakmi\s+gm|solaria|yoshinoya|marugame|richeese|dunkin|pisang\s+kipas|martabak"
+    r"|warmindo|warung|kantin|food\s+court|gerai|kios|kiosk|booth|counter|laundry|reddoorz|oyo"
+    r"|jne|jnt|sicepat|anteraja|lion\s+parcel"
+    r"|kcp|kcu|bank\s+(?:bri|bca|bni|mandiri|btn|cimb|bukopin|danamon|permata|syariah|dki)"
+    r"|rohis|fisioterapi|humas|igd|ugd|icu|poli|poliklinik|apotek|farmasi|radiologi"
+    r")\b"
+)
+
+# Generic single-word or neighborhood/corridor aliases from places.json that should NOT
+# trigger landmark geo-consistency drops on their own.
+_GENERIC_ALIAS_SKIP = {
+    "gi", "pi", "ta", "cp", "pp", "ps", "tim", "mta", "pim", "mkg", "unj", "uki", "dpr",
+    "zoo", "park", "old town", "grand hyatt", "merdeka square", "gambir park",
+    "sudirman", "thamrin", "senayan", "kuningan", "fatmawati", "cilandak", "tebet",
+    "kemang", "pluit", "menteng", "cikini", "gambir", "palmerah", "grogol", "kalibata",
+    "salemba", "juanda", "gajah mada", "casablanca", "mt haryono", "tb simatupang",
+    "rasuna said", "satrio", "kebayoran lama", "tanjung duren", "pondok indah",
+    "kelapa gading", "pulogadung", "kampung melayu", "pinang ranti", "benhil", "mampang",
+    "pancoran", "duren kalibata", "pecenongan", "glodok", "harmoni", "senen", "jatinegara",
+    "cawang", "lebak bulus", "rawamangun", "tanah abang", "manggarai", "bundaran hi",
+    "kuningan timur", "tebet barat", "matraman east", "scbd edge", "bni city", "setiabudi",
+    "gondangdia", "gelora", "karet", "blok a", "blok b", "blok m", "senopati", "ampera",
+    "tendean", "kemanggisan", "syahdan", "bina nusantara", "pemuda", "arion", "kompas",
+    "penjaringan", "kampung bandan", "muara karang", "katedral", "jakarta kota",
+    "kemang selatan", "jl kemang", "taman tebet", "eco park", "gading", "duren",
+    "little tokyo", "batik mall", "kereta jarak jauh", "senayan park", "senayan plaza",
+    "lrt boulevard", "pantai ancol", "cafe batavia", "pecinan", "petak sembilan",
+    "pancoran chinatown", "kebun binatang", "kalibata city", "kuningan mall", "lotte",
+    "bellagio", "oakwood", "trans tv", "kapten tendean", "gunawarman", "suryo",
+    "atmajaya", "semanggi", "poins", "sctv tower", "podomoro city", "kuningan epicentrum",
+    "epicentrum", "rawamangun sport", "salemba hospital", "planetarium", "ashta",
+    "sudirman central", "kendal tunnel", "terowongan kendal", "pgmta", "tenabang",
+    "bundaran hi mall", "thamrin city", "kemvil", "lippo kemang", "kemang village",
+}
+
+_STATION_SUFFIX_RE = re.compile(
+    r"\s+(lrt|mrt|grab|indomaret|bca|mastercard|mandiri|astra|bni|bank jakarta)$"
+)
+_STATION_PREFIX_RE = re.compile(r"^(stasiun|st)\s+")
+
+
+@dataclass
+class CanonicalAnchor:
+    label: str
+    pattern: re.Pattern[str]
+    lat: float
+    lng: float
+    max_dist_m: float
+
+
+def _compile_phrase_pattern(phrase: str, negative_lookahead: str = "") -> re.Pattern[str]:
+    tokens = [re.escape(t) for t in phrase.split(" ") if t]
+    body = r"\s+".join(tokens)
+    return re.compile(rf"\b{body}\b{negative_lookahead}")
+
+
+def build_canonical_anchors(
+    curated_places_path: Optional[str],
+    transit_network_path: Optional[str],
+    default_max_dist_m: float = DEFAULT_CANONICAL_MAX_DIST_M,
+) -> List[CanonicalAnchor]:
+    """Build geo-consistency anchors from `data/places.json` and rail stops in `data/transit_network.json`."""
+    anchors: List[CanonicalAnchor] = []
+    seen: Set[Tuple[str, float, float]] = set()
+
+    def add_anchor(label: str, pattern_str: str, lng: float, lat: float, max_dist_m: float = default_max_dist_m, neg_la: str = "") -> None:
+        key = (pattern_str, round(lat, 4), round(lng, 4))
+        if key in seen:
+            return
+        seen.add(key)
+        anchors.append(
+            CanonicalAnchor(
+                label=label,
+                pattern=re.compile(pattern_str, re.IGNORECASE) if pattern_str.startswith("(?") or "(" in pattern_str or "\\b" in pattern_str else _compile_phrase_pattern(pattern_str, neg_la),
+                lat=lat,
+                lng=lng,
+                max_dist_m=max_dist_m,
+            )
+        )
+
+    places_by_id: Dict[str, Tuple[float, float]] = {}
+    if curated_places_path and os.path.exists(curated_places_path):
+        with open(curated_places_path, "r", encoding="utf-8") as fh:
+            pdata = json.load(fh)
+        for p in pdata.get("places", []):
+            pid = p.get("id", "")
+            lng, lat = float(p["coord"][0]), float(p["coord"][1])
+            places_by_id[pid] = (lng, lat)
+            max_d = WIDE_PARK_MAX_DIST_M if pid in {"place-ancol", "place-pik"} else default_max_dist_m
+            cat = p.get("category", "")
+            raw_name = p.get("name", "")
+
+            # Split `A / B` and extract parenthetical content cleanly.
+            variants: Set[str] = set()
+            for part in raw_name.split("/"):
+                part = part.strip()
+                if not part:
+                    continue
+                m = re.match(r"^(.*?)\s*\(([^)]+)\)\s*$", part)
+                if m:
+                    base_n = normalize(m.group(1))
+                    inner_n = normalize(m.group(2))
+                    if base_n:
+                        variants.add(base_n)
+                    if inner_n and len(inner_n) >= 4:
+                        variants.add(inner_n)
+                else:
+                    vn = normalize(part)
+                    if vn:
+                        variants.add(vn)
+
+            # Curated multi-word specific aliases (skip generic corridor/district tokens).
+            for al in p.get("aliases", []):
+                an = normalize(al)
+                if not an or an in _GENERIC_ALIAS_SKIP:
+                    continue
+                if len(an.split(" ")) >= 2 or an in {"monas", "tmii", "rscm", "gbk", "dufan", "ragunan", "ancol", "gancit", "kokas", "sency", "tamcit", "thamcit", "kuncit", "citos", "kalcit"}:
+                    variants.add(an)
+
+            for v in sorted(variants):
+                if v in _GENERIC_ALIAS_SKIP or len(v) < 4:
+                    continue
+                # Guard `taman anggrek` against East Jakarta's real `Taman Anggrek Indonesia Permai` (TMII).
+                if v == "taman anggrek":
+                    add_anchor(pid, r"\b(?:mall\s+)?taman\s+anggrek\b(?!\s+(?:indonesia\s+permai|taip|ragunan|tmii))", lng, lat, max_d)
+                elif v == "tanah abang market":
+                    add_anchor(pid, "tanah abang market", lng, lat, max_d)
+                elif v == "pasar tanah abang":
+                    add_anchor(pid, r"\b(?:pasar|ps)\s+tanah\s+abang\b", lng, lat, max_d)
+                elif v == "kota tua":
+                    add_anchor(pid, "kota tua", lng, lat, max_d)
+                elif v == "ancol":
+                    add_anchor(pid, r"\bancol\b", lng, lat, WIDE_PARK_MAX_DIST_M)
+                elif v == "monas":
+                    add_anchor(pid, r"\bmonas\b", lng, lat, max_d)
+                elif v == "rumah sakit cipto":
+                    add_anchor(pid, r"\b(?:rs|rsup|rsupn|rumah\s+sakit)\b.*\bcipto\b", lng, lat, max_d)
+                elif v == "rscm":
+                    add_anchor(pid, r"\brscm\b", lng, lat, max_d)
+                elif cat in {"mall", "landmark", "station", "campus"} or v in {"pacific place", "kalibata city", "setiabudi one", "kota kasablanka", "m bloc space"}:
+                    add_anchor(pid, v, lng, lat, max_d)
+
+        # Explicit high-impact landmark qualifiers that are ambiguous as bare neighborhood names.
+        if "place-tanah-abang" in places_by_id:
+            lng, lat = places_by_id["place-tanah-abang"]
+            add_anchor(
+                "tanah-abang-hub",
+                r"\b(?:(?:stasiun|st|pasar|ps|(?<!polsek\s)metro)\s+tanah\s+abang|tanah\s+abang\s+(?:train\s+station|station|stasiun|market|pasar|blok\s+[abfg]|pusat\s+grosir|metro))\b",
+                lng, lat, default_max_dist_m,
+            )
+        if "place-blok-m" in places_by_id:
+            lng, lat = places_by_id["place-blok-m"]
+            add_anchor(
+                "blok-m-hub",
+                r"\b(?:blok\s*m|m\s*bloc)\b(?!\s*(?:no\b|nomor\b|\d|kav\b|meranti\b))",
+                lng, lat, default_max_dist_m,
+            )
+        if "place-rscm" in places_by_id:
+            lng, lat = places_by_id["place-rscm"]
+            add_anchor("rscm-cipto", r"\bcipto\s+mangunkusumo\b", lng, lat, default_max_dist_m)
+        if "place-gambir" in places_by_id:
+            lng, lat = places_by_id["place-gambir"]
+            add_anchor("gambir-st", r"\b(?:(?:stasiun|st)\s+gambir|gambir\s+(?:train\s+)?station)\b", lng, lat, default_max_dist_m)
+        if "place-manggarai" in places_by_id:
+            lng, lat = places_by_id["place-manggarai"]
+            add_anchor("manggarai-st", r"\b(?:(?:stasiun|st)\s+manggarai|manggarai\s+(?:train\s+)?station)\b", lng, lat, default_max_dist_m)
+        if "place-kelapa-gading" in places_by_id:
+            lng, lat = places_by_id["place-kelapa-gading"]
+            add_anchor("mkg", r"\b(?:mall|mal)\s+kelapa\s+gading\b", lng, lat, default_max_dist_m)
+        if "place-pim" in places_by_id:
+            lng, lat = places_by_id["place-pim"]
+            add_anchor("pim", r"\bpondok\s+indah\s+mall\b", lng, lat, default_max_dist_m)
+        if "place-central-park" in places_by_id:
+            lng, lat = places_by_id["place-central-park"]
+            add_anchor("central-park", r"\bcentral\s+park\b", lng, lat, default_max_dist_m)
+        if "place-dufan" not in places_by_id and "place-ancol" in places_by_id:
+            lng, lat = places_by_id["place-ancol"]
+            add_anchor("ancol-dufan", r"\b(?:dunia\s+fantasi|dufan)\b", lng, lat, WIDE_PARK_MAX_DIST_M)
+
+    # Canonical RSUP Fatmawati hospital anchor (not in places.json, well-known major hospital).
+    add_anchor(
+        "rs-fatmawati",
+        r"\b(?:rs|rsup|rsud|rsu|rumah\s+sakit)\b.*\bfatmawati\b",
+        106.79604, -6.29525, default_max_dist_m,
+    )
+
+    # Canonical MRT/LRT/KRL stations from `data/transit_network.json`.
+    if transit_network_path and os.path.exists(transit_network_path):
+        with open(transit_network_path, "r", encoding="utf-8") as fh:
+            tdata = json.load(fh)
+        for s in tdata.get("stops", []):
+            mode = (s.get("mode") or "").lower()
+            if mode not in {"mrt", "lrt", "krl"}:
+                continue
+            lng, lat = float(s["coord"][0]), float(s["coord"][1])
+            raw = normalize(s.get("name") or "")
+            core = _STATION_PREFIX_RE.sub("", raw).strip()
+            core = _STATION_SUFFIX_RE.sub("", core).strip()
+            if len(core) < 4:
+                continue
+            core_rx = r"\s+".join(re.escape(t) for t in core.split(" "))
+            if mode == "krl":
+                pat = rf"\b(?:(?:stasiun|st)\s+(?:krl\s+|ka\s+)?{core_rx}|{core_rx}\s+(?:train\s+)?station)\b"
+            elif mode == "mrt":
+                pat = rf"\b(?:(?:stasiun|st)\s+mrt\s+{core_rx}|mrt\s+(?:station\s+|stasiun\s+)?{core_rx})\b"
+            else:
+                pat = rf"\b(?:(?:stasiun|st)\s+lrt\s+{core_rx}|lrt\s+(?:station\s+|stasiun\s+)?{core_rx})\b"
+            add_anchor(f"stop-{s.get('id', core)}", pat, lng, lat, default_max_dist_m)
+            # Bundaran HI is unambiguous even without `mrt` prefix.
+            if core == "bundaran hi":
+                add_anchor("bundaran-hi", r"\bbundaran\s+hi\b", lng, lat, default_max_dist_m)
+
+    print(f"[Hygiene] Loaded {len(anchors):,} canonical landmark/station geo-consistency anchors", flush=True)
+    return anchors
+
+
+def is_out_of_jakarta_overture(norm_name: str, category: str) -> bool:
+    """Return True if an Overture-only non-street/non-alley POI clearly refers to outside Jakarta."""
+    if category in {"street", "alley"}:
+        return False
+    if _OUTSIDE_LANDMARK_PRE_RE.search(norm_name):
+        return True
+    if _DKI_SAFE_LANDMARK_RE.search(norm_name):
+        return False
+    if _OUTSIDE_AIRPORT_RE.search(norm_name):
+        return True
+
+    # Strip genuine Jakarta arterial road references (e.g. Jl. Raya Bogor, Jl. Raya Bekasi, Ciputat Raya)
+    # before testing satellite city tokens, so businesses along Jakarta arterials survive.
+    scrubbed = _JKT_SAFE_ARTERIAL_RE.sub(" ", norm_name)
+    if _OUTSIDE_CITY_HARD_RE.search(scrubbed):
+        return True
+    if _BOGOR_TOKEN_RE.search(scrubbed):
+        if _BOGOR_NON_FOOD_RE.search(scrubbed) or not _BOGOR_FOOD_RE.search(scrubbed):
+            return True
+    return False
+
+
+def is_far_from_canonical(
+    norm_name: str,
+    lat: float,
+    lng: float,
+    anchors: List[CanonicalAnchor],
+) -> bool:
+    """Return True if an Overture POI matches a canonical landmark/station anchor yet sits beyond its radius."""
+    for a in anchors:
+        if a.pattern.search(norm_name):
+            if _dist_m(lat, lng, a.lat, a.lng) > a.max_dist_m:
+                return True
+    return False
+
+
+def _classify_overture_retail_override(name_norm: str, conf_bonus: int) -> Optional[Tuple[str, int, str]]:
+    """Prevent retail chains, kiosks, ATMs, musalas, etc. from getting mall/landmark/station/campus priority."""
+    if _OVERTURE_MINIMARKET_RE.search(name_norm):
+        return ("poi", 38 + min(conf_bonus, 2), "minimarket convenience indomaret alfamart lawson toko")
+    if _OVERTURE_LOW_PRIO_AMENITY_RE.search(name_norm):
+        return ("poi", 36 + min(conf_bonus, 2), "amenity fasilitas")
+    if _OVERTURE_RETAIL_KIOSK_RE.search(name_norm):
+        return ("poi", 40 + min(conf_bonus, 2), "retail tenant kiosk toko kuliner")
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Overture Maps Places
 # ---------------------------------------------------------------------------
 
@@ -1603,6 +1960,19 @@ def _classify_overture(
     primary = tp if tp else bc
     conf_bonus = 4 if confidence >= 0.90 else (2 if confidence >= 0.75 else 0)
 
+    # De-prioritize retail chains, kiosks, ATMs, musalas, and in-hub tenants before assigning
+    # high-value categories (Overture frequently tags Indomaret/Alfamart/ATM as mall/landmark!).
+    retail_override = _classify_overture_retail_override(name_norm, conf_bonus)
+    if retail_override is not None:
+        # Preserve genuine MRT/LRT/KRL station names even if sponsored (e.g. `Stasiun MRT Fatmawati Indomaret`).
+        is_official_rail = bool(re.search(r"\b(mrt|lrt|krl|commuter)\b", name_norm)) and primary in {
+            "train_station", "subway_station", "transit_station"
+        }
+        if not is_official_rail:
+            return retail_override
+    if _OVERTURE_SUPERMARKET_RE.search(name_norm):
+        return ("poi", 46 + min(conf_bonus, 2), "supermarket pasar swalayan belanja")
+
     if primary in {"shopping_mall", "shopping_center", "department_store"}:
         return ("mall", 70, "mall mal plaza shopping pusat perbelanjaan")
     if primary in {"college_university", "university", "college"} or (
@@ -1671,7 +2041,8 @@ def load_overture_records(
     parquet_path: str,
     spatial: JakartaSpatialIndex,
     min_conf: float,
-) -> List[PlaceRecord]:
+    canonical_anchors: Optional[List[CanonicalAnchor]] = None,
+) -> Tuple[List[PlaceRecord], Dict[str, int]]:
     t0 = time.time()
     print(f"[Overture] Filtering & clipping {parquet_path} to mainland DKI Jakarta...", flush=True)
     con = duckdb.connect()
@@ -1692,6 +2063,9 @@ def load_overture_records(
     skipped_outside = 0
     skipped_junk = 0
     skipped_cat_conf = 0
+    skipped_out_of_jkt_city = 0
+    skipped_far_canonical = 0
+    anchors = canonical_anchors or []
     for oid, pname, cname, tp, bc, conf, lng, lat, bname in rows:
         name = clean_display_name(pname)
         nn = normalize(name)
@@ -1702,12 +2076,20 @@ def load_overture_records(
         if cls is None:
             skipped_cat_conf += 1
             continue
-        loc = spatial.lookup(float(lng), float(lat))
+        cat, prio, kw = cls
+        lat_f = float(lat)
+        lng_f = float(lng)
+        loc = spatial.lookup(lng_f, lat_f)
         if loc is None:
             skipped_outside += 1
             continue
+        if is_out_of_jakarta_overture(nn, cat):
+            skipped_out_of_jkt_city += 1
+            continue
+        if anchors and is_far_from_canonical(nn, lat_f, lng_f, anchors):
+            skipped_far_canonical += 1
+            continue
         district, sub_area = loc
-        cat, prio, kw = cls
         extras: List[str] = []
         if cname and clean_display_name(cname) != name:
             extras.append(clean_display_name(cname))
@@ -1721,8 +2103,8 @@ def load_overture_records(
                 category=cat,
                 district=district,
                 sub_area=sub_area,
-                lat=round(float(lat), 6),
-                lng=round(float(lng), 6),
+                lat=round(lat_f, 6),
+                lng=round(lng_f, 6),
                 priority=prio,
                 source="overture",
                 extra_names=extras,
@@ -1730,12 +2112,20 @@ def load_overture_records(
                 confidence=float(conf),
             )
         )
+    dropped = {
+        "outside_poly": skipped_outside,
+        "junk": skipped_junk,
+        "cat_conf": skipped_cat_conf,
+        "out_of_jkt_city": skipped_out_of_jkt_city,
+        "far_canonical": skipped_far_canonical,
+    }
     print(
         f"  Kept {len(out):,} Overture records in {time.time() - t0:.1f}s "
-        f"(dropped: outside={skipped_outside:,}, junk={skipped_junk:,}, cat/conf={skipped_cat_conf:,})",
+        f"(dropped: outside_poly={skipped_outside:,}, out_of_jkt_city={skipped_out_of_jkt_city:,}, "
+        f"far_canonical={skipped_far_canonical:,}, junk={skipped_junk:,}, cat/conf={skipped_cat_conf:,})",
         flush=True,
     )
-    return out
+    return out, dropped
 
 
 # ---------------------------------------------------------------------------
@@ -2145,6 +2535,22 @@ def main() -> int:
         help="Canonical data/jakarta_kecamatan.json path.",
     )
     parser.add_argument(
+        "--curated-places-json",
+        default=DEFAULT_CURATED_PLACES_JSON,
+        help="Canonical data/places.json path for geo-consistency filtering.",
+    )
+    parser.add_argument(
+        "--transit-network-json",
+        default=DEFAULT_TRANSIT_NETWORK_JSON,
+        help="Canonical data/transit_network.json path for major rail station geo-consistency filtering.",
+    )
+    parser.add_argument(
+        "--canonical-max-dist-m",
+        type=float,
+        default=DEFAULT_CANONICAL_MAX_DIST_M,
+        help=f"Max allowed distance (meters) for Overture POIs matching a canonical landmark/station (default: {DEFAULT_CANONICAL_MAX_DIST_M}).",
+    )
+    parser.add_argument(
         "--output-db",
         default=os.path.join(DEFAULT_SCRATCH_DIR, "jakarta_places.db"),
         help="Output SQLite FTS5 DB path.",
@@ -2197,7 +2603,12 @@ def main() -> int:
     spatial, admin_records, street_records, osm_pois = load_osm_records(
         parquets, args.kecamatan_json, bbox, args.duckdb_tmp
     )
-    overture_pois = load_overture_records(args.overture_parquet, spatial, args.min_overture_conf)
+    canonical_anchors = build_canonical_anchors(
+        args.curated_places_json, args.transit_network_json, args.canonical_max_dist_m
+    )
+    overture_pois, ov_dropped = load_overture_records(
+        args.overture_parquet, spatial, args.min_overture_conf, canonical_anchors
+    )
     merged = merge_and_deduplicate(admin_records, street_records, osm_pois, overture_pois)
     stats = write_sqlite_db(merged, args.output_db, bbox, args.overture_release)
     db_bytes, gz_bytes, sha256 = gzip_and_hash(args.output_db, output_gz)
@@ -2207,6 +2618,7 @@ def main() -> int:
     print(f"By source:   {stats['by_source']}")
     print(f"By district: {stats['by_district']}")
     print(f"By category: {stats['by_category']}")
+    print(f"Overture dropped: {ov_dropped}")
     print(f"DB size: {db_bytes / (1024*1024):.2f} MB  |  GZ size: {gz_bytes / (1024*1024):.2f} MB")
     print(f"SHA-256: {sha256}")
     print(f"Elapsed: {time.time() - t_start:.1f}s")

@@ -48,7 +48,7 @@ Requires Python 3.11+ with `numpy`.
 
 ## `build_jakarta_places_db.py`
 
-Builds the Layer 2 read-only SQLite FTS5 search database (`jakarta_places.db`, schema `jakarta-fts5-v1`) covering all of mainland DKI Jakarta (`106.68..106.98, -6.37..-6.09`). The built `.db.gz` is hosted as a GitHub Release asset (`places-db-v1` on `stockfishZ/DipJKT`) rather than committed to Git so the repository stays slim.
+Builds the Layer 2 read-only SQLite FTS5 search database (`jakarta_places.db`, schema `jakarta-fts5-v1`) covering all of mainland DKI Jakarta (`106.68..106.98, -6.37..-6.09`). The built `.db.gz` is hosted as a GitHub Release asset (`places-db-v2` on `stockfishZ/DipJKT`) rather than committed to Git so the repository stays slim.
 
 ### Free Open Sources (`$0`, Zero Paid APIs)
 
@@ -70,6 +70,9 @@ Builds the Layer 2 read-only SQLite FTS5 search database (`jakarta_places.db`, s
 | `--fetch-overture` | Pull bbox-filtered Overture Places Parquet via DuckDB S3. |
 | `--overture-release` | Overture Maps release tag (default: `2026-12-16.0`). |
 | `--kecamatan-json` | Canonical `data/jakarta_kecamatan.json` (default: repo file). |
+| `--curated-places-json` | Canonical `data/places.json` for Overture landmark geo-consistency filtering (default: repo file). |
+| `--transit-network-json` | Canonical `data/transit_network.json` for MRT/LRT/KRL station geo-consistency filtering (default: repo file). |
+| `--canonical-max-dist-m` | Max allowed distance (meters) for Overture POIs matching a canonical landmark/station anchor (default: `1500.0`; `2500.0` for wide areas `place-ancol` / `place-pik`). |
 | `--output-db` | Target SQLite FTS5 DB path (default: `_scratch/places-build/jakarta_places.db`). |
 | `--output-gz` | Target gzip path (default: `<output-db>.gz`, plus `<output-gz>.sha256`). |
 | `--duckdb-tmp` | DuckDB temp & extension directory. |
@@ -83,16 +86,18 @@ Builds the Layer 2 read-only SQLite FTS5 search database (`jakarta_places.db`, s
 - `places (id TEXT PRIMARY KEY, name, norm_name, category, district, sub_area, lat, lng, priority, source, aliases)` — indexed with `idx_places_norm_name` and `PRAGMA journal_mode = DELETE`.
 - `places_fts USING fts5(norm_name, aliases, sub_area, district_search, content='', tokenize='unicode61 remove_diacritics 2')` — inserted with `rowid = places.rowid` (zero duplicated text). Optimized with `INSERT INTO places_fts(places_fts) VALUES('optimize'); VACUUM; ANALYZE;`.
 - Categories: `kecamatan`, `kelurahan`, `neighborhood`, `station`, `mall`, `campus`, `landmark`, `office`, `poi`, `street`, `alley`.
-- Hygiene: strips phone/WhatsApp spam (`08...`, `WhatsApp`, `cs_08`, `021-...`), address-stuffed `rno` scraper entries, junk/numeric/single-char names, noisy commercial categories below `0.85` confidence, and deduplicates `(norm_name, 100m)` merging matches to `source="osm+overture"`.
+- Hygiene: strips phone/WhatsApp spam (`08...`, `WhatsApp`, `cs_08`, `021-...`), address-stuffed `rno` scraper entries, junk/numeric/single-char names, noisy commercial categories below `0.85` confidence, Overture-only out-of-Jakarta city/airport bogus pins (Soetta/Soekarno-Hatta, Depok, Bogor, Tangerang, Bekasi, Karawaci, Alam Sutera, BSD, Sentul, Cikarang, etc.) while preserving Jakarta arterial streets/alleys (`Jl. Raya Bogor`, `Jl. Raya Bekasi`, `Ciputat Raya`) and real DKI landmarks (`Halim Perdanakusuma`, `Terminal Kampung Rambutan`, `Dunia Fantasi`), Overture POIs matching curated landmarks/stations yet >`1.5 km` away (`2.5 km` for Ancol/PIK), guarantees `rs` alias indexing for `rsup`/`rsud`/`rsu`/`rsupn`, demotes retail/kiosk/ATM/musala Overture POIs below `station`/`landmark`/`mall`/`campus`, and deduplicates `(norm_name, 100m)` merging matches to `source="osm+overture"`.
 
-### Current Build (`places-db-v1`, built `2027-01-02`)
+### Current Build (`places-db-v2`, built `2027-01-02`)
 
-- **Total rows:** `200,688` (`osm`: `62,633` | `overture`: `133,627` | `osm+overture`: `4,428`)
-- **By district:** South `57,672`, East `42,506`, West `38,634`, Central `31,140`, North `30,736` (`0` outside mainland DKI Jakarta)
-- **By category:** `poi` `147,417`, `street` `24,721`, `office` `11,022`, `alley` `7,484`, `landmark` `4,913`, `campus` `2,135`, `mall` `1,268`, `station` `1,177`, `kelurahan` `262`, `neighborhood` `247`, `kecamatan` `42`
-- **Sizes:** `60.06 MB` `.db` / `21.89 MB` `.db.gz`
-- **SHA-256 (`.db.gz`):** `124ec933843811c918d1d9785188af7ca39f06aaa31a3633ce28c2b7e2290106`
-- **Direct FTS5 latency (25 queries):** Cold P50 `3.33 ms`, Warm P50 `2.71 ms` (specific multi-token queries `0.75–3.6 ms`; broad single-token district queries like `jaksel` hit 57k rows at ~70–102 ms without Layer 1 short-circuiting).
+- **Total rows:** `199,630` (`osm`: `62,646` | `overture`: `132,569` | `osm+overture`: `4,415`)
+- **Overture dropped:** `outside_poly`: `35,601`, `out_of_jkt_city`: `595`, `far_canonical`: `479`, `junk`: `1,469`, `cat_conf`: `142,023` (`180` canonical anchors)
+- **By district:** South `57,318`, East `42,294`, West `38,450`, Central `30,975`, North `30,593` (`0` outside mainland DKI Jakarta)
+- **By category:** `poi` `146,996`, `street` `24,721`, `office` `10,871`, `alley` `7,484`, `landmark` `4,703`, `campus` `2,088`, `mall` `1,141`, `station` `1,075`, `kelurahan` `262`, `neighborhood` `247`, `kecamatan` `42`
+- **Sizes:** `59.81 MB` `.db` (`62,717,952` bytes) / `21.77 MB` `.db.gz` (`22,824,089` bytes)
+- **SHA-256 (`.db.gz`):** `e7237cd0c6f255393d5c16e351f5314c01a05813b515e47274692a7d31b020e1`
+- **Geo-hygiene audit (`39` queries + assertions):** `0` bogus far (`>1.5 km`) Overture hits across 19/20 checked landmarks/stations (only real `Polsek Metro Tanah Abang` retained), `0` Overture retail/ATM/musala in high-value categories, `0` `rsup`/`rsud`/`rsu` rows missing `rs` alias.
+- **Direct FTS5 latency (25 queries, v2):** Cold P50 `2.90 ms`, Warm P50 `2.90 ms` (specific multi-token queries `0.7–6.4 ms`; broad single-token district queries like `jaksel` hit 57k rows at ~81–111 ms without Layer 1 short-circuiting).
 
 ### Example Run
 

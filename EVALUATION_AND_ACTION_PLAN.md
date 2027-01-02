@@ -171,6 +171,8 @@ Small flow bumps that came straight from using the site like a normal first-time
 You don't have to do everything at once. Just tell me a phase number (or pick specific items) whenever you're ready:
 
 - [x] **Phase 1 — Safety & Keeping the Lights On** (items 1–5) — *Completed & verified (80/80 backend tests, clippy/fmt clean, frontend & dual-base builds pass, 484/484 EN/ID parity).*
-- [ ] **Phase 2 — Fix Wrong Map Pins & Route Info** (items 6–9)
+- [x] **Phase 2 — Fix Wrong Map Pins & Route Info** (items 6–9) — *Completed & verified (86/86 backend tests, clippy/fmt clean, frontend & dual-base builds pass, places-db-v2 live with 25/25 hybrid search audit, 485/485 EN/ID parity).*
 - [ ] **Phase 3 — Smoother Everyday Flow** (items 10, 12, 13)
 - [ ] **Phase 4 — Visual Polish & Comfort** (items 14–17)
+
+*Reminder: Set `REPORTS_ADMIN_TOKEN` in Vercel once all phases are done.*

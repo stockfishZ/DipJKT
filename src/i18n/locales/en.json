@@ -538,6 +538,7 @@
     },
     "details": {
       "clear": "Clear & dry along this stretch.",
+      "walkClear": "Walking stretch — no road traffic.",
       "railSkips": "Rail skips surface traffic.",
       "cfd": "Sunday Car Free Day (06:00-10:00). Surface detour added.",
       "stormAlert": "Storm alert: {{alert}}"

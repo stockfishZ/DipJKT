@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { RouteLeg, RouteOption } from '../../types';
+import { formatPlaceDisplayName } from '../../data/places';
+import type { Lang, RouteLeg, RouteOption } from '../../types';
 
 export interface RouteConditionsStripProps {
   route: RouteOption;
   originLabel: string;
   destinationLabel: string;
+  lang?: Lang;
 }
 
 type BadgeIconKind =
@@ -184,8 +186,11 @@ interface NodeInfo {
   detailText: string;
 }
 
-function shortStopName(raw: string): string {
-  const cleaned = raw.replace(/^Stasiun\s+/i, '').replace(/^Halte\s+/i, '').trim();
+function shortStopName(raw: string, lang: string): string {
+  const display = formatPlaceDisplayName(raw, lang);
+  const cleaned = display
+    .replace(/^(?:(?:Stasiun|Halte|Across|Seberang|Sbr\.?)\s+)+/i, '')
+    .trim();
   if (cleaned.length <= 10) return cleaned;
   const firstWord = cleaned.split(/\s+/)[0];
   return firstWord.length <= 10 ? firstWord : `${firstWord.slice(0, 9)}…`;
@@ -201,10 +206,15 @@ export function RouteConditionsStrip({
   route,
   originLabel,
   destinationLabel,
+  lang,
 }: RouteConditionsStripProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const effectiveLang = lang ?? i18n.resolvedLanguage ?? i18n.language ?? 'en';
 
   const model = useMemo(() => {
+    const displayOrigin = formatPlaceDisplayName(originLabel, effectiveLang);
+    const displayDestination = formatPlaceDisplayName(destinationLabel, effectiveLang);
+
     const rawTransit = route.legs.filter(
       (leg) => leg.mode !== 'walk' || leg.distanceMeters >= 450,
     );
@@ -213,25 +223,31 @@ export function RouteConditionsStrip({
     const hasAnyRoadDisruption = route.legs.some((leg) => {
       const info = leg.dipml;
       if (!info) return false;
+      const isRailLeg =
+        (leg.mode === 'mrt' || leg.mode === 'lrt' || leg.mode === 'krl') &&
+        info.confidence === 'rail_immune';
+      if (isRailLeg) return false;
+      const isWalkLeg = leg.mode === 'walk';
       return (
-        info.confidence !== 'rail_immune' &&
-        (info.addedMinutes >= 2 ||
-          info.legRaining ||
-          info.legHeavyRain ||
-          info.isCfdActive ||
-          info.isGanjilGenapActive ||
-          Boolean(info.floodSeverity && info.floodSeverity !== 'unknown') ||
-          Boolean(info.stormAlert))
+        (!isWalkLeg &&
+          (info.addedMinutes >= 2 || info.isCfdActive || info.isGanjilGenapActive)) ||
+        info.legRaining ||
+        info.legHeavyRain ||
+        Boolean(info.floodSeverity && info.floodSeverity !== 'unknown') ||
+        Boolean(info.stormAlert)
       );
     });
 
     const stretches: StretchInfo[] = legsToShow.map((leg) => {
       const info = leg.dipml;
-      const isRail = info?.confidence === 'rail_immune';
+      const isWalk = leg.mode === 'walk';
+      const isRail =
+        (leg.mode === 'mrt' || leg.mode === 'lrt' || leg.mode === 'krl') &&
+        info?.confidence === 'rail_immune';
       const hasFlood = Boolean(info?.floodSeverity && info.floodSeverity !== 'unknown');
       const hasStorm = Boolean(info?.stormAlert);
-      const hasCfd = Boolean(info?.isCfdActive);
-      const hasGg = Boolean(info?.isGanjilGenapActive);
+      const hasCfd = !isWalk && Boolean(info?.isCfdActive);
+      const hasGg = !isWalk && Boolean(info?.isGanjilGenapActive);
       const isHeavyRain = Boolean(info?.legHeavyRain);
       const isRaining = Boolean(info?.legRaining);
       const isMist = !isRaining && !isHeavyRain && isMistCondition(info?.weatherCondition);
@@ -275,6 +291,70 @@ export function RouteConditionsStrip({
           isNotable: true,
           titleLabel: modeName,
           detailText: t('strip.details.stormAlert', { alert: info!.stormAlert }),
+        };
+      }
+
+      if (isWalk) {
+        if (isHeavyRain) {
+          return {
+            leg,
+            segKind: 'storm',
+            icon: 'storm',
+            tone: 'storm',
+            shortLabel: t('strip.badges.heavyRain'),
+            priority: 3,
+            isNotable: true,
+            titleLabel: modeName,
+            detailText: regionPart
+              ? `${regionPart} · ${t('dipml.live.heavyRainLabel')}`
+              : t('dipml.live.heavyRainLabel'),
+          };
+        }
+
+        if (isRaining) {
+          return {
+            leg,
+            segKind: 'rain',
+            icon: 'rain',
+            tone: 'rain',
+            shortLabel: t('strip.badges.rain'),
+            priority: 2,
+            isNotable: true,
+            titleLabel: modeName,
+            detailText: regionPart
+              ? `${regionPart} · ${info?.weatherCondition || t('dipml.live.rainLabel')}`
+              : info?.weatherCondition || t('dipml.live.rainLabel'),
+          };
+        }
+
+        if (isMist) {
+          return {
+            leg,
+            segKind: 'mist',
+            icon: 'mist',
+            tone: 'mist',
+            shortLabel: t('strip.badges.mist'),
+            priority: 1,
+            isNotable: true,
+            titleLabel: modeName,
+            detailText: regionPart
+              ? `${regionPart} · ${info?.weatherCondition || t('strip.badges.mist')}`
+              : t('strip.badges.mist'),
+          };
+        }
+
+        return {
+          leg,
+          segKind: 'ok',
+          icon: 'sun',
+          tone: 'ok',
+          shortLabel: t('strip.badges.clear'),
+          priority: 0,
+          isNotable: false,
+          titleLabel: modeName,
+          detailText: regionPart
+            ? `${regionPart} · ${t('strip.details.walkClear')}`
+            : t('strip.details.walkClear'),
         };
       }
 
@@ -439,8 +519,8 @@ export function RouteConditionsStrip({
       if (i === 0) {
         const s = stretches[0];
         nodes.push({
-          label: originLabel,
-          shortLabel: shortStopName(originLabel),
+          label: displayOrigin,
+          shortLabel: shortStopName(originLabel, effectiveLang),
           dotColor: TONE_STYLE[s.tone].dot,
           isFlood: s.tone === 'danger',
           detailText: s.detailText,
@@ -448,8 +528,8 @@ export function RouteConditionsStrip({
       } else if (i === stretches.length) {
         const s = stretches[stretches.length - 1];
         nodes.push({
-          label: destinationLabel,
-          shortLabel: shortStopName(destinationLabel),
+          label: displayDestination,
+          shortLabel: shortStopName(destinationLabel, effectiveLang),
           dotColor: TONE_STYLE[s.tone].dot,
           isFlood: s.tone === 'danger',
           detailText: s.detailText,
@@ -457,11 +537,12 @@ export function RouteConditionsStrip({
       } else {
         const prev = stretches[i - 1];
         const next = stretches[i];
-        const stopName = next.leg.fromName || prev.leg.toName;
+        const rawStopName = next.leg.fromName || prev.leg.toName;
+        const stopName = formatPlaceDisplayName(rawStopName, effectiveLang);
         const pick = next.priority >= prev.priority ? next : prev;
         nodes.push({
           label: stopName,
-          shortLabel: shortStopName(stopName),
+          shortLabel: shortStopName(rawStopName, effectiveLang),
           dotColor: TONE_STYLE[pick.tone].dot,
           isFlood: pick.tone === 'danger',
           detailText: pick.detailText,
@@ -498,7 +579,7 @@ export function RouteConditionsStrip({
     });
 
     return { stretches, nodes, isAllCalm, statusBadge, defaultIdx: bestIdx };
-  }, [route, originLabel, destinationLabel, t]);
+  }, [route, originLabel, destinationLabel, effectiveLang, t]);
 
   const [selectedKind, setSelectedKind] = useState<{ kind: 'stretch' | 'node'; idx: number }>(() => ({
     kind: 'stretch',

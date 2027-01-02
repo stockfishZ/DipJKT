@@ -215,7 +215,8 @@ export function isLineOpenAtHour(line: TransitLine, hour: number): boolean {
   const { open, close, is24h } = line.operatingHours;
   if (is24h) return true;
   if (close === 24) return hour >= open && hour < 24;
-  return hour >= open && hour < close;
+  if (open <= close) return hour >= open && hour < close;
+  return hour >= open || hour < close;
 }
 
 function isAfterHoursJakarta(hour: number): boolean {
@@ -572,12 +573,17 @@ function searchGraph(
   origins: AccessOption[],
   destinations: AccessOption[],
   profile: SearchProfile,
+  conditions: Set<ConditionId>,
   hour: number,
   afterHours: boolean,
   dipmlCtx: DipmlContext,
   lineFloodPenalty: ReadonlyMap<string, number>,
 ): { state: SearchState; egress: AccessOption } | null {
   if (origins.length === 0 || destinations.length === 0) return null;
+
+  const heavyBags = conditions.has('heavyBags');
+  const raining = conditions.has('raining');
+  const transferWalkOpts = { heavyBags, raining, heavyRain: raining };
 
   const destMap = new Map<string, AccessOption>();
   for (const d of destinations) {
@@ -677,7 +683,8 @@ function searchGraph(
       if (edge.kind === 'transfer') {
         if (cur.lineId === null) continue; // don't walk-transfer before boarding first transit
         if (cur.transfersUsed >= profile.maxTransfers) continue;
-        const walkMin = (estimateWalkMinutes(edge.distanceMeters)[0] + estimateWalkMinutes(edge.distanceMeters)[1]) / 2;
+        const walkRange = estimateWalkMinutes(edge.distanceMeters, transferWalkOpts);
+        const walkMin = (walkRange[0] + walkRange[1]) / 2;
         const crowdExtra = CROWDED_HUB_IDS.has(edge.toId) ? profile.crowdHubPenalty : 0;
         const nextCost =
           cur.cost +
@@ -994,18 +1001,26 @@ function materializeLegs(
   return legs;
 }
 
+const JAKLINGKO_FARE_CAP_IDR = 10000;
+
 function summarizeLegs(legs: RouteLeg[]): {
   totalDurationMin: [number, number];
   totalFareIdr: [number, number];
   totalWalkMeters: number;
   transfers: number;
+  jaklingkoCapped: boolean;
 } {
   let durLow = 0;
   let durHigh = 0;
-  let fareLow = 0;
-  let fareHigh = 0;
+  let transitFareLow = 0;
+  let transitFareHigh = 0;
+  let ojolFareLow = 0;
+  let ojolFareHigh = 0;
   let totalWalkMeters = 0;
   let rideLegCount = 0;
+  let prevNonWalkMode: TransitMode | null = null;
+  let hasTj = false;
+  let hasMrtOrLrt = false;
 
   let transitWaitCount = 0;
   for (const leg of legs) {
@@ -1021,17 +1036,43 @@ function summarizeLegs(legs: RouteLeg[]): {
       durLow += leg.durationMin[0];
       durHigh += leg.durationMin[1];
     }
-    fareLow += leg.fareIdr[0];
-    fareHigh += leg.fareIdr[1];
-    if (leg.mode === 'walk') totalWalkMeters += leg.distanceMeters;
-    else rideLegCount += 1;
+    if (leg.mode === 'walk') {
+      totalWalkMeters += leg.distanceMeters;
+      continue;
+    }
+    rideLegCount += 1;
+    if (leg.mode === 'ojol_moto' || leg.mode === 'ojol_car') {
+      ojolFareLow += leg.fareIdr[0];
+      ojolFareHigh += leg.fareIdr[1];
+    } else if (leg.mode === 'tj') {
+      hasTj = true;
+      // Consecutive TransJakarta legs (ignoring walk transfers) share one Rp3,500 fare.
+      if (prevNonWalkMode !== 'tj') {
+        transitFareLow += leg.fareIdr[0];
+        transitFareHigh += leg.fareIdr[1];
+      }
+    } else if (leg.mode === 'mrt' || leg.mode === 'lrt') {
+      hasMrtOrLrt = true;
+      transitFareLow += leg.fareIdr[0];
+      transitFareHigh += leg.fareIdr[1];
+    } else {
+      transitFareLow += leg.fareIdr[0];
+      transitFareHigh += leg.fareIdr[1];
+    }
+    prevNonWalkMode = leg.mode;
   }
+
+  const jaklingkoCapped = hasTj && hasMrtOrLrt && transitFareHigh > JAKLINGKO_FARE_CAP_IDR;
+  const finalTransitLow = jaklingkoCapped
+    ? Math.min(transitFareLow, JAKLINGKO_FARE_CAP_IDR)
+    : transitFareLow;
 
   return {
     totalDurationMin: [Math.max(1, durLow), Math.max(durLow + 1, durHigh)],
-    totalFareIdr: [fareLow, fareHigh],
+    totalFareIdr: [finalTransitLow + ojolFareLow, transitFareHigh + ojolFareHigh],
     totalWalkMeters: Math.round(totalWalkMeters),
     transfers: Math.max(0, rideLegCount - 1),
+    jaklingkoCapped,
   };
 }
 
@@ -1491,10 +1532,18 @@ function evaluateCandidate(
       en: `Outside typical hours (${formatHourWib(hour)} WIB). Prefer 24h TransJakarta or ride-hailing.`,
       id: `Di luar jam operasional biasa (${formatHourWib(hour)} WIB). Utamakan TransJakarta 24 jam atau ojol.`,
     };
-  } else if (afterHours && legs.some((l) => l.lineId === 'tj-1' || l.lineId === 'tj-9')) {
+  } else if (
+    afterHours &&
+    legs.some((l) => Boolean(l.lineId && LINE_BY_ID.get(l.lineId)?.operatingHours.is24h === true))
+  ) {
     summaryNote = {
       en: 'Uses 24-hour night TransJakarta (AMARI) — expect 20–30 min gaps between buses.',
       id: 'Memakai koridor malam TransJakarta (AMARI) 24 jam — jarak antar bus sekitar 20–30 menit.',
+    };
+  } else if (stats.jaklingkoCapped) {
+    summaryNote = {
+      en: 'Up to Rp10k transit cap with JakLingko card/app (TJ + MRT/LRT).',
+      id: 'Tarif transum maks Rp10rb dengan kartu/aplikasi JakLingko (TJ + MRT/LRT).',
     };
   } else if (conditions.has('avoidCrowds')) {
     summaryNote = {
@@ -1820,6 +1869,7 @@ export function routeTrip(request: RouteRequest): RouteResponse {
         combo.origins,
         combo.dests,
         profile,
+        conditions,
         hour,
         afterHours,
         dipmlCtx,

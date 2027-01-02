@@ -161,6 +161,10 @@
       "name": "RSCM (Cipto Mangunkusumo Hospital)",
       "aliases": [
         "rscm",
+        "rs cipto",
+        "rs cipto mangunkusumo",
+        "rsup cipto mangunkusumo",
+        "cipto mangunkusumo",
         "rumah sakit cipto",
         "salemba hospital"
       ],
@@ -287,6 +291,7 @@
       "name": "Blok M / M Bloc Space",
       "aliases": [
         "blok m",
+        "blokm",
         "m bloc",
         "mbloc",
         "blok m plaza",
@@ -852,6 +857,38 @@
       "coord": [
         106.8091,
         -6.1257
+      ]
+    },
+    {
+      "id": "place-pik",
+      "name": "PIK / Pantai Indah Kapuk",
+      "aliases": [
+        "pik",
+        "pantai indah kapuk",
+        "pik avenue",
+        "pik 1",
+        "pik golf island"
+      ],
+      "category": "neighborhood",
+      "district": "North Jakarta",
+      "coord": [
+        106.7398,
+        -6.1086
+      ]
+    },
+    {
+      "id": "place-rsup-fatmawati",
+      "name": "RSUP Fatmawati",
+      "aliases": [
+        "rsup fatmawati",
+        "rumah sakit fatmawati",
+        "fatmawati hospital"
+      ],
+      "category": "landmark",
+      "district": "South Jakarta",
+      "coord": [
+        106.7965,
+        -6.2945
       ]
     }
   ],

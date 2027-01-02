@@ -247,7 +247,10 @@ pub fn is_line_open_at_hour(line: &TransitLine, hour: f64) -> bool {
     if (oh.close - 24.0).abs() < f64::EPSILON {
         return hour >= oh.open && hour < 24.0;
     }
-    hour >= oh.open && hour < oh.close
+    if oh.open <= oh.close {
+        return hour >= oh.open && hour < oh.close;
+    }
+    hour >= oh.open || hour < oh.close
 }
 
 fn effective_hour(departure_hour: Option<f64>) -> Result<f64, RouteValidationError> {
@@ -988,6 +991,7 @@ fn search_graph(
     origins: &[AccessOption],
     destinations: &[AccessOption],
     profile: &SearchProfile,
+    conditions: &HashSet<ConditionId>,
     hour: f64,
     after_hours: bool,
 ) -> Option<GraphSolution> {
@@ -997,6 +1001,13 @@ fn search_graph(
 
     let stops = network.stops();
     let lines = network.lines();
+    let heavy_bags = conditions.contains(&ConditionId::HeavyBags);
+    let raining = conditions.contains(&ConditionId::Raining);
+    let transfer_walk_opts = WalkOptions {
+        heavy_bags,
+        raining,
+        heavy_rain: raining,
+    };
 
     let mut dest_map: HashMap<usize, usize> = HashMap::new();
     for (d_idx, d) in destinations.iter().enumerate() {
@@ -1097,7 +1108,7 @@ fn search_graph(
                         continue;
                     }
                     let walk_range =
-                        estimate_walk_minutes(distance_meters as f64, WalkOptions::default());
+                        estimate_walk_minutes(distance_meters as f64, transfer_walk_opts);
                     let walk_min = ((walk_range[0] + walk_range[1]) as f64) / 2.0;
                     let crowd_extra = if network.crowded_hub_ids.contains(&stops[to_idx].id) {
                         profile.crowd_hub_penalty
@@ -1556,21 +1567,29 @@ fn materialize_legs(
     legs
 }
 
+const JAKLINGKO_FARE_CAP_IDR: u64 = 10_000;
+
 struct LegStats {
     total_duration_min: [u32; 2],
     total_fare_idr: [u64; 2],
     total_walk_meters: u32,
     transfers: u32,
+    jaklingko_capped: bool,
 }
 
 fn summarize_legs(legs: &[RouteLeg]) -> LegStats {
     let mut dur_low: u32 = 0;
     let mut dur_high: u32 = 0;
-    let mut fare_low: u64 = 0;
-    let mut fare_high: u64 = 0;
+    let mut transit_fare_low: u64 = 0;
+    let mut transit_fare_high: u64 = 0;
+    let mut ojol_fare_low: u64 = 0;
+    let mut ojol_fare_high: u64 = 0;
     let mut total_walk_meters: u32 = 0;
     let mut ride_leg_count: u32 = 0;
     let mut transit_wait_count: u32 = 0;
+    let mut prev_non_walk_mode: Option<TransitMode> = None;
+    let mut has_tj = false;
+    let mut has_mrt_or_lrt = false;
 
     for leg in legs {
         if let Some(wait) = leg.wait_min {
@@ -1584,22 +1603,55 @@ fn summarize_legs(legs: &[RouteLeg]) -> LegStats {
             dur_low += leg.duration_min[0];
             dur_high += leg.duration_min[1];
         }
-        fare_low += leg.fare_idr[0];
-        fare_high += leg.fare_idr[1];
         if leg.mode == TransitMode::Walk {
             total_walk_meters += leg.distance_meters;
-        } else {
-            ride_leg_count += 1;
+            continue;
         }
+        ride_leg_count += 1;
+        match leg.mode {
+            TransitMode::OjolMoto | TransitMode::OjolCar => {
+                ojol_fare_low += leg.fare_idr[0];
+                ojol_fare_high += leg.fare_idr[1];
+            }
+            TransitMode::Tj => {
+                has_tj = true;
+                // Consecutive TransJakarta legs (ignoring walk transfers) share one Rp3,500 fare.
+                if prev_non_walk_mode != Some(TransitMode::Tj) {
+                    transit_fare_low += leg.fare_idr[0];
+                    transit_fare_high += leg.fare_idr[1];
+                }
+            }
+            TransitMode::Mrt | TransitMode::Lrt => {
+                has_mrt_or_lrt = true;
+                transit_fare_low += leg.fare_idr[0];
+                transit_fare_high += leg.fare_idr[1];
+            }
+            TransitMode::Mikrotrans | TransitMode::Krl => {
+                transit_fare_low += leg.fare_idr[0];
+                transit_fare_high += leg.fare_idr[1];
+            }
+            TransitMode::Walk => unreachable!(),
+        }
+        prev_non_walk_mode = Some(leg.mode);
     }
+
+    let jaklingko_capped = has_tj && has_mrt_or_lrt && transit_fare_high > JAKLINGKO_FARE_CAP_IDR;
+    let final_transit_low = if jaklingko_capped {
+        transit_fare_low.min(JAKLINGKO_FARE_CAP_IDR)
+    } else {
+        transit_fare_low
+    };
+    let final_fare_low = final_transit_low + ojol_fare_low;
+    let final_fare_high = transit_fare_high + ojol_fare_high;
 
     let final_low = dur_low.max(1);
     let final_high = dur_high.max(dur_low + 1);
     LegStats {
         total_duration_min: [final_low, final_high],
-        total_fare_idr: [fare_low, fare_high],
+        total_fare_idr: [final_fare_low, final_fare_high],
         total_walk_meters,
         transfers: ride_leg_count.saturating_sub(1),
+        jaklingko_capped,
     }
 }
 
@@ -2019,13 +2071,21 @@ fn evaluate_candidate(
             ),
         ))
     } else if after_hours
-        && legs
-            .iter()
-            .any(|l| matches!(l.line_id.as_deref(), Some("tj-1") | Some("tj-9")))
+        && legs.iter().any(|l| {
+            l.line_id
+                .as_deref()
+                .and_then(|id| network.line(id))
+                .is_some_and(|line| line.operating_hours.is_24h == Some(true))
+        })
     {
         Some(LocalizedText::new(
             "Uses 24-hour night TransJakarta (AMARI) — expect 20–30 min gaps between buses.",
             "Memakai koridor malam TransJakarta (AMARI) 24 jam — jarak antar bus sekitar 20–30 menit.",
+        ))
+    } else if stats.jaklingko_capped {
+        Some(LocalizedText::new(
+            "Up to Rp10k transit cap with JakLingko card/app (TJ + MRT/LRT).",
+            "Tarif transum maks Rp10rb dengan kartu/aplikasi JakLingko (TJ + MRT/LRT).",
         ))
     } else if conditions.contains(&ConditionId::AvoidCrowds) {
         Some(LocalizedText::new(
@@ -2561,6 +2621,7 @@ pub fn route_trip_with_dipml_and_kecamatan(
                 origins,
                 dests,
                 profile,
+                &conditions,
                 hour,
                 after_hours,
             ) else {
@@ -3093,7 +3154,7 @@ mod tests {
         assert_eq!(net.lines().len(), 202);
         assert_eq!(net.stops().len(), 6807);
         assert_eq!(net.crowded_hub_ids.len(), 5);
-        assert_eq!(places.places().len(), 54);
+        assert_eq!(places.places().len(), 56);
         assert_eq!(places.quick_trips().len(), 4);
 
         let count_tier = |t: &str| {
@@ -4201,5 +4262,344 @@ mod tests {
                 assert!(r.violations.iter().any(|v| v.rule == RuleKey::OjolCar));
             }
         }
+    }
+
+    fn make_stub_leg(
+        id: &str,
+        mode: TransitMode,
+        line_id: Option<&str>,
+        fare: [u64; 2],
+    ) -> RouteLeg {
+        RouteLeg {
+            id: id.to_string(),
+            mode,
+            line_id: line_id.map(str::to_string),
+            line_code: line_id.map(str::to_string),
+            line_name: None,
+            color: "#000000".to_string(),
+            from_name: "A".to_string(),
+            to_name: "B".to_string(),
+            stop_count: Some(2),
+            distance_meters: 1000,
+            duration_min: [5, 8],
+            wait_min: (mode != TransitMode::Walk).then_some([4, 8]),
+            fare_idr: fare,
+            geometry: vec![[106.82, -6.20], [106.83, -6.20]],
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: None,
+            dipml: None,
+        }
+    }
+
+    #[test]
+    fn integrated_tj_transfer_and_jaklingko_cap_fares() {
+        let net = test_network();
+        let dipml = DipmlTraffic::neutral();
+        let req = base_req(vec![], DEFAULT_PREFERENCES, 10.0);
+        let conds = HashSet::new();
+        let ctx =
+            build_dipml_context_with_kecamatan(&req, &conds, Arc::new(KecamatanData::empty()));
+
+        // Consecutive TJ -> walk -> TJ shares a single Rp3,500 fare
+        let tj_walk_tj = vec![
+            make_stub_leg("l0", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+            make_stub_leg("l1", TransitMode::Walk, None, [0, 0]),
+            make_stub_leg("l2", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+        ];
+        let stats = summarize_legs(&tj_walk_tj);
+        assert_eq!(stats.total_fare_idr, [3500, 3500]);
+        assert!(!stats.jaklingko_capped);
+
+        // Direct TJ -> TJ without walk also shares a single Rp3,500 fare
+        let tj_direct_tj = vec![
+            make_stub_leg("l0", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+            make_stub_leg("l1", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+        ];
+        let stats_direct = summarize_legs(&tj_direct_tj);
+        assert_eq!(stats_direct.total_fare_idr, [3500, 3500]);
+        assert!(!stats_direct.jaklingko_capped);
+
+        // Non-walk intervening leg (Mikrotrans Rp0) breaks consecutive TJ run
+        let tj_mikro_tj = vec![
+            make_stub_leg("l0", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+            make_stub_leg("l1", TransitMode::Mikrotrans, Some("jak-31"), [0, 0]),
+            make_stub_leg("l2", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+        ];
+        let stats_mikro = summarize_legs(&tj_mikro_tj);
+        assert_eq!(stats_mikro.total_fare_idr, [7000, 7000]);
+        assert!(!stats_mikro.jaklingko_capped);
+
+        // TJ (3,500) + MRT (10,000) > 10,000 -> [10,000, 13,500] + bilingual summaryNote
+        let tj_mrt = vec![
+            make_stub_leg("l0", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+            make_stub_leg("l1", TransitMode::Mrt, Some("mrt-ns"), [10_000, 10_000]),
+        ];
+        let stats_cap = summarize_legs(&tj_mrt);
+        assert_eq!(stats_cap.total_fare_idr, [10_000, 13_500]);
+        assert!(stats_cap.jaklingko_capped);
+        let opt_cap = evaluate_candidate(
+            &net,
+            &dipml,
+            &ctx,
+            "cap-test".to_string(),
+            tj_mrt,
+            &req,
+            &conds,
+            10.0,
+            false,
+        );
+        let note = opt_cap.summary_note.expect("expected jaklingko cap note");
+        assert_eq!(
+            note.en,
+            "Up to Rp10k transit cap with JakLingko card/app (TJ + MRT/LRT)."
+        );
+        assert_eq!(
+            note.id,
+            "Tarif transum maks Rp10rb dengan kartu/aplikasi JakLingko (TJ + MRT/LRT)."
+        );
+
+        // Ojol bridge fares remain untouched on top of the [10,000, regular_total] cap
+        let ojol_tj_mrt = vec![
+            make_stub_leg("l0", TransitMode::OjolMoto, None, [12_000, 15_000]),
+            make_stub_leg("l1", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+            make_stub_leg("l2", TransitMode::Mrt, Some("mrt-ns"), [10_000, 10_000]),
+        ];
+        let stats_ojol = summarize_legs(&ojol_tj_mrt);
+        assert_eq!(stats_ojol.total_fare_idr, [22_000, 28_500]);
+        assert!(stats_ojol.jaklingko_capped);
+
+        // TJ + MRT <= 10,000 is not capped
+        let tj_mrt_low = vec![
+            make_stub_leg("l0", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+            make_stub_leg("l1", TransitMode::Mrt, Some("mrt-ns"), [3000, 3000]),
+        ];
+        let stats_low = summarize_legs(&tj_mrt_low);
+        assert_eq!(stats_low.total_fare_idr, [6500, 6500]);
+        assert!(!stats_low.jaklingko_capped);
+
+        // TJ + LRT > 10,000 is capped
+        let tj_lrt_high = vec![
+            make_stub_leg("l0", TransitMode::Tj, Some("tj-1"), [3500, 3500]),
+            make_stub_leg("l1", TransitMode::Lrt, Some("lrt-jkt"), [8500, 8500]),
+        ];
+        let stats_lrt = summarize_legs(&tj_lrt_high);
+        assert_eq!(stats_lrt.total_fare_idr, [10_000, 12_000]);
+        assert!(stats_lrt.jaklingko_capped);
+    }
+
+    #[test]
+    fn overnight_operating_window_and_generalized_amari_note() {
+        let overnight_line = TransitLine {
+            id: "night-shuttle".to_string(),
+            code: "NS".to_string(),
+            name: "Overnight 22-05".to_string(),
+            mode: TransitMode::Tj,
+            color: "#000000".to_string(),
+            is_loop: None,
+            one_way: None,
+            operating_hours: OperatingHours {
+                open: 22.0,
+                close: 5.0,
+                is_24h: None,
+            },
+            headway_min: [15, 25],
+            base_fare_idr: 3500,
+            fare_per_km_idr: None,
+            paths: vec![],
+            stop_ids: vec![],
+            direction_note: None,
+            tier: Some("feeder".to_string()),
+            source: None,
+        };
+        assert!(!is_line_open_at_hour(&overnight_line, 21.5));
+        assert!(is_line_open_at_hour(&overnight_line, 22.0));
+        assert!(is_line_open_at_hour(&overnight_line, 23.5));
+        assert!(is_line_open_at_hour(&overnight_line, 0.0));
+        assert!(is_line_open_at_hour(&overnight_line, 4.9));
+        assert!(!is_line_open_at_hour(&overnight_line, 5.0));
+        assert!(!is_line_open_at_hour(&overnight_line, 12.0));
+
+        // Canonical network: jak-47 fixed to 05-22, exactly 14 BRT corridors are 24h, tj-6 gets AMARI note
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("data");
+        let net = TransitNetwork::load_from_dir(&data_dir).expect("load canonical network");
+        let jak47 = net.line("jak-47").expect("jak-47 exists");
+        assert_eq!(jak47.operating_hours.open, 5.0);
+        assert_eq!(jak47.operating_hours.close, 22.0);
+        assert_ne!(jak47.operating_hours.is_24h, Some(true));
+        let is24h_count = net
+            .lines()
+            .iter()
+            .filter(|l| l.operating_hours.is_24h == Some(true))
+            .count();
+        assert_eq!(is24h_count, 14);
+
+        let dipml = DipmlTraffic::neutral();
+        let req = base_req(vec![], DEFAULT_PREFERENCES, 2.0);
+        let conds = HashSet::new();
+        let ctx =
+            build_dipml_context_with_kecamatan(&req, &conds, Arc::new(KecamatanData::empty()));
+        let tj6_leg = make_stub_leg("l0", TransitMode::Tj, Some("tj-6"), [3500, 3500]);
+        let opt = evaluate_candidate(
+            &net,
+            &dipml,
+            &ctx,
+            "amari-tj6".to_string(),
+            vec![tj6_leg],
+            &req,
+            &conds,
+            2.0,
+            true,
+        );
+        let note = opt
+            .summary_note
+            .expect("expected AMARI summary note for tj-6");
+        assert!(note.en.contains("AMARI"), "unexpected note: {}", note.en);
+        assert!(note.id.contains("AMARI"), "unexpected note: {}", note.id);
+    }
+
+    #[test]
+    fn search_graph_applies_rain_and_heavy_bags_to_transfer_walks() {
+        // Use rail-immune MRT edges so dipml rain traffic multiplier (1.0) does not mask
+        // the isolated transfer-walk slowdown from active raining + heavy_bags flags.
+        let mk_stop = |id: &str, coord: Coord, line_id: &str| Stop {
+            id: id.to_string(),
+            name: id.to_string(),
+            mode: TransitMode::Mrt,
+            coord,
+            district: "Central Jakarta".to_string(),
+            line_ids: vec![line_id.to_string()],
+            is_interchange: Some(true),
+        };
+        let mk_line = |id: &str, stop_ids: Vec<&str>| TransitLine {
+            id: id.to_string(),
+            code: id.to_string(),
+            name: id.to_string(),
+            mode: TransitMode::Mrt,
+            color: "#1D2530".to_string(),
+            is_loop: None,
+            one_way: None,
+            operating_hours: OperatingHours {
+                open: 5.0,
+                close: 22.0,
+                is_24h: None,
+            },
+            headway_min: [4, 6],
+            base_fare_idr: 3500,
+            fare_per_km_idr: None,
+            paths: vec![],
+            stop_ids: stop_ids.into_iter().map(str::to_string).collect(),
+            direction_note: None,
+            tier: Some("rail".to_string()),
+            source: None,
+        };
+
+        let stops = vec![
+            mk_stop("s-start-a", [106.8000, -6.2000], "mrt-a"),
+            mk_stop("s-a1", [106.8040, -6.2000], "mrt-a"),
+            mk_stop("s-b1", [106.8040, -6.20405], "mrt-b"),
+            mk_stop("s-end-b", [106.8080, -6.20405], "mrt-b"),
+            mk_stop("s-c-detour", [106.8040, -6.2600], "mrt-c"),
+            mk_stop("s-start-c", [106.8000, -6.2000], "mrt-c"),
+            mk_stop("s-end-c", [106.8080, -6.20405], "mrt-c"),
+        ];
+        // Keep start/end distinct per line and enter/exit via both pairs so transfer cost
+        // is isolated strictly to the 450m walk between s-a1 and s-b1.
+        let net = TransitNetwork::from_payload(TransitNetworkPayload {
+            version: "1.0.0".to_string(),
+            updated_at: "2027-01-02".to_string(),
+            lines: vec![
+                mk_line("mrt-a", vec!["s-start-a", "s-a1"]),
+                mk_line("mrt-b", vec!["s-b1", "s-end-b"]),
+                mk_line("mrt-c", vec!["s-start-c", "s-c-detour", "s-end-c"]),
+            ],
+            stops,
+            crowded_hub_ids: vec![],
+        });
+        let graph = RoutingGraph::build(&net);
+        let dipml = DipmlTraffic::neutral();
+        let balanced = SEARCH_PROFILES
+            .iter()
+            .find(|p| p.id == "balanced")
+            .expect("balanced profile");
+
+        let make_acc = |idx: usize| AccessOption {
+            stop_idx: idx,
+            kind: AccessKind::Walk,
+            distance_meters: 50,
+            duration_min: [1, 1],
+            fare_idr: [0, 0],
+            dipml: None,
+        };
+        let origins = vec![make_acc(0), make_acc(5)];
+        let destinations = vec![make_acc(3), make_acc(6)];
+
+        let dry_conds = HashSet::new();
+        let dry_req = base_req(vec![], DEFAULT_PREFERENCES, 10.0);
+        let dry_ctx = build_dipml_context_with_kecamatan(
+            &dry_req,
+            &dry_conds,
+            Arc::new(KecamatanData::empty()),
+        );
+        let dry_sol = search_graph(
+            &net,
+            &graph,
+            &dipml,
+            &dry_ctx,
+            &HashMap::new(),
+            &origins,
+            &destinations,
+            balanced,
+            &dry_conds,
+            10.0,
+            false,
+        )
+        .expect("dry solution");
+        assert!(
+            dry_sol
+                .edges
+                .iter()
+                .any(|e| matches!(e, GraphEdge::Transfer { .. })),
+            "expected dry search to take shorter transfer route (mrt-a -> 450m walk -> mrt-b)"
+        );
+
+        let wet_conds: HashSet<ConditionId> = [ConditionId::Raining, ConditionId::HeavyBags]
+            .into_iter()
+            .collect();
+        let wet_req = base_req(
+            vec![ConditionId::Raining, ConditionId::HeavyBags],
+            DEFAULT_PREFERENCES,
+            10.0,
+        );
+        let wet_ctx = build_dipml_context_with_kecamatan(
+            &wet_req,
+            &wet_conds,
+            Arc::new(KecamatanData::empty()),
+        );
+        let wet_sol = search_graph(
+            &net,
+            &graph,
+            &dipml,
+            &wet_ctx,
+            &HashMap::new(),
+            &origins,
+            &destinations,
+            balanced,
+            &wet_conds,
+            10.0,
+            false,
+        )
+        .expect("wet solution");
+        assert!(
+            wet_sol
+                .edges
+                .iter()
+                .all(|e| !matches!(e, GraphEdge::Transfer { .. })),
+            "expected rain + heavyBags search to avoid 450m transfer walk and take direct mrt-c"
+        );
     }
 }

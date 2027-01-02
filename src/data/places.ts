@@ -1,4 +1,5 @@
 import rawPlaces from '../../data/places.json';
+import { haversineMeters } from '../engine/geo';
 import type { JakartaRegionId, Place, PlacesPayload, QuickTrip, Stop } from '../types';
 import { MAINLAND_KECAMATAN } from './kecamatan';
 import { LINE_BY_ID, STOPS } from './transitNetwork';
@@ -23,7 +24,68 @@ export const FEATURED_PLACES: Place[] = PLACES_PAYLOAD.featuredPlaceIds
   .filter((p): p is Place => Boolean(p));
 
 const STOP_DEDUPE_CELL_DEG = 0.0015; // ~167m cell at Jakarta latitude (-6.2)
+const STATION_NEAR_DEDUPE_METERS = 200;
+const MAX_SEARCH_QUERY_CHARS = 128;
+const MAX_LAYER1_QUERY_TOKENS = 12;
 const DEFAULT_SEARCH_LIMIT = 10;
+const DIST1_AUTHORITY_BOOST = 6;
+const KIOSK_POI_PENALTY = 25;
+
+/** Station qualifier tokens used to detect near-duplicate station/halte variants. */
+const STATION_INDICATOR_TOKENS: ReadonlySet<string> = new Set([
+  'stasiun',
+  'st',
+  'halte',
+  'transjakarta',
+  'ka',
+]);
+
+/** Tokens stripped when building a canonical core station key for ~200m deduplication. */
+const STATION_STRIP_TOKENS: ReadonlySet<string> = new Set([
+  'stasiun',
+  'st',
+  'ka',
+  'halte',
+  'transjakarta',
+  'plaza',
+  'jakarta',
+]);
+
+/** Retail/kiosk/facility POI keywords de-ranked on non-kiosk queries so real stations win. */
+const KIOSK_POI_TOKENS: ReadonlySet<string> = new Set([
+  'lawson',
+  'indomaret',
+  'alfamart',
+  'alfamidi',
+  'familymart',
+  'kfc',
+  'mcd',
+  'mcdonalds',
+  'burger',
+  'starbucks',
+  'subway',
+  'hokben',
+  'solaria',
+  'mixue',
+  'chatime',
+  'atm',
+  'musala',
+  'mushola',
+  'musholla',
+  'mushalla',
+  'toilet',
+  'wc',
+  'warung',
+  'kios',
+  'kiosk',
+  'konter',
+  'minimarket',
+  'apotek',
+  'laundry',
+  'parkir',
+  'parking',
+  'loket',
+]);
 
 const ENGLISH_DISTRICT_BY_KOTA: Readonly<Record<JakartaRegionId, string>> = {
   pusat: 'Central Jakarta',
@@ -107,6 +169,24 @@ function canonicalizeTokens(tokens: readonly string[], allowTj: boolean): string
     const tok = tokens[i];
     const next = tokens[i + 1];
 
+    if (tok === 'rumah' && next === 'sakit') {
+      const t2 = tokens[i + 2];
+      const t3 = tokens[i + 3];
+      if (t2 === 'umum' && (t3 === 'daerah' || t3 === 'pusat')) {
+        out.push('rumah', 'sakit');
+        i += 4;
+        continue;
+      }
+      if (t2 === 'umum') {
+        out.push('rumah', 'sakit');
+        i += 3;
+        continue;
+      }
+      out.push('rumah', 'sakit');
+      i += 2;
+      continue;
+    }
+
     if (tok === 'jakarta' && next) {
       if (next === 'selatan') {
         out.push('south', 'jakarta');
@@ -158,9 +238,9 @@ function canonicalizeTokens(tokens: readonly string[], allowTj: boolean): string
       case 'stasiun':
         out.push('stasiun');
         break;
+      case 'rsup':
       case 'rsud':
-        out.push('rumah', 'sakit', 'umum', 'daerah');
-        break;
+      case 'rsu':
       case 'rs':
         out.push('rumah', 'sakit');
         break;
@@ -281,8 +361,69 @@ interface SearchEntry {
   canonDistrict: string;
   normAliases: string[];
   canonAliases: string[];
+  stationCore: string | null;
+  hasKioskToken: boolean;
   nameTokens: string[];
   haystackTokens: string[];
+}
+
+/**
+ * Canonical core station name for ~200m near-duplicate station/halte deduplication.
+ * Returns null unless the normalized name contains a station qualifier token so malls
+ * like `Plaza Indonesia` or `Plaza Senayan` are never collapsed.
+ */
+function stationCoreKey(normName: string): string | null {
+  const tokens = normName.split(' ').filter(Boolean);
+  if (!tokens.some((t) => STATION_INDICATOR_TOKENS.has(t))) return null;
+  const coreParts = tokens.filter((t) => !STATION_STRIP_TOKENS.has(t));
+  if (coreParts.length === 0) return null;
+  return coreParts.join(' ');
+}
+
+function isNearDuplicateStation(
+  entry: SearchEntry,
+  seenStationCores: Map<string, [number, number][]>,
+): boolean {
+  const core = entry.stationCore;
+  if (!core) return false;
+  const coords = seenStationCores.get(core);
+  if (coords) {
+    if (coords.some((c) => haversineMeters(c, entry.place.coord) <= STATION_NEAR_DEDUPE_METERS)) {
+      return true;
+    }
+    coords.push(entry.place.coord);
+  } else {
+    seenStationCores.set(core, [entry.place.coord]);
+  }
+  return false;
+}
+
+function containsKioskToken(normText: string): boolean {
+  const tokens = normText.split(' ').filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    if (KIOSK_POI_TOKENS.has(tokens[i])) return true;
+    if (tokens[i] === 'circle' && tokens[i + 1] === 'k') return true;
+  }
+  return false;
+}
+
+/**
+ * For 1-2 char queries (`gg`, `ps`, `st`, `rs`, `jl`), require exact token or word-prefix
+ * matching so inner substrings (`gg` inside `anggrek`/`manggarai`) never false-match.
+ */
+function containsMatch(text: string, q: string): boolean {
+  if (q.length <= 2) {
+    return text.split(' ').some((tok) => tok.startsWith(q));
+  }
+  return text.includes(q);
+}
+
+function isBoostedAuthority(entry: SearchEntry): boolean {
+  return (
+    entry.isCurated ||
+    entry.place.category === 'kecamatan' ||
+    (entry.place.category === 'station' && entry.priority >= 50)
+  );
 }
 
 function pushUniqueTokens(target: string[], seen: Set<string>, tokens: readonly string[]): void {
@@ -344,6 +485,8 @@ function buildSearchEntry(place: Place, isCurated: boolean, priority: number): S
     canonDistrict,
     normAliases,
     canonAliases,
+    stationCore: stationCoreKey(normName),
+    hasKioskToken: containsKioskToken(normName),
     nameTokens: nameTokensOnly,
     haystackTokens,
   };
@@ -388,7 +531,29 @@ function buildSearchIndex(): SearchEntry[] {
     }
   }
 
-  for (const { stop, priority } of bestByCluster.values()) {
+  const clustered = Array.from(bestByCluster.entries())
+    .map(([key, val]) => ({
+      stop: val.stop,
+      priority: val.priority,
+      core: stationCoreKey(key.split('|')[0]),
+    }))
+    .sort((a, b) => b.priority - a.priority || cmpAscii(a.stop.id, b.stop.id));
+
+  // Collapse near-duplicate station/halte variants sharing a normalized core within ~200m
+  // (e.g. `Plaza St. Manggarai` & `St. Manggarai` collapse to `Stasiun Manggarai`).
+  const keptStationCores = new Map<string, [number, number][]>();
+  for (const { stop, priority, core } of clustered) {
+    if (core) {
+      const coords = keptStationCores.get(core);
+      if (coords) {
+        if (coords.some((c) => haversineMeters(c, stop.coord) <= STATION_NEAR_DEDUPE_METERS)) {
+          continue;
+        }
+        coords.push(stop.coord);
+      } else {
+        keptStationCores.set(core, [stop.coord]);
+      }
+    }
     const place: Place = {
       id: `stop-${stop.id}`,
       name: stop.name,
@@ -460,6 +625,7 @@ const PURE_CANON_DISTRICTS: ReadonlySet<string> = new Set([
 ]);
 
 function scoreVariant(
+  entry: SearchEntry,
   q: string,
   qTokens: readonly string[],
   name: string,
@@ -476,13 +642,14 @@ function scoreVariant(
   if (name === q) return 99 - canonPenalty;
   if (name.startsWith(q)) return 90 - canonPenalty;
   if (aliases.some((a) => a.startsWith(q))) return 85 - canonPenalty;
-  if (name.includes(q)) return 75 - canonPenalty;
-  if (aliases.some((a) => a.includes(q))) return 70 - canonPenalty;
-  if (district.includes(q)) return 38 - canonPenalty;
+  if (containsMatch(name, q)) return 75 - canonPenalty;
+  if (aliases.some((a) => containsMatch(a, q))) return 70 - canonPenalty;
+  if (containsMatch(district, q)) return 38 - canonPenalty;
   if (!allowMultiTokenFallback) return 0;
 
   let matched = 0;
   let tokenBonus = 0;
+  let hadDist1NameFuzzy = false;
 
   for (const qt of qTokens) {
     if (nameTokens.some((nt) => nt.startsWith(qt))) {
@@ -497,16 +664,32 @@ function scoreVariant(
     }
     if (qt.length >= 4) {
       const maxEdits = qt.length >= 6 ? 2 : 1;
-      if (
-        haystackTokens.some(
-          (ht) =>
-            ht.length >= 3 &&
-            Math.abs(qt.length - ht.length) <= maxEdits &&
-            damerauLevenshtein(qt, ht, maxEdits) <= maxEdits,
-        )
-      ) {
+      let bestNameDist = maxEdits + 1;
+      for (const nt of nameTokens) {
+        if (nt.length < 3 || Math.abs(qt.length - nt.length) > maxEdits) continue;
+        const d = damerauLevenshtein(qt, nt, maxEdits);
+        if (d < bestNameDist) bestNameDist = d;
+      }
+      if (bestNameDist <= maxEdits) {
         matched += 1;
-        tokenBonus += 8;
+        if (bestNameDist <= 1) {
+          tokenBonus += 16;
+          hadDist1NameFuzzy = true;
+        } else {
+          tokenBonus += 12;
+        }
+        continue;
+      }
+
+      let bestHayDist = maxEdits + 1;
+      for (const ht of haystackTokens) {
+        if (ht.length < 3 || Math.abs(qt.length - ht.length) > maxEdits) continue;
+        const d = damerauLevenshtein(qt, ht, maxEdits);
+        if (d < bestHayDist) bestHayDist = d;
+      }
+      if (bestHayDist <= maxEdits) {
+        matched += 1;
+        tokenBonus += bestHayDist <= 1 ? 8 : 6;
       }
     }
   }
@@ -516,7 +699,9 @@ function scoreVariant(
     // and strictly below exact/substring name matches (`<= 75`), matching `backend/src/places.rs`.
     const scaled = Math.floor((tokenBonus * 2) / qTokens.length);
     const startsBonus = qTokens.length > 0 && name.startsWith(qTokens[0]) ? 4 : 0;
-    return Math.max(0, 35 + scaled + startsBonus - canonPenalty);
+    const authorityBoost =
+      hadDist1NameFuzzy && isBoostedAuthority(entry) ? DIST1_AUTHORITY_BOOST : 0;
+    return Math.max(0, 35 + scaled + startsBonus + authorityBoost - canonPenalty);
   }
   if (matched > 0) {
     return Math.max(1, Math.floor((tokenBonus * 2) / qTokens.length) - canonPenalty);
@@ -531,9 +716,11 @@ function scoreEntry(
   canonQ: string,
   canonQTokens: readonly string[],
   isPureDistrict: boolean,
+  queryHasKioskToken: boolean,
 ): number {
   const allowMultiToken = !isPureDistrict;
   const rawScore = scoreVariant(
+    entry,
     q,
     qTokens,
     entry.normName,
@@ -545,6 +732,7 @@ function scoreEntry(
     allowMultiToken,
   );
   const canonScore = scoreVariant(
+    entry,
     canonQ,
     canonQTokens,
     entry.canonName,
@@ -557,7 +745,16 @@ function scoreEntry(
   );
   const base = Math.max(rawScore, canonScore);
   if (base === 0) return 0;
-  return base + (entry.isCurated ? 15 : 0);
+  const score = base + (entry.isCurated ? 15 : 0);
+  if (
+    !entry.isCurated &&
+    entry.place.category === 'poi' &&
+    entry.hasKioskToken &&
+    !queryHasKioskToken
+  ) {
+    return Math.max(1, score - KIOSK_POI_PENALTY);
+  }
+  return score;
 }
 
 /**
@@ -570,17 +767,27 @@ export function searchPlaces(query: string, limit = DEFAULT_SEARCH_LIMIT): Place
   const trimmed = query.trim();
   if (!trimmed) return FEATURED_PLACES.slice(0, clampedLimit);
 
-  const q = normalize(trimmed);
+  const capped = Array.from(trimmed).slice(0, MAX_SEARCH_QUERY_CHARS).join('');
+  const q = normalize(capped);
   if (!q) return FEATURED_PLACES.slice(0, clampedLimit);
-  const qTokens = q.split(' ').filter(Boolean);
-  const canonQTokens = canonicalizeTokens(qTokens, true);
+  const qTokens = q.split(' ').filter(Boolean).slice(0, MAX_LAYER1_QUERY_TOKENS);
+  const canonQTokens = canonicalizeTokens(qTokens, true).slice(0, MAX_LAYER1_QUERY_TOKENS);
   const canonQ = canonQTokens.join(' ');
   const isPureDistrict = PURE_CANON_DISTRICTS.has(canonQ);
+  const queryHasKioskToken = containsKioskToken(q);
 
   const scored: { entry: SearchEntry; score: number }[] = [];
   for (let i = 0; i < SEARCH_INDEX.length; i++) {
     const entry = SEARCH_INDEX[i];
-    const score = scoreEntry(entry, q, qTokens, canonQ, canonQTokens, isPureDistrict);
+    const score = scoreEntry(
+      entry,
+      q,
+      qTokens,
+      canonQ,
+      canonQTokens,
+      isPureDistrict,
+      queryHasKioskToken,
+    );
     if (score > 0) scored.push({ entry, score });
   }
 
@@ -593,12 +800,14 @@ export function searchPlaces(query: string, limit = DEFAULT_SEARCH_LIMIT): Place
       cmpAscii(a.entry.place.id, b.entry.place.id),
   );
 
-  // Deduplicate exact normalized display names in final output (highest-ranked entry wins)
+  // Deduplicate exact normalized display names & ~200m station-core variants in final output
   const results: Place[] = [];
   const seenNames = new Set<string>();
+  const seenStationCores = new Map<string, [number, number][]>();
   for (let i = 0; i < scored.length; i++) {
     const entry = scored[i].entry;
     if (seenNames.has(entry.normName)) continue;
+    if (isNearDuplicateStation(entry, seenStationCores)) continue;
     seenNames.add(entry.normName);
     results.push(entry.place);
     if (results.length >= clampedLimit) break;

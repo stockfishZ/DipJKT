@@ -538,6 +538,7 @@
     },
     "details": {
       "clear": "Cerah & kering di jalur ini.",
+      "walkClear": "Jalan kaki — bebas macet.",
       "railSkips": "Kereta melewati macet jalan.",
       "cfd": "Car Free Day Minggu (06.00-10.00). Jalur dialihkan.",
       "stormAlert": "Peringatan badai: {{alert}}"

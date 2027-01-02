@@ -25,8 +25,8 @@ RUN cargo build --release --locked --bin dipjkt-backend
 
 # Stage 3: Download, verify, and unpack the Layer 2 SQLite FTS5 places database
 FROM debian:bookworm-slim AS places
-ARG PLACES_DB_URL=https://github.com/stockfishZ/DipJKT/releases/download/places-db-v1/jakarta_places.db.gz
-ARG PLACES_DB_SHA256=124ec933843811c918d1d9785188af7ca39f06aaa31a3633ce28c2b7e2290106
+ARG PLACES_DB_URL=https://github.com/stockfishZ/DipJKT/releases/download/places-db-v2/jakarta_places.db.gz
+ARG PLACES_DB_SHA256=e7237cd0c6f255393d5c16e351f5314c01a05813b515e47274692a7d31b020e1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
