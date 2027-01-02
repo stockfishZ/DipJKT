@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Compass,
@@ -35,6 +36,8 @@ export interface MapControlsProps {
   stopCount?: number;
   /** Calm arrival Home mode: fades out and disables all map controls/legends/info. */
   homeMode?: boolean;
+  /** True when the mobile route sheet is expanded above its collapsed bar. */
+  mobileSheetOpen?: boolean;
 }
 
 function MapControlsComponent({
@@ -52,11 +55,16 @@ function MapControlsComponent({
   lineCount,
   stopCount,
   homeMode = false,
+  mobileSheetOpen = false,
 }: MapControlsProps) {
   const { t, i18n } = useTranslation();
   const localeTag = i18n.language === 'id' ? 'id-ID' : 'en-US';
   const [legendOpen, setLegendOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [mobileLegendBounds, setMobileLegendBounds] = useState<{
+    top: number;
+    maxHeight: number;
+  }>({ top: 232, maxHeight: 320 });
   const legendRef = useRef<HTMLDivElement | null>(null);
   const legendButtonRef = useRef<HTMLButtonElement | null>(null);
   const infoRef = useRef<HTMLDivElement | null>(null);
@@ -109,11 +117,38 @@ function MapControlsComponent({
   }, [legendOpen, infoOpen]);
 
   useEffect(() => {
-    if (homeMode) {
+    if (homeMode || mobileSheetOpen) {
       setLegendOpen(false);
       setInfoOpen(false);
     }
-  }, [homeMode]);
+  }, [homeMode, mobileSheetOpen]);
+
+  useLayoutEffect(() => {
+    if (!legendOpen || typeof window === 'undefined') return;
+
+    const updateBounds = () => {
+      const vh = window.innerHeight;
+      const headerRect = document.querySelector('header')?.getBoundingClientRect();
+      const headerBottom =
+        headerRect && headerRect.bottom > 0 ? headerRect.bottom : 224;
+      const safeBottomInset = Math.max(0, bottomInsetPx);
+      const rawTop = Math.round(headerBottom + 8);
+      const maxTop = Math.max(88, vh - safeBottomInset - 180);
+      const top = Math.min(Math.max(88, rawTop), maxTop);
+      const maxHeight = Math.max(160, Math.round(vh - top - safeBottomInset - 68));
+      setMobileLegendBounds((prev) =>
+        prev.top === top && prev.maxHeight === maxHeight ? prev : { top, maxHeight },
+      );
+    };
+
+    updateBounds();
+    window.addEventListener('resize', updateBounds);
+    window.addEventListener('orientationchange', updateBounds);
+    return () => {
+      window.removeEventListener('resize', updateBounds);
+      window.removeEventListener('orientationchange', updateBounds);
+    };
+  }, [legendOpen, bottomInsetPx]);
 
   const cssVars = {
     '--dip-map-left': `${Math.max(0, leftInsetPx)}px`,
@@ -194,14 +229,23 @@ function MapControlsComponent({
         </div>
       </div>
 
-      {/* Legend popover — bounded & scrollable between header and controls on mobile, side-anchored on desktop */}
-      {legendOpen && (
-        <div
-          ref={legendRef}
-          role="dialog"
-          aria-label={t('map.legendTitle')}
-          className="pointer-events-auto absolute z-30 rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9] p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] max-lg:inset-x-3 max-lg:top-[164px] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[calc(100dvh-var(--dip-map-bottom)-232px)] max-lg:overflow-y-auto lg:right-[62px] lg:bottom-5 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:overflow-y-auto lg:bg-[#fcfbf9]/98 lg:backdrop-blur-sm"
-        >
+      {/* Legend popover — portaled to body at z-[25], dynamically measured below mobile header */}
+      {!homeMode &&
+        legendOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={legendRef}
+            role="dialog"
+            aria-label={t('map.legendTitle')}
+            style={
+              {
+                '--dip-legend-top': `${mobileLegendBounds.top}px`,
+                '--dip-legend-max-h': `${mobileLegendBounds.maxHeight}px`,
+              } as React.CSSProperties
+            }
+            className="pointer-events-auto fixed z-[25] overflow-y-auto rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9] p-3.5 text-[#1d2530] shadow-[0_8px_24px_rgba(29,37,48,0.14)] max-lg:inset-x-3 max-lg:top-[var(--dip-legend-top)] max-lg:mx-auto max-lg:max-w-[340px] max-lg:max-h-[var(--dip-legend-max-h)] lg:inset-x-auto lg:left-auto lg:top-auto lg:right-[62px] lg:bottom-5 lg:w-[272px] lg:max-h-[calc(100dvh-88px)] lg:bg-[#fcfbf9]/98 lg:backdrop-blur-sm"
+          >
           <div className="mb-2.5 flex items-center justify-between border-b border-[#1d2530]/10 pb-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#3F4752]">
               {t('map.legendTitle')}
@@ -401,8 +445,9 @@ function MapControlsComponent({
               </p>
             )}
           </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       {/* Right-side compact map action buttons (Small Info, Legend, GPS, Reset Jakarta, Zoom +/-) */}
       <div

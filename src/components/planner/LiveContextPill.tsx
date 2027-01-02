@@ -516,14 +516,15 @@ export function LiveWeatherCard({
   const isCustomHour =
     hasCustomDepartureHour ?? (departureHour !== null && departureHour !== undefined);
 
-  const { startDisplay, endDisplay, hasRegionsPair } = useLiveWeatherEndpoints(
-    context,
-    origin,
-    destination,
-    departureHour,
-    origPreferredKota,
-    destPreferredKota,
-  );
+  const { startDisplay, endDisplay, startKecId, endKecId, hasRegionsPair } =
+    useLiveWeatherEndpoints(
+      context,
+      origin,
+      destination,
+      departureHour,
+      origPreferredKota,
+      destPreferredKota,
+    );
 
   useEffect(() => {
     setActiveSide('start');
@@ -607,6 +608,33 @@ export function LiveWeatherCard({
   const alertCount = alerts.length;
   const anyHazard = floodCount > 0 || alertCount > 0;
   const showDryDuringBmkgAlert = alertCount > 0 && activeVote?.condition === 'dry';
+
+  const startVote = getActiveVote(weatherVotes, startKecId, isCustomHour);
+  const endVote = getActiveVote(weatherVotes, endKecId, isCustomHour);
+  const hasAnyWeatherReading = Boolean(
+    shownWeather?.available ||
+      startDisplay?.available ||
+      (hasRegionsPair && endDisplay?.available),
+  );
+  const startWet =
+    startVote && !startVote.accurate
+      ? startVote.condition !== 'dry'
+      : Boolean(startDisplay?.available && inferPredictedCondition(startDisplay) !== 'dry');
+  const endWet =
+    hasRegionsPair &&
+    (endVote && !endVote.accurate
+      ? endVote.condition !== 'dry'
+      : Boolean(endDisplay?.available && inferPredictedCondition(endDisplay) !== 'dry'));
+  const shownWet = Boolean(
+    shownWeather?.available && inferPredictedCondition(shownWeather) !== 'dry',
+  );
+  const showDryRainDelayHint =
+    autoLiveRain &&
+    hasAnyWeatherReading &&
+    !startWet &&
+    !endWet &&
+    !shownWet &&
+    alertCount === 0;
 
   const activeJakartaHour =
     departureHour !== null && departureHour !== undefined
@@ -906,6 +934,35 @@ export function LiveWeatherCard({
     </button>
   );
 
+  const renderAutoRainControl = (compactControl: boolean) => (
+    <div className="flex flex-col items-start gap-1">
+      <div
+        title={t('dipml.live.autoRainBoostHint')}
+        className={
+          compactControl
+            ? 'inline-flex w-fit max-w-full shrink-0 self-start items-center gap-3 rounded-[12px] border border-white/22 bg-black/22 py-1 pl-2.5 pr-1 text-[11.5px] font-semibold text-white backdrop-blur-md'
+            : 'inline-flex w-fit max-w-full self-start items-center gap-3 rounded-[14px] border border-white/24 bg-black/18 py-1.5 pl-3 pr-1 backdrop-blur-md'
+        }
+      >
+        <span
+          className={
+            compactControl
+              ? 'whitespace-nowrap text-[11.5px] font-semibold text-white/95'
+              : 'whitespace-nowrap text-[12.5px] font-semibold text-white'
+          }
+        >
+          {t('dipml.live.autoRainBoost')}
+        </span>
+        {renderToggle()}
+      </div>
+      {showDryRainDelayHint && (
+        <p className="m-0 pl-1 text-[11px] font-medium leading-tight text-white/75 drop-shadow-[0_1px_2px_rgba(6,16,32,0.45)]">
+          {t('dipml.live.noRainNowHint')}
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <div
       className={`relative w-full overflow-hidden border border-white/25 bg-[#1a2b40] text-white ${
@@ -1072,18 +1129,10 @@ export function LiveWeatherCard({
                 )}
               </div>
 
-              <div
-                title={t('dipml.live.autoRainBoostHint')}
-                className="inline-flex w-fit max-w-full self-start items-center gap-3 rounded-[12px] border border-white/22 bg-black/22 py-1 pl-2.5 pr-1 backdrop-blur-md"
-              >
-                <span className="whitespace-nowrap text-[11.5px] font-semibold text-white/95">
-                  {t('dipml.live.autoRainBoost')}
-                </span>
-                {renderToggle()}
-              </div>
+              {renderAutoRainControl(true)}
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-start gap-1.5">
               {!floods && (
                 <div className="inline-flex min-w-0 items-center gap-1.5 rounded-[12px] border border-white/22 bg-black/20 px-2.5 py-1 text-[11.5px] font-medium text-white/85 backdrop-blur-md">
                   <span
@@ -1096,13 +1145,7 @@ export function LiveWeatherCard({
                 </div>
               )}
 
-              <div
-                title={t('dipml.live.autoRainBoostHint')}
-                className="inline-flex w-fit max-w-full shrink-0 self-start items-center gap-3 rounded-[12px] border border-white/22 bg-black/20 py-0.5 pl-2.5 pr-1 text-[11.5px] font-semibold text-white backdrop-blur-md"
-              >
-                <span className="whitespace-nowrap">{t('dipml.live.autoRainBoost')}</span>
-                {renderToggle()}
-              </div>
+              {renderAutoRainControl(true)}
             </div>
           )}
         </div>
@@ -1262,15 +1305,7 @@ export function LiveWeatherCard({
             </div>
           )}
 
-          <div
-            title={t('dipml.live.autoRainBoostHint')}
-            className="inline-flex w-fit max-w-full self-start items-center gap-3 rounded-[14px] border border-white/24 bg-black/18 py-1.5 pl-3 pr-1 backdrop-blur-md"
-          >
-            <span className="whitespace-nowrap text-[12.5px] font-semibold text-white">
-              {t('dipml.live.autoRainBoost')}
-            </span>
-            {renderToggle()}
-          </div>
+          {renderAutoRainControl(false)}
         </div>
       )}
 
@@ -1411,17 +1446,38 @@ export function LiveContextPill({
     const rect = el.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const margin = 12;
+    const desktop = vw >= 1024;
+    const margin = desktop ? 16 : 12;
     const width = Math.min(312, vw - margin * 2);
 
-    let left = rect.left;
-    if (left + width > vw - margin) {
-      left = Math.max(margin, vw - margin - width);
-    }
-    if (left < margin) left = margin;
+    const baseEstHeight = hasRegionsPair ? 410 : 372;
+    const fallbackEstHeight = pickerExpanded ? baseEstHeight + 76 : baseEstHeight;
+    const measuredHeight = popoverRef.current?.offsetHeight ?? 0;
+    const estHeight = Math.min(
+      vh - margin * 2,
+      pickerExpanded
+        ? Math.max(measuredHeight, fallbackEstHeight)
+        : measuredHeight > 0
+          ? measuredHeight
+          : fallbackEstHeight,
+    );
 
-    const baseEstHeight = hasRegionsPair ? 392 : 354;
-    const estHeight = Math.min(vh - margin * 2, pickerExpanded ? baseEstHeight + 68 : baseEstHeight);
+    if (desktop) {
+      const asideRect = el.closest('aside')?.getBoundingClientRect();
+      const anchorRight = asideRect ? asideRect.right : rect.right;
+      const left = Math.max(margin, Math.min(vw - margin - width, anchorRight + 12));
+      const top = Math.max(margin, Math.min(vh - margin - estHeight, rect.top - 8));
+      setPopoverPos({
+        top: Math.round(top),
+        left: Math.round(left),
+        width: Math.round(width),
+      });
+      return;
+    }
+
+    const centeredLeft = rect.left + rect.width / 2 - width / 2;
+    const left = Math.max(margin, Math.min(vw - margin - width, centeredLeft));
+
     const openAbove = rect.bottom + 8 + estHeight > vh - margin && rect.top - 8 > estHeight * 0.65;
     const top = openAbove
       ? Math.max(margin, rect.top - Math.min(estHeight, rect.top - margin) - 6)
@@ -1443,7 +1499,7 @@ export function LiveContextPill({
     updatePosition();
     const raf = window.requestAnimationFrame(() => updatePosition());
     return () => window.cancelAnimationFrame(raf);
-  }, [open, hasRegionsPair, pickerExpanded]);
+  }, [open, hasRegionsPair, pickerExpanded, autoLiveRain, isRaining, anyHazard]);
 
   useEffect(() => {
     if (!open) return;
@@ -1479,11 +1535,27 @@ export function LiveContextPill({
       ? Math.round(pillWeather.tempC)
       : null;
 
+  const isSplitPair = Boolean(hasRegionsPair && isWeatherSplit && startDisplay && endDisplay);
+  const splitFullLabel =
+    isSplitPair && startDisplay && endDisplay
+      ? t('dipml.live.splitPillFull', {
+          start: rainShortWord(startDisplay, isId),
+          end: rainShortWord(endDisplay, isId),
+        })
+      : null;
+  const splitCompactLabel =
+    isSplitPair && startDisplay && endDisplay
+      ? t('dipml.live.splitPillCompact', {
+          start: rainShortWord(startDisplay, isId),
+          end: rainShortWord(endDisplay, isId),
+        })
+      : null;
+
   const pillText = pillWeather
-    ? hasRegionsPair && isWeatherSplit && startDisplay && endDisplay
+    ? splitFullLabel && splitCompactLabel
       ? compact
-        ? `${rainShortWord(startDisplay, isId)}→${rainShortWord(endDisplay, isId)}`
-        : `${rainShortWord(startDisplay, isId)} → ${rainShortWord(endDisplay, isId)}`
+        ? splitCompactLabel
+        : splitFullLabel
       : compact
         ? pillTemp !== null
           ? `${pillTemp}°`
@@ -1494,6 +1566,10 @@ export function LiveContextPill({
     : loading
       ? t('dipml.live.loading')
       : t('dipml.live.offlineShort');
+
+  const pillAriaLabel = splitFullLabel
+    ? `${t('dipml.live.ariaLabel')}. ${splitFullLabel}`
+    : t('dipml.live.ariaLabel');
 
   const pillTone =
     anyHazard
@@ -1536,7 +1612,8 @@ export function LiveContextPill({
         type="button"
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={t('dipml.live.ariaLabel')}
+        aria-label={pillAriaLabel}
+        title={splitFullLabel ?? undefined}
         onClick={() => setOpen((prev) => !prev)}
         className={`inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold leading-none transition-colors duration-150 min-h-[44px] lg:min-h-[32px] lg:text-[12px] ${pillTone}`}
         style={{ boxShadow: compact ? 'var(--shadow-float)' : undefined }}
@@ -1564,7 +1641,7 @@ export function LiveContextPill({
               left: `${popoverPos.left}px`,
               width: `${popoverPos.width}px`,
             }}
-            className="fixed z-50 max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[22px]"
+            className="fixed z-50 max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[22px] lg:max-h-[calc(100dvh-32px)]"
           >
             <LiveWeatherCard
               context={context}

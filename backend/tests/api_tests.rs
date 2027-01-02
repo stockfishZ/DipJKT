@@ -1918,7 +1918,70 @@ async fn weather_votes_endpoint_removed_and_local_user_vote_overrides_work() {
         "Hujan Lebat (JAGAKARSA)"
     );
 
-    // 7. Explicit user_vote heavy_rain with useLiveContext=false sets "Rain (you)" label (never BMKG)
+    // 7. Explicit user_vote heavy_rain with useLiveContext=false applies 0.0 rain boost,
+    // rainAdjusted=false, and keeps floodZones decoupled.
+    let (status, _, you_rain_off_body) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": ancol,
+                "preferences": default_prefs(),
+                "conditions": [],
+                "dayOfWeek": 5,
+                "useLiveContext": false,
+                "floodZones": [flood],
+                "weatherOverrides": {
+                    "jaksel-jagakarsa": {
+                        "kecamatanId": "jaksel-jagakarsa",
+                        "condition": "heavy_rain",
+                        "source": "user_vote",
+                        "votedAt": voted_at,
+                        "expiresAt": expires_at
+                    }
+                }
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let y_car_off = you_rain_off_body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("car option");
+    assert_eq!(y_car_off["legs"][0]["dipml"]["weatherSource"], "user_vote");
+    assert_eq!(y_car_off["legs"][0]["dipml"]["legRaining"], true);
+    assert_eq!(y_car_off["legs"][0]["dipml"]["floodSeverity"], "moderate");
+    assert_eq!(y_car_off["dipml"]["rainAdjusted"], false);
+    assert!(y_car_off["dipml"].get("rainSource").is_none());
+    assert_eq!(y_car_off["dipml"]["liveWeatherUsed"], false);
+    assert!(
+        !y_car_off["dipml"]["highlights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h
+                .as_str()
+                .is_some_and(|s| s.contains("Rain (you)") || s.contains("BMKG"))),
+        "useLiveContext=false must not emit rain highlight: {:?}",
+        y_car_off["dipml"]["highlights"]
+    );
+    assert!(
+        !y_car_off["legs"][0]["dipml"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().is_some_and(|s| s.contains("rain slowdown"))),
+        "useLiveContext=false must not emit rain slowdown note: {:?}",
+        y_car_off["legs"][0]["dipml"]["notes"]
+    );
+
+    // 8. Explicit user_vote heavy_rain with useLiveContext=true sets rainAdjusted=true and "Rain (you)" (never BMKG)
     let (status, _, you_rain_body) = send_json(
         app.clone(),
         Method::POST,
@@ -1929,7 +1992,8 @@ async fn weather_votes_endpoint_removed_and_local_user_vote_overrides_work() {
                 "destination": ancol,
                 "preferences": default_prefs(),
                 "conditions": [],
-                "useLiveContext": false,
+                "dayOfWeek": 5,
+                "useLiveContext": true,
                 "weatherOverrides": {
                     "jaksel-jagakarsa": {
                         "kecamatanId": "jaksel-jagakarsa",
@@ -1952,8 +2016,18 @@ async fn weather_votes_endpoint_removed_and_local_user_vote_overrides_work() {
         .find(|r| r["id"] == "route-ojol-car-direct")
         .expect("car option");
     assert_eq!(y_car["legs"][0]["dipml"]["weatherSource"], "user_vote");
+    assert_eq!(y_car["dipml"]["rainAdjusted"], true);
     assert_eq!(y_car["dipml"]["rainSource"], "user_vote");
     assert_eq!(y_car["dipml"]["liveWeatherUsed"], false);
+    assert!(
+        y_car["legs"][0]["dipml"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str() == Some("Heavy rain slowdown (you)")),
+        "expected Heavy rain slowdown (you) note: {:?}",
+        y_car["legs"][0]["dipml"]["notes"]
+    );
     assert!(
         y_car["dipml"]["highlights"]
             .as_array()

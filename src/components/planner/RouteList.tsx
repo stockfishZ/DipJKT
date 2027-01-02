@@ -107,7 +107,7 @@ export function RouteList({
       </AnimatePresence>
 
       {/* Route count header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between max-lg:hidden">
         <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
           {t('tiers.routesFound', { count: response.routes.length })}
         </h2>

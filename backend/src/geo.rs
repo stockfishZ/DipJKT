@@ -660,6 +660,34 @@ mod tests {
     }
 
     #[test]
+    fn estimate_ojol_car_raining_without_heavy_defaults_to_light() {
+        let dry = estimate_ojol_car(5000.0, OjolCarOptions::default());
+        let raining_default = estimate_ojol_car(
+            5000.0,
+            OjolCarOptions {
+                raining: true,
+                ..OjolCarOptions::default()
+            },
+        );
+        let heavy = estimate_ojol_car(
+            5000.0,
+            OjolCarOptions {
+                raining: true,
+                heavy_rain: true,
+                after_hours: false,
+            },
+        );
+        // 5000 * 1.36 = 6800m -> extra_km = 3.3 -> dry base low = 16000 + 3.3*4300 = 30190
+        assert_eq!(dry.fare_idr[0], 30000);
+        // Light rain applies 1.12x surge (33812.8 -> 34000) and pickup_low = 5
+        assert_eq!(raining_default.fare_idr[0], 34000);
+        assert!(raining_default.fare_idr[0] > dry.fare_idr[0]);
+        assert!(heavy.fare_idr[0] > raining_default.fare_idr[0]);
+        assert!(raining_default.duration_min[0] > dry.duration_min[0]);
+        assert!(heavy.duration_min[0] > raining_default.duration_min[0]);
+    }
+
+    #[test]
     fn polyline_projection_handles_empty_and_single() {
         let empty = closest_point_on_polyline([106.82, -6.19], &[]);
         assert!(empty.distance_meters.is_infinite());

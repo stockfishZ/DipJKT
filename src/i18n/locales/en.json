@@ -24,7 +24,7 @@
   "home": {
     "exploreMap": "Explore map",
     "exploreMapAria": "Explore the interactive Jakarta transit map",
-    "letsDip": "Lets Dip!",
+    "letsDip": "Let's Dip!",
     "letsDipAria": "Open the map and view ranked routes"
   },
   "modes": {
@@ -417,6 +417,9 @@
       "floodUnavailableShort": "Flood status unavailable",
       "autoRainBoost": "Include rain delays",
       "autoRainBoostHint": "Adds wet-road delays for BMKG or reported rain.",
+      "noRainNowHint": "No rain right now (+0 min)",
+      "splitPillFull": "Start: {{start}} · End: {{end}}",
+      "splitPillCompact": "A: {{start}} · B: {{end}}",
       "regionSwitcherAria": "Switch between start and end weather",
       "startTab": "Start",
       "endTab": "End",

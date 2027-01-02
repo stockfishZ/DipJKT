@@ -74,6 +74,8 @@ export interface TransitMapProps {
   floodZones?: FloodZone[];
   /** Calm arrival Home mode: hides all symbol/text labels & disables interactions while staying mounted. */
   homeMode?: boolean;
+  /** True when the mobile route sheet is expanded above its collapsed bar. */
+  mobileSheetOpen?: boolean;
 }
 
 const FLOOD_SOURCE_ID = 'dipml-floods-src';
@@ -317,6 +319,7 @@ function TransitMapComponent({
   bottomInsetPx = 0,
   floodZones,
   homeMode = false,
+  mobileSheetOpen = false,
 }: TransitMapProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1771,6 +1774,7 @@ function TransitMapComponent({
         lineCount={lines.length}
         stopCount={stops.length}
         homeMode={homeMode}
+        mobileSheetOpen={mobileSheetOpen}
       />
     </div>
   );

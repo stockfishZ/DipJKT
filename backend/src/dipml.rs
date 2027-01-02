@@ -13,7 +13,7 @@ use crate::models::{
     ConditionId, Coord, DipmlLegInfo, DipmlRouteSummary, DipmlSourceLabel, FloodSeverity,
     FloodZone, JakartaRegionId, RegionWeather, RouteLeg, RouteRequest, TrafficConfidence,
     TrafficLevel, TransitLine, TransitMode, WeatherAlert, WeatherAlertSeverity, WeatherOverride,
-    WeatherOverrideSource, WeatherSource,
+    WeatherOverrideSource, WeatherSource, MAX_WEATHER_OVERRIDES_PER_REQUEST,
 };
 use crate::router::{now_unix_ms, parse_iso_utc_ms};
 
@@ -647,7 +647,8 @@ impl DipmlTraffic {
                 (RainTier::Heavy, Some(WeatherSource::Bmkg)) => "Live heavy rain slowdown (BMKG)",
                 (RainTier::Heavy, None) => "Rain slowdown applied",
                 (RainTier::Light, Some(WeatherSource::UserVote)) => "Light rain slowdown (you)",
-                (RainTier::Light, _) => "Live rain slowdown (BMKG)",
+                (RainTier::Light, Some(WeatherSource::Bmkg)) => "Live rain slowdown (BMKG)",
+                (RainTier::Light, None) => "Rain slowdown applied",
                 (RainTier::None, _) => "",
             };
             if !note.is_empty() {
@@ -754,7 +755,6 @@ impl DipmlTraffic {
         let mut route_storm_alert: Option<String> = None;
         let mut route_storm_rank: i32 = -1;
         let mut any_road_leg_region_rain = false;
-        let mut any_road_leg_bmkg_rain = false;
         let mut dominant_rain_source: Option<WeatherSource> = None;
         let mut min_leg_rain_rank: i32 = i32::MAX;
         let mut max_leg_rain_rank: i32 = -1;
@@ -829,9 +829,6 @@ impl DipmlTraffic {
                 if d.leg_raining == Some(true) {
                     any_road_leg_region_rain = true;
                     let src = d.weather_source.unwrap_or(WeatherSource::Bmkg);
-                    if src == WeatherSource::Bmkg {
-                        any_road_leg_bmkg_rain = true;
-                    }
                     dominant_rain_source = Some(match dominant_rain_source {
                         Some(prev)
                             if weather_source_priority(prev) >= weather_source_priority(src) =>
@@ -880,16 +877,26 @@ impl DipmlTraffic {
         };
 
         let has_road_leg = has_non_walk && !all_rail;
-        let rain_adjusted = if ctx.has_per_location_weather {
-            (ctx.user_raining && has_road_leg) || any_road_leg_region_rain
+        let rain_adjusted = has_road_leg
+            && (ctx.user_raining
+                || (ctx.apply_wet_road_delays
+                    && if ctx.has_per_location_weather {
+                        any_road_leg_region_rain
+                    } else {
+                        ctx.rain_tier != RainTier::None
+                    }));
+        let rain_source = if rain_adjusted && !ctx.user_raining {
+            if ctx.has_per_location_weather {
+                dominant_rain_source
+            } else if ctx.live_weather_used {
+                Some(WeatherSource::Bmkg)
+            } else {
+                None
+            }
         } else {
-            ctx.rain_tier != RainTier::None && has_road_leg
+            None
         };
-        let live_weather_used = if ctx.has_per_location_weather {
-            !ctx.user_raining && any_road_leg_bmkg_rain
-        } else {
-            ctx.live_weather_used && has_road_leg
-        };
+        let live_weather_used = rain_adjusted && rain_source == Some(WeatherSource::Bmkg);
 
         let (
             start_region_id,
@@ -995,8 +1002,8 @@ impl DipmlTraffic {
         }
         if rain_adjusted && highlights.len() < 2 {
             highlights.push(
-                match dominant_rain_source {
-                    Some(WeatherSource::UserVote) if !ctx.user_raining => "Rain (you)",
+                match rain_source {
+                    Some(WeatherSource::UserVote) => "Rain (you)",
                     _ if live_weather_used => "Live BMKG rain adjustment",
                     _ => "Rain-adjusted road time",
                 }
@@ -1021,11 +1028,7 @@ impl DipmlTraffic {
                 flood_severity: max_flood,
                 rain_adjusted,
                 live_weather_used,
-                rain_source: if rain_adjusted && !ctx.user_raining {
-                    dominant_rain_source
-                } else {
-                    None
-                },
+                rain_source,
                 source_label,
                 highlights,
                 start_region_id,
@@ -1233,6 +1236,9 @@ pub fn build_dipml_context_with_kecamatan(
     if !has_custom_departure_hour {
         if let Some(raw_overrides) = request.weather_overrides.as_ref() {
             for (key, ov) in raw_overrides {
+                if weather_overrides.len() >= MAX_WEATHER_OVERRIDES_PER_REQUEST {
+                    break;
+                }
                 if ov.kecamatan_id != *key {
                     continue;
                 }
@@ -2135,5 +2141,313 @@ mod tests {
         assert_eq!(mrt.dipml.confidence, TrafficConfidence::RailImmune);
         assert_eq!(mrt.dipml.flood_severity, None);
         assert_eq!(mrt.duration_min, [12, 15]);
+    }
+
+    #[test]
+    fn user_vote_respects_use_live_context_and_keeps_flood_decoupled() {
+        use crate::models::{
+            OperatingHours, Preferences, ReportedWeatherCondition, RouteEndpoint,
+            WEATHER_VOTE_TTL_MS,
+        };
+        use crate::router::iso_utc_from_unix_ms;
+
+        let dipml = load_real_dipml();
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+        let kecamatan = Arc::new(KecamatanData::load_from_dir(&data_dir).expect("load kecamatan"));
+        let now_ms = now_unix_ms();
+        let voted_at = iso_utc_from_unix_ms(now_ms - 60_000);
+        let expires_at = iso_utc_from_unix_ms(now_ms + WEATHER_VOTE_TTL_MS);
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "jaksel-jagakarsa".to_string(),
+            WeatherOverride {
+                kecamatan_id: "jaksel-jagakarsa".to_string(),
+                condition: ReportedWeatherCondition::HeavyRain,
+                source: WeatherOverrideSource::UserVote,
+                voted_at,
+                expires_at,
+            },
+        );
+        let flood = FloodZone {
+            id: "f-jgk".to_string(),
+            name: "Jagakarsa Flood".to_string(),
+            severity: FloodSeverity::Moderate,
+            lat: -6.32474,
+            lng: 106.81981,
+            radius_km: 1.0,
+            polygon: None,
+        };
+        let coord = [106.81981, -6.32474];
+        let geom = vec![coord, [106.8205, -6.3240]];
+
+        let make_req = |use_live: bool| RouteRequest {
+            origin: RouteEndpoint {
+                label: "SMAN 49".to_string(),
+                coord,
+                place_id: None,
+                is_pin_drop: None,
+            },
+            destination: RouteEndpoint {
+                label: "Jagakarsa".to_string(),
+                coord: [106.8205, -6.3240],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: Preferences {
+                max_walk_meters: 1000,
+                allow_ojol_moto: true,
+                allow_ojol_car: true,
+                max_budget_idr: Some(50000),
+                max_transfers: Some(2),
+            },
+            conditions: Vec::new(),
+            day_of_week: Some(5), // Saturday — no Ganjil Genap or CFD
+            departure_hour: None,
+            use_live_context: Some(use_live),
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: Some(vec![flood.clone()]),
+            regions: None,
+            kecamatan_weather: None,
+            weather_overrides: Some(overrides.clone()),
+            alerts: None,
+        };
+        let line = TransitLine {
+            id: "tj-test-jgk".to_string(),
+            code: "TEST".to_string(),
+            name: "Test Feeder".to_string(),
+            mode: TransitMode::Tj,
+            color: "#0B63B6".to_string(),
+            is_loop: None,
+            one_way: None,
+            operating_hours: OperatingHours {
+                open: 5.0,
+                close: 22.0,
+                is_24h: None,
+            },
+            headway_min: [10, 15],
+            base_fare_idr: 3500,
+            fare_per_km_idr: None,
+            paths: vec![geom.clone()],
+            stop_ids: Vec::new(),
+            direction_note: None,
+            tier: Some("feeder".to_string()),
+            source: None,
+        };
+        let empty_conditions = HashSet::new();
+
+        // Dry baseline (no overrides, use_live = false)
+        let mut dry_req = make_req(false);
+        dry_req.weather_overrides = None;
+        let dry_ctx =
+            build_dipml_context_with_kecamatan(&dry_req, &empty_conditions, kecamatan.clone());
+        let dry_mult = dipml.get_line_traffic_multiplier(&line, &dry_ctx, Some(coord));
+
+        // Case A: use_live_context = false + user_vote heavy_rain -> 0.0 rain boost, rain_adjusted = false, flood decoupled
+        let off_ctx = build_dipml_context_with_kecamatan(
+            &make_req(false),
+            &empty_conditions,
+            kecamatan.clone(),
+        );
+        assert!(!off_ctx.apply_wet_road_delays);
+        let off_mult = dipml.get_line_traffic_multiplier(&line, &off_ctx, Some(coord));
+        assert!((off_mult - dry_mult).abs() < 1e-9);
+        let off_leg_res = dipml.evaluate_leg_dipml(
+            TransitMode::OjolCar,
+            None,
+            &geom,
+            None,
+            &off_ctx,
+            10,
+            15,
+            4,
+            8,
+        );
+        assert_eq!(
+            off_leg_res.dipml.weather_source,
+            Some(WeatherSource::UserVote)
+        );
+        assert_eq!(off_leg_res.dipml.leg_raining, Some(true));
+        assert_eq!(
+            off_leg_res.dipml.flood_severity,
+            Some(FloodSeverity::Moderate)
+        );
+        assert!(!off_leg_res
+            .dipml
+            .notes
+            .iter()
+            .any(|n| n.contains("rain slowdown")));
+        let off_leg = RouteLeg {
+            id: "leg-car".to_string(),
+            mode: TransitMode::OjolCar,
+            line_id: None,
+            line_code: None,
+            line_name: None,
+            color: "#0F766E".to_string(),
+            from_name: "A".to_string(),
+            to_name: "B".to_string(),
+            stop_count: None,
+            distance_meters: 1000,
+            duration_min: off_leg_res.duration_min,
+            wait_min: None,
+            fare_idr: [20000, 28000],
+            geometry: geom.clone(),
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: None,
+            dipml: Some(off_leg_res.dipml),
+        };
+        let off_summary =
+            dipml.summarize_route_dipml(&[off_leg], &off_ctx, Some(coord), Some(geom[1]));
+        assert!(!off_summary.summary.rain_adjusted);
+        assert_eq!(off_summary.summary.rain_source, None);
+        assert!(!off_summary.summary.live_weather_used);
+        assert!(!off_summary
+            .summary
+            .highlights
+            .iter()
+            .any(|h| h.contains("Rain (you)")));
+
+        // Case B: use_live_context = true + user_vote heavy_rain -> rain_adjusted = true, "Rain (you)" highlight
+        let mut on_req = make_req(true);
+        on_req.flood_zones = None;
+        let on_ctx = build_dipml_context_with_kecamatan(&on_req, &empty_conditions, kecamatan);
+        assert!(on_ctx.apply_wet_road_delays);
+        let on_mult = dipml.get_line_traffic_multiplier(&line, &on_ctx, Some(coord));
+        assert!(
+            on_mult > dry_mult,
+            "expected rain boost ({on_mult}) > dry ({dry_mult})"
+        );
+        let on_leg_res = dipml.evaluate_leg_dipml(
+            TransitMode::OjolCar,
+            None,
+            &geom,
+            None,
+            &on_ctx,
+            10,
+            15,
+            4,
+            8,
+        );
+        assert_eq!(
+            on_leg_res.dipml.weather_source,
+            Some(WeatherSource::UserVote)
+        );
+        assert!(on_leg_res
+            .dipml
+            .notes
+            .iter()
+            .any(|n| n == "Heavy rain slowdown (you)"));
+        let on_leg = RouteLeg {
+            id: "leg-car".to_string(),
+            mode: TransitMode::OjolCar,
+            line_id: None,
+            line_code: None,
+            line_name: None,
+            color: "#0F766E".to_string(),
+            from_name: "A".to_string(),
+            to_name: "B".to_string(),
+            stop_count: None,
+            distance_meters: 1000,
+            duration_min: on_leg_res.duration_min,
+            wait_min: None,
+            fare_idr: [20000, 28000],
+            geometry: geom.clone(),
+            is_hail_anywhere: None,
+            direction_hint: None,
+            low_confidence_wait: None,
+            closed_warning: None,
+            deep_link: None,
+            dipml: Some(on_leg_res.dipml),
+        };
+        let on_summary =
+            dipml.summarize_route_dipml(&[on_leg], &on_ctx, Some(coord), Some(geom[1]));
+        assert!(on_summary.summary.rain_adjusted);
+        assert_eq!(
+            on_summary.summary.rain_source,
+            Some(WeatherSource::UserVote)
+        );
+        assert!(!on_summary.summary.live_weather_used);
+        assert!(
+            on_summary
+                .summary
+                .highlights
+                .iter()
+                .any(|h| h == "Rain (you)"),
+            "expected 'Rain (you)' highlight, got {:?}",
+            on_summary.summary.highlights
+        );
+    }
+
+    #[test]
+    fn build_dipml_context_caps_weather_overrides_at_five() {
+        use crate::models::{
+            Preferences, ReportedWeatherCondition, RouteEndpoint, WEATHER_VOTE_TTL_MS,
+        };
+        use crate::router::iso_utc_from_unix_ms;
+
+        let now_ms = now_unix_ms();
+        let voted_at = iso_utc_from_unix_ms(now_ms - 60_000);
+        let expires_at = iso_utc_from_unix_ms(now_ms + WEATHER_VOTE_TTL_MS);
+        let mut overrides = BTreeMap::new();
+        for id in [
+            "jaksel-jagakarsa",
+            "jaksel-cilandak",
+            "jaksel-tebet",
+            "jakpus-menteng",
+            "jakpus-gambir",
+            "jakpus-kemayoran",
+        ] {
+            overrides.insert(
+                id.to_string(),
+                WeatherOverride {
+                    kecamatan_id: id.to_string(),
+                    condition: ReportedWeatherCondition::LightRain,
+                    source: WeatherOverrideSource::UserVote,
+                    voted_at: voted_at.clone(),
+                    expires_at: expires_at.clone(),
+                },
+            );
+        }
+        let req = RouteRequest {
+            origin: RouteEndpoint {
+                label: "A".to_string(),
+                coord: [106.82, -6.20],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            destination: RouteEndpoint {
+                label: "B".to_string(),
+                coord: [106.83, -6.19],
+                place_id: None,
+                is_pin_drop: None,
+            },
+            preferences: Preferences {
+                max_walk_meters: 1000,
+                allow_ojol_moto: true,
+                allow_ojol_car: true,
+                max_budget_idr: None,
+                max_transfers: None,
+            },
+            conditions: Vec::new(),
+            day_of_week: None,
+            departure_hour: None,
+            use_live_context: Some(true),
+            live_rain: None,
+            live_heavy_rain: None,
+            flood_zones: None,
+            regions: None,
+            kecamatan_weather: None,
+            weather_overrides: Some(overrides),
+            alerts: None,
+        };
+        let ctx = build_dipml_context(&req, &HashSet::new());
+        assert_eq!(
+            ctx.weather_overrides.len(),
+            MAX_WEATHER_OVERRIDES_PER_REQUEST
+        );
     }
 }

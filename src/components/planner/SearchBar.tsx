@@ -325,7 +325,14 @@ export function SearchBar({
       return;
     }
 
-    if (!isDropdownOpen || matchingPlaces.length === 0) return;
+    if (!isDropdownOpen || matchingPlaces.length === 0) {
+      if (event.key === 'Enter' && origin && destination && onFindRoutes) {
+        event.preventDefault();
+        setActiveField(null);
+        onFindRoutes();
+      }
+      return;
+    }
 
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -618,19 +625,6 @@ export function SearchBar({
                   : t('search.dropPin')}
             </span>
           </button>
-
-          {origin && destination && onFindRoutes && (
-            <button
-              type="button"
-              onClick={() => {
-                setActiveField(null);
-                onFindRoutes();
-              }}
-              className="ml-auto inline-flex min-h-[44px] items-center rounded-[10px] bg-accent px-3 text-[12px] font-semibold text-accent-ink transition-colors duration-150 hover:bg-accent-hover active:scale-[0.98] lg:min-h-[32px]"
-            >
-              {t('search.findRoutes')}
-            </button>
-          )}
         </div>
       )}
 

@@ -285,8 +285,7 @@ export function estimateOjolCar(
   const roadMeters = Math.max(400, Math.round(straightMeters * 1.36));
   const km = roadMeters / 1000;
 
-  const isHeavy =
-    Boolean(options?.heavyRain) || (Boolean(options?.raining) && !options?.lightRain);
+  const isHeavy = Boolean(options?.heavyRain);
   const isLight = !isHeavy && (Boolean(options?.lightRain) || Boolean(options?.raining));
 
   const extraKm = Math.max(0, km - 3.5);

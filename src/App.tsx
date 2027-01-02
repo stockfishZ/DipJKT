@@ -376,6 +376,12 @@ export default function App() {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileSearchFocus, setMobileSearchFocus] = useState<'origin' | 'destination' | null>(null);
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed');
+  const [sheetPeekPx, setSheetPeekPx] = useState(0);
+  const [sheetPeekActive, setSheetPeekActive] = useState(false);
+  const [pendingSheetPeek, setPendingSheetPeek] = useState(false);
+  const hasPlayedSheetPeekRef = useRef(false);
+  const sheetPeekStartTimerRef = useRef<number | null>(null);
+  const sheetPeekEndTimerRef = useRef<number | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportRoute, setReportRoute] = useState<RouteOption | null>(null);
@@ -1725,15 +1731,34 @@ export default function App() {
 
   const currentSheetHeight = sheetHeights[sheetSnap];
 
+  const cancelSheetPeek = useCallback((markPlayed = false) => {
+    if (sheetPeekStartTimerRef.current !== null) {
+      window.clearTimeout(sheetPeekStartTimerRef.current);
+      sheetPeekStartTimerRef.current = null;
+    }
+    if (sheetPeekEndTimerRef.current !== null) {
+      window.clearTimeout(sheetPeekEndTimerRef.current);
+      sheetPeekEndTimerRef.current = null;
+    }
+    if (markPlayed) {
+      hasPlayedSheetPeekRef.current = true;
+    }
+    setPendingSheetPeek(false);
+    setSheetPeekActive(false);
+    setSheetPeekPx(0);
+  }, []);
+
   const cycleSheetSnap = useCallback(() => {
+    cancelSheetPeek(true);
     setSheetSnap((prev) => {
       if (prev === 'collapsed') return 'half';
       if (prev === 'half') return 'expanded';
       return 'collapsed';
     });
-  }, []);
+  }, [cancelSheetPeek]);
 
   const handleSheetPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    cancelSheetPeek(true);
     dragStartYRef.current = e.clientY;
     dragMovedRef.current = false;
   };
@@ -1908,7 +1933,76 @@ export default function App() {
   );
 
   const hasBothEndpoints = Boolean(origin && destination);
+  const hasRoutesReady = Boolean(routeResponse && routeResponse.routes.length > 0);
   const isHome = viewMode === 'home';
+  const mobileSheetOpen = !isDesktop && hasBothEndpoints && sheetSnap !== 'collapsed';
+
+  // Gentle one-time mobile bottom-slider peek after arriving from Home with routes ready
+  useEffect(() => {
+    if (!pendingSheetPeek || isHome || isDesktop || !hasBothEndpoints || !hasRoutesReady) {
+      return;
+    }
+    if (sheetSnap !== 'collapsed' || detailRoute) {
+      return;
+    }
+    if (hasPlayedSheetPeekRef.current) {
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      hasPlayedSheetPeekRef.current = true;
+      setPendingSheetPeek(false);
+      return;
+    }
+    if (sheetPeekStartTimerRef.current !== null) return;
+
+    sheetPeekStartTimerRef.current = window.setTimeout(() => {
+      sheetPeekStartTimerRef.current = null;
+      if (hasPlayedSheetPeekRef.current) return;
+      hasPlayedSheetPeekRef.current = true;
+      setSheetPeekActive(true);
+      setSheetPeekPx(56);
+      sheetPeekEndTimerRef.current = window.setTimeout(() => {
+        setSheetPeekPx(0);
+        sheetPeekEndTimerRef.current = window.setTimeout(() => {
+          sheetPeekEndTimerRef.current = null;
+          setSheetPeekActive(false);
+          setPendingSheetPeek(false);
+        }, 580);
+      }, 520);
+    }, 500);
+  }, [
+    pendingSheetPeek,
+    isHome,
+    isDesktop,
+    hasBothEndpoints,
+    hasRoutesReady,
+    sheetSnap,
+    detailRoute,
+  ]);
+
+  // Cancel any pending or active peek when leaving mobile map-collapsed state
+  useEffect(() => {
+    if (sheetSnap !== 'collapsed') {
+      cancelSheetPeek(true);
+    } else if (isHome || isDesktop || !hasBothEndpoints || detailRoute) {
+      cancelSheetPeek(false);
+    }
+  }, [isHome, isDesktop, hasBothEndpoints, sheetSnap, detailRoute, cancelSheetPeek]);
+
+  useEffect(() => {
+    return () => {
+      if (sheetPeekStartTimerRef.current !== null) {
+        window.clearTimeout(sheetPeekStartTimerRef.current);
+      }
+      if (sheetPeekEndTimerRef.current !== null) {
+        window.clearTimeout(sheetPeekEndTimerRef.current);
+      }
+    };
+  }, []);
+
   const plannerResultsNode = renderPlannerResults();
 
   return (
@@ -1942,10 +2036,11 @@ export default function App() {
           onSelectStopEndpoint={handleSelectStopEndpoint}
           onGpsLocate={() => handleUseGps(origin ? 'destination' : 'origin')}
           gpsStatus={gpsStatus}
-          leftInsetPx={isDesktop && !isHome ? 452 : 0}
+          leftInsetPx={isDesktop && !isHome ? 484 : 0}
           bottomInsetPx={isDesktop || !hasBothEndpoints || isHome ? 0 : currentSheetHeight}
           floodZones={activeFloodZones}
           homeMode={isHome}
+          mobileSheetOpen={mobileSheetOpen}
         />
       </div>
 
@@ -2024,7 +2119,12 @@ export default function App() {
                 transitionViewMode('map', () => {
                   if (hasBothEndpoints) {
                     clearPinnedDetail();
-                    if (!isDesktop) setSheetSnap('half');
+                    if (!isDesktop) {
+                      setSheetSnap('collapsed');
+                      if (!hasPlayedSheetPeekRef.current) {
+                        setPendingSheetPeek(true);
+                      }
+                    }
                   }
                 })
               }
@@ -2094,7 +2194,7 @@ export default function App() {
             initial={false}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed left-4 top-4 z-20 flex max-h-[calc(100dvh-32px)] w-[436px] flex-col overflow-hidden rounded-[16px] border border-line bg-card/96 backdrop-blur-md"
+            className="fixed left-4 top-4 z-20 flex max-h-[calc(100dvh-32px)] w-[468px] flex-col overflow-hidden rounded-[16px] border border-line bg-card/96 backdrop-blur-md"
             style={{ boxShadow: 'var(--shadow-panel)' }}
           >
             {/* Brand Header — click logo/wordmark to glide back Home */}
@@ -2571,11 +2671,33 @@ export default function App() {
                 aria-label={t('search.sectionTitle')}
                 initial={{ y: sheetHeights.expanded, opacity: 0.96 }}
                 animate={{
-                  y: Math.max(0, sheetHeights.expanded - currentSheetHeight),
+                  y: Math.max(
+                    0,
+                    sheetHeights.expanded -
+                      currentSheetHeight -
+                      (sheetSnap === 'collapsed' ? sheetPeekPx : 0),
+                  ),
                   opacity: 1,
                 }}
                 exit={{ y: sheetHeights.expanded, opacity: 0 }}
-                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                transition={
+                  sheetPeekActive
+                    ? {
+                        duration: sheetPeekPx > 0 ? 0.52 : 0.58,
+                        ease: sheetPeekPx > 0 ? [0.22, 1, 0.36, 1] : [0.4, 0, 0.2, 1],
+                      }
+                    : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }
+                }
+                onPointerDown={() => {
+                  if (pendingSheetPeek || sheetPeekActive || sheetPeekPx > 0) {
+                    cancelSheetPeek(true);
+                  }
+                }}
+                onTouchStart={() => {
+                  if (pendingSheetPeek || sheetPeekActive || sheetPeekPx > 0) {
+                    cancelSheetPeek(true);
+                  }
+                }}
                 className="fixed bottom-0 left-0 right-0 z-20 flex flex-col overflow-hidden rounded-t-[20px] border-t border-line bg-card"
                 style={{
                   height: `${sheetHeights.expanded}px`,
@@ -2604,11 +2726,12 @@ export default function App() {
                       type="button"
                       onPointerDown={(e) => e.stopPropagation()}
                       onPointerUp={(e) => e.stopPropagation()}
-                      onClick={() =>
+                      onClick={() => {
+                        cancelSheetPeek(true);
                         setSheetSnap((prev) =>
                           prev === 'collapsed' ? 'half' : prev === 'half' ? 'expanded' : 'half',
-                        )
-                      }
+                        );
+                      }}
                       aria-label={
                         sheetSnap === 'expanded'
                           ? t('common.sheetHalf')
@@ -2665,7 +2788,11 @@ export default function App() {
                 {/* Scrollable sheet body — hidden cleanly while collapsed so nothing slices */}
                 <div
                   className={`scroll-subtle flex-1 overflow-y-auto px-3 py-3 transition-opacity duration-150 ${
-                    sheetSnap === 'collapsed' ? 'pointer-events-none opacity-0' : 'opacity-100'
+                    sheetSnap === 'collapsed'
+                      ? sheetPeekPx > 0
+                        ? 'pointer-events-none opacity-80'
+                        : 'pointer-events-none opacity-0'
+                      : 'opacity-100'
                   }`}
                   style={{
                     paddingBottom:

@@ -782,9 +782,7 @@ function detectStormAlert(
 
 function rainSlowdownNote(rainTier: RainTier, source: WeatherSource | undefined): string {
   if (source === 'user_vote') {
-    return rainTier === 'heavy'
-      ? 'Heavy rain slowdown (your report)'
-      : 'Light rain slowdown (your report)';
+    return rainTier === 'heavy' ? 'Heavy rain slowdown (you)' : 'Light rain slowdown (you)';
   }
   if (source === 'bmkg') {
     return rainTier === 'heavy'
@@ -1009,7 +1007,7 @@ export function evaluateLegDipml(
       ? ctx.rainTier
       : 'none';
   let effectiveRainSource: WeatherSource | undefined = ctx.userRaining
-    ? 'user_vote'
+    ? undefined
     : ctx.liveWeatherUsed && ctx.applyRainDelays
       ? 'bmkg'
       : undefined;
@@ -1219,10 +1217,8 @@ export function summarizeRouteDipml(
       (ctx.applyRainDelays &&
         (ctx.hasPerLocationWeather ? anyRoadLegRegionRain : ctx.rainTier !== 'none')));
   let rainSource: WeatherSource | undefined;
-  if (rainAdjusted) {
-    if (ctx.userRaining) {
-      rainSource = 'user_vote';
-    } else if (ctx.hasPerLocationWeather) {
+  if (rainAdjusted && !ctx.userRaining) {
+    if (ctx.hasPerLocationWeather) {
       rainSource = roadLegRainSource;
     } else if (ctx.liveWeatherUsed) {
       rainSource = 'bmkg';
@@ -1285,7 +1281,7 @@ export function summarizeRouteDipml(
   }
   if (rainAdjusted && highlights.length < 2) {
     if (rainSource === 'user_vote') {
-      highlights.push('Rain-adjusted (your report)');
+      highlights.push('Rain (you)');
     } else if (liveWeatherUsed) {
       highlights.push('Live BMKG rain adjustment');
     } else {
