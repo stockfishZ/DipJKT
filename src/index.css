@@ -4,7 +4,7 @@
  * DipJKT Design Tokens
  * Palette: linen-harbour (from taste-skill library/palettes.json)
  *   - Warm clean off-white paper canvas, deep charcoal ink, harbour blue civic accent.
- *   - Zero violet/lavender anywhere.
+ *   - LRT line uses violet (#7c3aed) for crisp separation from KRL crimson.
  * Type pairing: manrope (from taste-skill library/type.json)
  *   - Manrope (display & UI text, open geometric numerals) + JetBrains Mono (codes, fares, readouts).
  */
@@ -66,10 +66,10 @@
   --p-danger: #9f2222;
   --p-danger-bg: #f9e6e5;
 
-  /* Jakarta transit mode colors (zero violet/lavender) */
+  /* Jakarta transit mode colors */
   --mode-walk: #525c68;
   --mode-mrt: #1d2530;
-  --mode-lrt: #c83e37;
+  --mode-lrt: #7c3aed;
   --mode-krl: #d13438;
   --mode-tj: #0b63b6;
   --mode-mikrotrans: #d97706;
@@ -665,6 +665,68 @@
   animation: dipMapChromeIn 320ms cubic-bezier(0.22, 1, 0.36, 1) 180ms backwards;
 }
 
+/* Aurora 320ms glass shimmer peek overlay for mobile bottom route sheet */
+@keyframes dipSheetGlassVeil {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  78% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes dipSheetGlassBeam {
+  0% {
+    opacity: 0;
+    transform: translate3d(-115%, 0, 0);
+  }
+  12% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(115%, 0, 0);
+  }
+}
+
+.dip-sheet-glass-veil {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.32) 0%,
+    rgba(109, 179, 223, 0.12) 48%,
+    rgba(240, 171, 139, 0.10) 100%
+  );
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    inset 1px 0 16px rgba(240, 171, 139, 0.20),
+    inset -1px 0 16px rgba(109, 179, 223, 0.22);
+  will-change: opacity;
+  animation: dipSheetGlassVeil 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dip-sheet-glass-beam {
+  background: linear-gradient(
+    112deg,
+    rgba(255, 255, 255, 0) 24%,
+    rgba(240, 171, 139, 0.24) 37%,
+    rgba(255, 255, 255, 0.78) 50%,
+    rgba(109, 179, 223, 0.28) 62%,
+    rgba(255, 255, 255, 0) 74%
+  );
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  animation: dipSheetGlassBeam 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* Reduced motion respect (taste-skill motion.md) */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -678,6 +740,13 @@
 
   .dip-aurora-orb {
     animation: none !important;
+  }
+
+  .dip-sheet-glass-veil,
+  .dip-sheet-glass-beam {
+    display: none !important;
+    animation: none !important;
+    opacity: 0 !important;
   }
 
   .dip-map-chrome-enter {

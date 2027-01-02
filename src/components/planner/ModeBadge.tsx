@@ -5,12 +5,13 @@ import type { RouteLeg, TransitMode } from '../../types';
 
 /**
  * Mode tile fill hues matching the map legend (WCAG >= 4.5:1 against #f3f1ec glyphs).
+ * LRT uses violet #7c3aed (~5.1:1 on #f3f1ec) to separate cleanly from KRL crimson;
  * Mikrotrans uses darkened amber #b45309 for small tiles while preserving #d97706 map accents.
  */
 const MODE_TILE_BG: Record<TransitMode, string> = {
   walk: '#525c68',
   mrt: '#1d2530',
-  lrt: '#c83e37',
+  lrt: '#7c3aed',
   krl: '#c92f33',
   tj: '#0b63b6',
   mikrotrans: '#b45309',

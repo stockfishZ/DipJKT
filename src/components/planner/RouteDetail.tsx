@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -253,6 +253,18 @@ function GrabMark() {
   );
 }
 
+function isSafeRideDeepLink(url: string): boolean {
+  return url.startsWith('gojek://') || url.startsWith('grab://');
+}
+
+function isDesktopPointer(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    Boolean(window.matchMedia?.('(pointer: fine)').matches) &&
+    !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  );
+}
+
 function formatDurationRange(dur: [number, number], exactText: (min: number) => string, rangeText: (min: number, max: number) => string): string {
   const [min, max] = dur;
   if (min === max) return exactText(min);
@@ -299,6 +311,20 @@ export function RouteDetail({
   const { t } = useTranslation();
   const [copiedLegId, setCopiedLegId] = useState<string | null>(null);
   const [handoffLegId, setHandoffLegId] = useState<string | null>(null);
+  const [handoffFeedback, setHandoffFeedback] = useState<{
+    legId: string;
+    app: 'Gojek' | 'Grab';
+    message: string;
+  } | null>(null);
+  const handoffTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (handoffTimerRef.current !== null) {
+        window.clearTimeout(handoffTimerRef.current);
+      }
+    };
+  }, []);
 
   const displayOriginLabel = formatPlaceDisplayName(originLabel, lang);
   const displayDestinationLabel = formatPlaceDisplayName(destinationLabel, lang);
@@ -345,12 +371,31 @@ export function RouteDetail({
     }
   };
 
-  const handleOpenRideApp = async (leg: RouteLeg, url: string) => {
-    if (leg.deepLink?.targetLabel) {
-      await copyTextSafe(leg.deepLink.targetLabel);
+  const handleOpenRideApp = async (leg: RouteLeg, app: 'Gojek' | 'Grab', url: string) => {
+    if (!isSafeRideDeepLink(url)) return;
+    const target = leg.deepLink?.targetLabel || leg.toName;
+    await copyTextSafe(target);
+    const displayAppTarget = formatPlaceDisplayName(target, lang);
+    const desktop = isDesktopPointer();
+    const message = desktop
+      ? t('routeDetail.rideHandoffDesktopHint', { app, target: displayAppTarget })
+      : t('routeDetail.rideHandoffCopied', { app });
+
+    if (handoffTimerRef.current !== null) {
+      window.clearTimeout(handoffTimerRef.current);
     }
-    setHandoffLegId(leg.id);
-    window.open(url, '_blank', 'noopener,noreferrer');
+    if (!desktop) {
+      setHandoffLegId(leg.id);
+    }
+    setHandoffFeedback({ legId: leg.id, app, message });
+    handoffTimerRef.current = window.setTimeout(() => {
+      setHandoffFeedback((prev) => (prev?.legId === leg.id ? null : prev));
+      handoffTimerRef.current = null;
+    }, 3500);
+
+    if (!desktop) {
+      window.location.href = url;
+    }
   };
 
   return (
@@ -754,11 +799,13 @@ export function RouteDetail({
                         {/* Gojek / Grab handoff + Copy stop name */}
                         {leg.deepLink && (
                           <div className="mt-1 flex flex-col gap-2 pt-1">
-                            <div className="flex flex-wrap gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => void handleOpenRideApp(leg, leg.deepLink!.gojek)}
-                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#00AA13] px-3 text-[12px] font-bold text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-[#008F10] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:scale-[0.98] lg:min-h-[34px]"
+                                data-ride-app="gojek"
+                                data-ride-url={isSafeRideDeepLink(leg.deepLink.gojek) ? leg.deepLink.gojek : undefined}
+                                onClick={() => void handleOpenRideApp(leg, 'Gojek', leg.deepLink!.gojek)}
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#007B0E] px-3 text-[12px] font-bold text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-[#00650B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:scale-[0.98] lg:min-h-[34px]"
                               >
                                 <GojekMark />
                                 <span>{t('routeDetail.openInGojek')}</span>
@@ -766,8 +813,10 @@ export function RouteDetail({
 
                               <button
                                 type="button"
-                                onClick={() => void handleOpenRideApp(leg, leg.deepLink!.grab)}
-                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#00B14F] px-3 text-[12px] font-bold text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-[#009944] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:scale-[0.98] lg:min-h-[34px]"
+                                data-ride-app="grab"
+                                data-ride-url={isSafeRideDeepLink(leg.deepLink.grab) ? leg.deepLink.grab : undefined}
+                                onClick={() => void handleOpenRideApp(leg, 'Grab', leg.deepLink!.grab)}
+                                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[9px] bg-[#007E33] px-3 text-[12px] font-bold text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-[#00692A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:scale-[0.98] lg:min-h-[34px]"
                               >
                                 <GrabMark />
                                 <span>{t('routeDetail.openInGrab')}</span>
@@ -790,7 +839,23 @@ export function RouteDetail({
                                   </>
                                 )}
                               </button>
+
+                              <span className="hidden items-center rounded-full border border-line bg-paper px-2 py-0.5 text-[11px] font-medium text-muted lg:inline-flex">
+                                {t('routeDetail.mobileAppBadge')}
+                              </span>
                             </div>
+
+                            {handoffFeedback?.legId === leg.id && (
+                              <div
+                                role="status"
+                                aria-live="polite"
+                                data-ride-handoff-feedback={handoffFeedback.app.toLowerCase()}
+                                className="inline-flex w-fit items-center gap-1.5 rounded-[8px] border border-ok/25 bg-ok-bg px-2.5 py-1.5 text-[11.5px] font-semibold leading-snug text-ok"
+                              >
+                                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>{handoffFeedback.message}</span>
+                              </div>
+                            )}
 
                             {handoffLegId === leg.id && (
                               <p className="m-0 text-[11.5px] leading-snug text-muted">

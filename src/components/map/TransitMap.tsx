@@ -1677,7 +1677,12 @@ function TransitMapComponent({
               <div className="mb-1 flex flex-wrap items-center gap-1.5">
                 <span
                   className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white"
-                  style={{ backgroundColor: MODE_COLORS[selectedStop.mode] || '#1d2530' }}
+                  style={{
+                    backgroundColor:
+                      selectedStop.mode === 'mikrotrans'
+                        ? '#b45309'
+                        : MODE_COLORS[selectedStop.mode] || '#1d2530',
+                  }}
                 >
                   {isFilterableMode(selectedStop.mode)
                     ? t(`modes.${selectedStop.mode}`, MODE_SHORT_LABELS[selectedStop.mode])
@@ -1701,7 +1706,7 @@ function TransitMapComponent({
                 setSelectedStop(null);
                 setPopupPoint(null);
               }}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#5a6270] transition hover:bg-[#e6e2d9]/60 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-[#2c5877]"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[#5a6270] transition hover:bg-[#e6e2d9]/60 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-[#2c5877] lg:h-8 lg:w-8"
             >
               <X className="h-4 w-4" />
             </button>

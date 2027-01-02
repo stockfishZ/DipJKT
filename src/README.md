@@ -15,7 +15,7 @@ React 19 + TypeScript + Tailwind CSS v4 + MapLibre GL v6 PWA. Works against the 
 
 ### `components/map/`
 - `TransitMap.tsx` — MapLibre GL map rendering all 202 transit lines, stops, highlighted active route, optional flood zone overlays, pin-drop interaction, and `OpenFreeMap` attribution.
-- `mapStyles.ts` — Light and dark MapLibre basemap/transit layer style builders.
+- `mapStyles.ts` — Calm light MapLibre basemap and transit layer style builders.
 - `MapControls.tsx` — Compact mode legend toggle, zoom/recenter/locate controls, and small map-source info popover with 1-line privacy note.
 
 ### `components/planner/`

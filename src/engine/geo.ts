@@ -309,19 +309,23 @@ export function estimateOjolCar(
   };
 }
 
-/** Build Gojek & Grab deep links pointing to the destination or transfer stop. */
+/** Build Gojek & Grab deep links with pickup and destination pre-filled. */
 export function buildOjolDeepLinks(
+  pickupCoord: Coord,
+  pickupLabel: string,
   destCoord: Coord,
   targetLabel: string,
   kind: 'moto' | 'car',
 ): DeepLink {
-  const [lng, lat] = destCoord;
-  const encodedLabel = encodeURIComponent(targetLabel);
+  const [pLng, pLat] = pickupCoord;
+  const [dLng, dLat] = destCoord;
+  const encodedPickup = encodeURIComponent(pickupLabel);
+  const encodedDest = encodeURIComponent(targetLabel);
   const gojekService = kind === 'moto' ? 'goride' : 'gocar';
   const grabTaxiType = kind === 'moto' ? 'bike' : 'justgrab';
 
-  const gojek = `gojek://${gojekService}?destination_lat=${lat.toFixed(6)}&destination_lng=${lng.toFixed(6)}&destination_name=${encodedLabel}`;
-  const grab = `grab://open?screenType=BOOKING&dropOffLatitude=${lat.toFixed(6)}&dropOffLongitude=${lng.toFixed(6)}&dropOffName=${encodedLabel}&service=${grabTaxiType}`;
+  const gojek = `gojek://${gojekService}?pickup_lat=${pLat.toFixed(6)}&pickup_lng=${pLng.toFixed(6)}&pickup_name=${encodedPickup}&destination_lat=${dLat.toFixed(6)}&destination_lng=${dLng.toFixed(6)}&destination_name=${encodedDest}`;
+  const grab = `grab://open?screenType=BOOKING&pickUpLatitude=${pLat.toFixed(6)}&pickUpLongitude=${pLng.toFixed(6)}&pickUpName=${encodedPickup}&dropOffLatitude=${dLat.toFixed(6)}&dropOffLongitude=${dLng.toFixed(6)}&dropOffName=${encodedDest}&service=${grabTaxiType}`;
 
   return { gojek, grab, targetLabel };
 }
@@ -338,11 +342,11 @@ export function isCoordInJakartaBounds(coord: Coord): boolean {
   );
 }
 
-/** Canonical transit mode display colors (zero violet/lavender). */
+/** Canonical transit mode display colors. */
 export const MODE_COLORS: Record<TransitMode, string> = {
   walk: '#525C68',
   mrt: '#1D2530',
-  lrt: '#C83E37',
+  lrt: '#7C3AED',
   krl: '#D13438',
   tj: '#0B63B6',
   mikrotrans: '#D97706',

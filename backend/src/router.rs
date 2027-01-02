@@ -1320,6 +1320,8 @@ fn make_access_leg(
             low_confidence_wait: None,
             closed_warning: None,
             deep_link: Some(build_ojol_deep_links(
+                from_coord,
+                from_name,
                 to_coord,
                 target_label_for_deep_link,
                 false,
@@ -1353,6 +1355,8 @@ fn make_access_leg(
             low_confidence_wait: None,
             closed_warning: None,
             deep_link: Some(build_ojol_deep_links(
+                from_coord,
+                from_name,
                 to_coord,
                 target_label_for_deep_link,
                 true,
@@ -2453,6 +2457,8 @@ pub fn route_trip_with_dipml_and_kecamatan(
             low_confidence_wait: None,
             closed_warning: None,
             deep_link: Some(build_ojol_deep_links(
+                request.origin.coord,
+                &request.origin.label,
                 request.destination.coord,
                 &request.destination.label,
                 false,
@@ -2493,6 +2499,8 @@ pub fn route_trip_with_dipml_and_kecamatan(
             low_confidence_wait: None,
             closed_warning: None,
             deep_link: Some(build_ojol_deep_links(
+                request.origin.coord,
+                &request.origin.label,
                 request.destination.coord,
                 &request.destination.label,
                 true,

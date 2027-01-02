@@ -819,7 +819,7 @@ function makeAccessLeg(
     durationMin: acc.durationMin,
     fareIdr: acc.fareIdr,
     geometry: [fromCoord, toCoord],
-    deepLink: buildOjolDeepLinks(toCoord, targetLabelForDeepLink, deepKind),
+    deepLink: buildOjolDeepLinks(fromCoord, fromName, toCoord, targetLabelForDeepLink, deepKind),
     dipml: acc.dipml,
   };
 }
@@ -1786,7 +1786,13 @@ export function routeTrip(request: RouteRequest): RouteResponse {
         durationMin: motoDirect.durationMin,
         fareIdr: motoDirect.fareIdr,
         geometry: [request.origin.coord, request.destination.coord],
-        deepLink: buildOjolDeepLinks(request.destination.coord, request.destination.label, 'moto'),
+        deepLink: buildOjolDeepLinks(
+          request.origin.coord,
+          request.origin.label,
+          request.destination.coord,
+          request.destination.label,
+          'moto',
+        ),
         dipml: motoDirect.dipml,
       },
     ],
@@ -1816,7 +1822,13 @@ export function routeTrip(request: RouteRequest): RouteResponse {
         durationMin: carDirect.durationMin,
         fareIdr: carDirect.fareIdr,
         geometry: [request.origin.coord, request.destination.coord],
-        deepLink: buildOjolDeepLinks(request.destination.coord, request.destination.label, 'car'),
+        deepLink: buildOjolDeepLinks(
+          request.origin.coord,
+          request.origin.label,
+          request.destination.coord,
+          request.destination.label,
+          'car',
+        ),
         dipml: carDirect.dipml,
       },
     ],

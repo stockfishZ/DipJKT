@@ -173,6 +173,6 @@ You don't have to do everything at once. Just tell me a phase number (or pick sp
 - [x] **Phase 1 — Safety & Keeping the Lights On** (items 1–5) — *Completed & verified (80/80 backend tests, clippy/fmt clean, frontend & dual-base builds pass, 484/484 EN/ID parity).*
 - [x] **Phase 2 — Fix Wrong Map Pins & Route Info** (items 6–9) — *Completed & verified (86/86 backend tests, clippy/fmt clean, frontend & dual-base builds pass, places-db-v2 live with 25/25 hybrid search audit, 485/485 EN/ID parity).*
 - [x] **Phase 3 — Smoother Everyday Flow** (items 10, 12, 13) — *Completed & verified (89/89 backend tests, clippy/fmt clean, frontend & dual-base builds pass, desktop 1280×800 & mobile 390×844 browser checks pass, 488/488 EN/ID parity).*
-- [ ] **Phase 4 — Visual Polish & Comfort** (items 14–17)
+- [x] **Phase 4 — Visual Polish & Comfort** (items 14–17) — *Completed & verified (90/90 backend tests, clippy/fmt clean, frontend & dual-base builds pass, desktop 1280×800 & mobile 390×844 browser checks pass, 491/491 EN/ID parity, plus Aurora 320ms glass shimmer peek shipped).*
 
 *Reminder: Set `REPORTS_ADMIN_TOKEN` in Vercel once all phases are done.*

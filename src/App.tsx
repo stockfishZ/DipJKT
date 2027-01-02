@@ -283,7 +283,12 @@ function buildRouteSummaryText(
     .filter((leg) => leg.mode !== 'walk')
     .map((leg) => leg.lineCode || leg.mode.toUpperCase())
     .join(' → ');
-  const fare = `${formatIdrShort(route.totalFareIdr[0])}–${formatIdrShort(route.totalFareIdr[1]).replace(/^Rp/, '')}`;
+  const fareMin = formatIdrShort(route.totalFareIdr[0]);
+  const fareMax = formatIdrShort(route.totalFareIdr[1]);
+  const fare =
+    route.totalFareIdr[0] === route.totalFareIdr[1] || fareMin === fareMax
+      ? fareMin
+      : `${fareMin}–${fareMax.replace(/^Rp/, '')}`;
   const dur = `${route.totalDurationMin[0]}–${route.totalDurationMin[1]} min`;
   return `${origin.label} → ${destination.label} (${codes || 'Walk'}, ${dur}, ${fare})`;
 }
@@ -375,13 +380,19 @@ export default function App() {
   const morphTimerRef = useRef<number | null>(null);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileSearchFocus, setMobileSearchFocus] = useState<'origin' | 'destination' | null>(null);
+  const mobileSearchDialogRef = useRef<HTMLDivElement | null>(null);
+  const mobileSearchCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const mobileSearchTriggerRef = useRef<HTMLElement | null>(null);
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed');
   const [sheetPeekPx, setSheetPeekPx] = useState(0);
   const [sheetPeekActive, setSheetPeekActive] = useState(false);
+  const [sheetShimmerActive, setSheetShimmerActive] = useState(false);
   const [pendingSheetPeek, setPendingSheetPeek] = useState(false);
   const hasPlayedSheetPeekRef = useRef(false);
   const sheetPeekStartTimerRef = useRef<number | null>(null);
   const sheetPeekEndTimerRef = useRef<number | null>(null);
+  const sheetShimmerStartTimerRef = useRef<number | null>(null);
+  const sheetShimmerEndTimerRef = useRef<number | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportRoute, setReportRoute] = useState<RouteOption | null>(null);
@@ -800,6 +811,62 @@ export default function App() {
     },
     [],
   );
+
+  // Focus trap + trigger focus restoration for mobile search overlay
+  useEffect(() => {
+    if (!mobileSearchOpen) return;
+    mobileSearchTriggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const raf = window.requestAnimationFrame(() => {
+      const root = mobileSearchDialogRef.current;
+      if (root && !root.contains(document.activeElement)) {
+        mobileSearchCloseBtnRef.current?.focus();
+      }
+    });
+
+    const getFocusable = () => {
+      const root = mobileSearchDialogRef.current;
+      if (!root) return [];
+      const selectors =
+        'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      return Array.from(root.querySelectorAll<HTMLElement>(selectors)).filter(
+        (el) => el.offsetParent !== null || el.getClientRects().length > 0,
+      );
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const focusable = getFocusable();
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !mobileSearchDialogRef.current?.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !mobileSearchDialogRef.current?.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKeyDown);
+      const prev = mobileSearchTriggerRef.current;
+      mobileSearchTriggerRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [mobileSearchOpen]);
 
   // Cancel pin drop or mobile search overlay on Escape
   useEffect(() => {
@@ -1740,11 +1807,20 @@ export default function App() {
       window.clearTimeout(sheetPeekEndTimerRef.current);
       sheetPeekEndTimerRef.current = null;
     }
+    if (sheetShimmerStartTimerRef.current !== null) {
+      window.clearTimeout(sheetShimmerStartTimerRef.current);
+      sheetShimmerStartTimerRef.current = null;
+    }
+    if (sheetShimmerEndTimerRef.current !== null) {
+      window.clearTimeout(sheetShimmerEndTimerRef.current);
+      sheetShimmerEndTimerRef.current = null;
+    }
     if (markPlayed) {
       hasPlayedSheetPeekRef.current = true;
     }
     setPendingSheetPeek(false);
     setSheetPeekActive(false);
+    setSheetShimmerActive(false);
     setSheetPeekPx(0);
   }, []);
 
@@ -1963,15 +2039,26 @@ export default function App() {
       if (hasPlayedSheetPeekRef.current) return;
       hasPlayedSheetPeekRef.current = true;
       setSheetPeekActive(true);
-      setSheetPeekPx(56);
+      setSheetPeekPx(64);
+      // Wait for 460ms rise + 70ms pause, then sweep the 320ms Aurora glass shimmer
+      sheetShimmerStartTimerRef.current = window.setTimeout(() => {
+        sheetShimmerStartTimerRef.current = null;
+        setSheetShimmerActive(true);
+        sheetShimmerEndTimerRef.current = window.setTimeout(() => {
+          sheetShimmerEndTimerRef.current = null;
+          setSheetShimmerActive(false);
+        }, 360);
+      }, 460 + 70);
+      // Hold at apex for 750ms after 460ms rise, then settle over 520ms
       sheetPeekEndTimerRef.current = window.setTimeout(() => {
         setSheetPeekPx(0);
+        setSheetShimmerActive(false);
         sheetPeekEndTimerRef.current = window.setTimeout(() => {
           sheetPeekEndTimerRef.current = null;
           setSheetPeekActive(false);
           setPendingSheetPeek(false);
-        }, 580);
-      }, 520);
+        }, 520);
+      }, 460 + 750);
     }, 500);
   }, [
     pendingSheetPeek,
@@ -1999,6 +2086,12 @@ export default function App() {
       }
       if (sheetPeekEndTimerRef.current !== null) {
         window.clearTimeout(sheetPeekEndTimerRef.current);
+      }
+      if (sheetShimmerStartTimerRef.current !== null) {
+        window.clearTimeout(sheetShimmerStartTimerRef.current);
+      }
+      if (sheetShimmerEndTimerRef.current !== null) {
+        window.clearTimeout(sheetShimmerEndTimerRef.current);
       }
     };
   }, []);
@@ -2583,6 +2676,7 @@ export default function App() {
                   className="absolute inset-0 bg-ink/35 backdrop-blur-[2px]"
                 />
                 <motion.div
+                  ref={mobileSearchDialogRef}
                   initial={{ y: -16, opacity: 0 }}
                   animate={{ y: 0, opacity: 1 }}
                   exit={{ y: -12, opacity: 0 }}
@@ -2598,6 +2692,7 @@ export default function App() {
                       {t('search.sectionTitle')}
                     </h2>
                     <button
+                      ref={mobileSearchCloseBtnRef}
                       type="button"
                       onClick={() => setMobileSearchOpen(false)}
                       aria-label={t('nav.close')}
@@ -2683,18 +2778,18 @@ export default function App() {
                 transition={
                   sheetPeekActive
                     ? {
-                        duration: sheetPeekPx > 0 ? 0.52 : 0.58,
+                        duration: sheetPeekPx > 0 ? 0.46 : 0.52,
                         ease: sheetPeekPx > 0 ? [0.22, 1, 0.36, 1] : [0.4, 0, 0.2, 1],
                       }
                     : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }
                 }
                 onPointerDown={() => {
-                  if (pendingSheetPeek || sheetPeekActive || sheetPeekPx > 0) {
+                  if (pendingSheetPeek || sheetPeekActive || sheetShimmerActive || sheetPeekPx > 0) {
                     cancelSheetPeek(true);
                   }
                 }}
                 onTouchStart={() => {
-                  if (pendingSheetPeek || sheetPeekActive || sheetPeekPx > 0) {
+                  if (pendingSheetPeek || sheetPeekActive || sheetShimmerActive || sheetPeekPx > 0) {
                     cancelSheetPeek(true);
                   }
                 }}
@@ -2706,6 +2801,17 @@ export default function App() {
                   paddingBottom: 'var(--safe-bottom)',
                 }}
               >
+                {/* Aurora 320ms glass shimmer peek overlays */}
+                {sheetShimmerActive && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-20 overflow-hidden rounded-t-[20px]"
+                  >
+                    <div className="dip-sheet-glass-veil absolute inset-0 rounded-t-[20px]" />
+                    <div className="dip-sheet-glass-beam absolute inset-0" />
+                  </div>
+                )}
+
                 {/* Drag handle / snap header */}
                 <div
                   onPointerDown={handleSheetPointerDown}

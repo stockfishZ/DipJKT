@@ -57,12 +57,12 @@ pub struct SliceOptions {
     pub one_way: bool,
 }
 
-/// Canonical transit mode display colors (zero violet/lavender).
+/// Canonical transit mode display colors.
 pub fn mode_color(mode: TransitMode) -> &'static str {
     match mode {
         TransitMode::Walk => "#525C68",
         TransitMode::Mrt => "#1D2530",
-        TransitMode::Lrt => "#C83E37",
+        TransitMode::Lrt => "#7C3AED",
         TransitMode::Krl => "#D13438",
         TransitMode::Tj => "#0B63B6",
         TransitMode::Mikrotrans => "#D97706",
@@ -488,18 +488,26 @@ fn hex_upper(nibble: u8) -> char {
     }
 }
 
-/// Build Gojek & Grab deep links pointing to the destination or transfer stop.
-pub fn build_ojol_deep_links(dest_coord: Coord, target_label: &str, is_car: bool) -> DeepLink {
-    let [lng, lat] = dest_coord;
-    let encoded_label = encode_uri_component(target_label);
+/// Build Gojek & Grab deep links with pickup and destination pre-filled.
+pub fn build_ojol_deep_links(
+    pickup_coord: Coord,
+    pickup_label: &str,
+    dest_coord: Coord,
+    target_label: &str,
+    is_car: bool,
+) -> DeepLink {
+    let [p_lng, p_lat] = pickup_coord;
+    let [d_lng, d_lat] = dest_coord;
+    let encoded_pickup = encode_uri_component(pickup_label);
+    let encoded_dest = encode_uri_component(target_label);
     let gojek_service = if is_car { "gocar" } else { "goride" };
     let grab_taxi_type = if is_car { "justgrab" } else { "bike" };
 
     let gojek = format!(
-        "gojek://{gojek_service}?destination_lat={lat:.6}&destination_lng={lng:.6}&destination_name={encoded_label}"
+        "gojek://{gojek_service}?pickup_lat={p_lat:.6}&pickup_lng={p_lng:.6}&pickup_name={encoded_pickup}&destination_lat={d_lat:.6}&destination_lng={d_lng:.6}&destination_name={encoded_dest}"
     );
     let grab = format!(
-        "grab://open?screenType=BOOKING&dropOffLatitude={lat:.6}&dropOffLongitude={lng:.6}&dropOffName={encoded_label}&service={grab_taxi_type}"
+        "grab://open?screenType=BOOKING&pickUpLatitude={p_lat:.6}&pickUpLongitude={p_lng:.6}&pickUpName={encoded_pickup}&dropOffLatitude={d_lat:.6}&dropOffLongitude={d_lng:.6}&dropOffName={encoded_dest}&service={grab_taxi_type}"
     );
 
     DeepLink {
@@ -579,9 +587,22 @@ mod tests {
         assert_eq!(round_to_500(10249.0), 10000);
         assert_eq!(round_to_500(10250.0), 10500);
 
-        let dl = build_ojol_deep_links([106.8208, -6.195], "Grand Indonesia", false);
-        assert!(dl.gojek.starts_with("gojek://goride?destination_lat=-6.195000&destination_lng=106.820800&destination_name=Grand%20Indonesia"));
-        assert!(dl.grab.starts_with("grab://open?screenType=BOOKING&dropOffLatitude=-6.195000&dropOffLongitude=106.820800&dropOffName=Grand%20Indonesia&service=bike"));
+        let dl = build_ojol_deep_links(
+            [106.809, -6.261],
+            "Kemang Village",
+            [106.8208, -6.195],
+            "Grand Indonesia",
+            false,
+        );
+        assert_eq!(
+            dl.gojek,
+            "gojek://goride?pickup_lat=-6.261000&pickup_lng=106.809000&pickup_name=Kemang%20Village&destination_lat=-6.195000&destination_lng=106.820800&destination_name=Grand%20Indonesia"
+        );
+        assert_eq!(
+            dl.grab,
+            "grab://open?screenType=BOOKING&pickUpLatitude=-6.261000&pickUpLongitude=106.809000&pickUpName=Kemang%20Village&dropOffLatitude=-6.195000&dropOffLongitude=106.820800&dropOffName=Grand%20Indonesia&service=bike"
+        );
+        assert_eq!(mode_color(TransitMode::Lrt), "#7C3AED");
     }
 
     #[test]

@@ -488,7 +488,7 @@ function MapControlsComponent({
               setLegendOpen(false);
               setInfoOpen((open) => !open);
             }}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-full border bg-[#fcfbf9]/95 text-[#5a6270] shadow-[0_1px_4px_rgba(29,37,48,0.08)] transition hover:bg-[#e6e2d9]/70 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] lg:backdrop-blur-sm ${
+            className={`relative inline-flex h-7 w-7 items-center justify-center rounded-full border bg-[#fcfbf9]/95 text-[#5a6270] shadow-[0_1px_4px_rgba(29,37,48,0.08)] transition hover:bg-[#e6e2d9]/70 hover:text-[#1d2530] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2c5877] before:absolute before:-inset-2 before:content-[''] lg:before:hidden lg:backdrop-blur-sm ${
               infoOpen ? 'border-[#1d2530]/40 text-[#1d2530]' : 'border-[#1d2530]/10'
             }`}
           >

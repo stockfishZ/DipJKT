@@ -92,10 +92,10 @@ export const IMAGE_IDS = {
   ojolCarArrow: 'dipjkt-arrow-ojol-car',
 } as const;
 
-/** Authoritative DipJKT linen-harbour + Jakarta civic-wayfinding palette (no violet/lavender) */
+/** Authoritative DipJKT linen-harbour + Jakarta civic-wayfinding palette (LRT violet #7c3aed) */
 export const MODE_COLORS: Record<TransitMode, string> = {
   mrt: '#1d2530',
-  lrt: '#c83e37',
+  lrt: '#7c3aed',
   krl: '#d13438',
   tj: '#0b63b6',
   mikrotrans: '#d97706',

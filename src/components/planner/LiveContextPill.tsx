@@ -883,7 +883,7 @@ export function LiveWeatherCard({
           role="tab"
           aria-selected={activeSide === 'start'}
           onClick={() => setActiveSide('start')}
-          className={`relative z-10 whitespace-nowrap rounded-full transition-colors before:absolute before:-inset-y-2 before:inset-x-0 before:content-[''] ${
+          className={`relative z-10 whitespace-nowrap rounded-full transition-colors before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] ${
             compactTabs ? 'min-h-[24px] min-w-[50px] px-2 py-0.5' : 'min-h-[28px] px-3 py-0.5'
           }`}
           style={{
@@ -897,7 +897,7 @@ export function LiveWeatherCard({
           role="tab"
           aria-selected={activeSide === 'end'}
           onClick={() => setActiveSide('end')}
-          className={`relative z-10 whitespace-nowrap rounded-full transition-colors before:absolute before:-inset-y-2 before:inset-x-0 before:content-[''] ${
+          className={`relative z-10 whitespace-nowrap rounded-full transition-colors before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] ${
             compactTabs ? 'min-h-[24px] min-w-[50px] px-2 py-0.5' : 'min-h-[28px] px-3 py-0.5'
           }`}
           style={{
@@ -922,7 +922,7 @@ export function LiveWeatherCard({
       <span
         aria-hidden="true"
         className={`relative block h-6 w-11 rounded-full border border-white/25 transition-colors duration-150 ${
-          autoLiveRain ? 'bg-[#38bdf8]/85' : 'bg-black/30'
+          autoLiveRain ? 'bg-[#0284c7]' : 'bg-black/30'
         }`}
       >
         <span

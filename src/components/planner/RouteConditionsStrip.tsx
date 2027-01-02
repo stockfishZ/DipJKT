@@ -744,7 +744,7 @@ export function RouteConditionsStrip({
             <button
               type="button"
               onClick={() => setSelectedKind({ kind: 'stretch', idx: 0 })}
-              className="absolute bottom-0 left-1/2 flex -translate-x-1/2 flex-col items-center cursor-pointer"
+              className="absolute bottom-0 left-1/2 flex -translate-x-1/2 flex-col items-center cursor-pointer before:absolute before:-inset-2.5 before:content-[''] lg:before:hidden"
               aria-label={t('strip.status.clearDry')}
             >
               <span
@@ -785,7 +785,7 @@ export function RouteConditionsStrip({
                   onClick={() => setSelectedKind({ kind: 'stretch', idx: i })}
                   aria-pressed={isSelected}
                   aria-label={`${s.titleLabel}: ${s.detailText}`}
-                  className={`absolute bottom-0 flex -translate-x-1/2 flex-col items-center cursor-pointer ${
+                  className={`absolute bottom-0 flex -translate-x-1/2 flex-col items-center cursor-pointer before:absolute before:-inset-x-2.5 before:-inset-y-2 before:content-[''] lg:before:hidden ${
                     lift ? 'z-20' : 'z-10'
                   }`}
                   style={{ left: `${clampedPct}%` }}
@@ -894,7 +894,7 @@ export function RouteConditionsStrip({
                 key={`lbl-${i}`}
                 type="button"
                 onClick={() => setSelectedKind({ kind: 'node', idx: i })}
-                className={`absolute top-0 max-w-[44%] truncate whitespace-nowrap leading-snug ${
+                className={`absolute top-0 max-w-[44%] truncate whitespace-nowrap leading-snug before:absolute before:-inset-y-3 before:inset-x-0 before:content-[''] lg:before:hidden ${
                   isSel ? 'font-bold text-ink' : 'font-medium text-muted'
                 }`}
                 style={posStyle}

@@ -2408,3 +2408,68 @@ async fn phase2_integrated_fares_generalized_amari_and_jak47_audit() {
         }
     }
 }
+
+#[tokio::test]
+async fn ojol_deep_links_prefill_pickup_and_dropoff_and_lrt_is_violet() {
+    use dipjkt_backend::geo::mode_color;
+    use dipjkt_backend::models::TransitMode;
+
+    assert_eq!(mode_color(TransitMode::Lrt), "#7C3AED");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, places) = test_state(&dir.path().join("dipjkt.db"), None);
+    let app = build_app(state);
+
+    let kemang = place_endpoint(&places, "place-kemang");
+    let gi = place_endpoint(&places, "place-gi");
+    let req = json!({
+        "origin": kemang,
+        "destination": gi,
+        "preferences": default_prefs(),
+        "conditions": []
+    });
+    let (status, _, body) = send_json(app, Method::POST, "/api/route", Some(req.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let routes = body["routes"].as_array().expect("routes");
+    let mut checked = 0usize;
+    for route in routes {
+        for leg in route["legs"].as_array().expect("legs") {
+            let mode = leg["mode"].as_str().unwrap_or("");
+            if mode == "ojol_moto" || mode == "ojol_car" {
+                let dl = leg["deepLink"].as_object().expect("deepLink on ojol leg");
+                let gojek = dl["gojek"].as_str().expect("gojek url");
+                let grab = dl["grab"].as_str().expect("grab url");
+                for param in [
+                    "pickup_lat=",
+                    "pickup_lng=",
+                    "pickup_name=",
+                    "destination_lat=",
+                    "destination_lng=",
+                    "destination_name=",
+                ] {
+                    assert!(
+                        gojek.contains(param),
+                        "gojek deep link missing '{param}': {gojek}"
+                    );
+                }
+                for param in [
+                    "pickUpLatitude=",
+                    "pickUpLongitude=",
+                    "pickUpName=",
+                    "dropOffLatitude=",
+                    "dropOffLongitude=",
+                    "dropOffName=",
+                    "service=",
+                ] {
+                    assert!(
+                        grab.contains(param),
+                        "grab deep link missing '{param}': {grab}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "expected at least one ojol leg with deepLink");
+}
