@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Flag, SlidersHorizontal } from 'lucide-react';
+import { Flag, Settings2 } from 'lucide-react';
 import type { Lang } from '../../types';
 
 export interface TopControlsProps {
@@ -47,7 +47,7 @@ export function TopControls({
           title={t('nav.preferences')}
           className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98] lg:h-9"
         >
-          <SlidersHorizontal className="h-[15px] w-[15px] shrink-0 text-muted" aria-hidden="true" />
+          <Settings2 className="h-[15px] w-[15px] shrink-0 text-muted" aria-hidden="true" />
           <span className="hidden min-[440px]:inline">{t('nav.preferencesShort')}</span>
           {hasCustomPreferences && (
             <span
@@ -93,7 +93,7 @@ export function TopControls({
           title={t('nav.preferences')}
           className="relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-2 text-[13px] font-semibold text-ink transition-colors duration-150 hover:bg-surface/80 active:scale-[0.98]"
         >
-          <SlidersHorizontal className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
+          <Settings2 className="h-[16px] w-[16px] shrink-0 text-muted" aria-hidden="true" />
           <span className="hidden min-[440px]:inline">{t('nav.preferencesShort')}</span>
           {hasCustomPreferences && (
             <span
@@ -166,7 +166,7 @@ export function TopControls({
         aria-label={t('nav.preferencesAria')}
         className="relative inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[13px] font-semibold text-ink transition-all duration-150 hover:-translate-y-px hover:bg-surface active:translate-y-px active:scale-[0.985]"
       >
-        <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+        <Settings2 className="h-4 w-4 text-muted" aria-hidden="true" />
         <span>{t('nav.preferences')}</span>
         {hasCustomPreferences && (
           <span

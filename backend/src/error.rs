@@ -11,6 +11,7 @@ pub enum AppError {
     NotFound { code: &'static str, message: String },
     PayloadTooLarge { code: &'static str, message: String },
     Unprocessable { code: &'static str, message: String },
+    TooManyRequests { code: &'static str, message: String },
     Internal,
 }
 
@@ -38,6 +39,13 @@ impl AppError {
 
     pub fn unprocessable(code: &'static str, message: impl Into<String>) -> Self {
         Self::Unprocessable {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn too_many_requests(code: &'static str, message: impl Into<String>) -> Self {
+        Self::TooManyRequests {
             code,
             message: message.into(),
         }
@@ -76,6 +84,9 @@ impl IntoResponse for AppError {
             }
             Self::Unprocessable { code, message } => {
                 (StatusCode::UNPROCESSABLE_ENTITY, code, message)
+            }
+            Self::TooManyRequests { code, message } => {
+                (StatusCode::TOO_MANY_REQUESTS, code, message)
             }
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,

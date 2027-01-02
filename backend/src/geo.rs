@@ -35,6 +35,7 @@ pub struct OjolEstimate {
 pub struct WalkOptions {
     pub heavy_bags: bool,
     pub raining: bool,
+    pub heavy_rain: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -46,6 +47,7 @@ pub struct OjolMotoOptions {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OjolCarOptions {
     pub raining: bool,
+    pub heavy_rain: bool,
     pub after_hours: bool,
 }
 
@@ -356,7 +358,7 @@ pub fn estimate_walk_minutes(distance_meters: f64, options: WalkOptions) -> [u32
         fast_mpm *= 0.78;
         slow_mpm *= 0.72;
     }
-    if options.raining {
+    if options.raining || options.heavy_rain {
         fast_mpm *= 0.88;
         slow_mpm *= 0.82;
     }
@@ -403,21 +405,49 @@ pub fn estimate_ojol_car(straight_meters: f64, options: OjolCarOptions) -> OjolE
     let km = (road_meters as f64) / 1000.0;
 
     let extra_km = (km - 3.5).max(0.0);
-    let surge_mult = if options.raining { 1.25 } else { 1.0 };
+    let is_heavy = options.heavy_rain;
+    let is_light = options.raining && !is_heavy;
+    let surge_mult = if is_heavy {
+        1.25
+    } else if is_light {
+        1.12
+    } else {
+        1.0
+    };
     let night_bump = if options.after_hours { 5000.0 } else { 0.0 };
     let low_fare = round_to_500((16000.0 + extra_km * 4300.0) * surge_mult);
     let high_fare = round_to_500((22000.0 + extra_km * 6200.0 + night_bump) * surge_mult);
 
-    let pickup_low: u32 = if options.raining { 6 } else { 4 };
-    let pickup_high: u32 = if options.raining {
+    let pickup_low: u32 = if is_heavy {
+        6
+    } else if is_light {
+        5
+    } else {
+        4
+    };
+    let pickup_high: u32 = if is_heavy {
         12
+    } else if is_light {
+        10
     } else if options.after_hours {
         9
     } else {
         8
     };
-    let ride_low_spd = if options.raining { 18.0 } else { 24.0 };
-    let ride_high_spd = if options.raining { 11.0 } else { 14.0 };
+    let ride_low_spd = if is_heavy {
+        18.0
+    } else if is_light {
+        21.0
+    } else {
+        24.0
+    };
+    let ride_high_spd = if is_heavy {
+        11.0
+    } else if is_light {
+        12.5
+    } else {
+        14.0
+    };
     let ride_low = ((km / ride_low_spd) * 60.0).round().max(3.0) as u32;
     let ride_high = ((km / ride_high_spd) * 60.0)
         .round()
@@ -569,14 +599,64 @@ mod tests {
             },
         );
         assert!(moto.fare_idr[1] >= moto.fare_idr[0] + 3000);
-        let car = estimate_ojol_car(
+        let car_dry = estimate_ojol_car(
+            5000.0,
+            OjolCarOptions {
+                raining: false,
+                heavy_rain: false,
+                after_hours: false,
+            },
+        );
+        let car_light = estimate_ojol_car(
             5000.0,
             OjolCarOptions {
                 raining: true,
+                heavy_rain: false,
+                after_hours: false,
+            },
+        );
+        let car_heavy = estimate_ojol_car(
+            5000.0,
+            OjolCarOptions {
+                raining: true,
+                heavy_rain: true,
                 after_hours: true,
             },
         );
-        assert!(car.fare_idr[1] >= car.fare_idr[0] + 5000);
+        assert!(car_heavy.fare_idr[1] >= car_heavy.fare_idr[0] + 5000);
+        assert!(car_light.fare_idr[0] > car_dry.fare_idr[0]);
+        assert!(car_heavy.fare_idr[0] > car_light.fare_idr[0]);
+        assert!(car_light.duration_min[0] >= car_dry.duration_min[0]);
+        assert!(car_heavy.duration_min[1] >= car_light.duration_min[1]);
+        assert_eq!(
+            estimate_ojol_car(
+                5000.0,
+                OjolCarOptions {
+                    raining: false,
+                    heavy_rain: true,
+                    after_hours: true,
+                },
+            ),
+            car_heavy
+        );
+        assert_eq!(
+            estimate_walk_minutes(
+                1000.0,
+                WalkOptions {
+                    heavy_bags: false,
+                    raining: false,
+                    heavy_rain: true,
+                },
+            ),
+            estimate_walk_minutes(
+                1000.0,
+                WalkOptions {
+                    heavy_bags: false,
+                    raining: true,
+                    heavy_rain: false,
+                },
+            )
+        );
     }
 
     #[test]

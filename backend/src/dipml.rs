@@ -12,8 +12,10 @@ use crate::live_context::{nearest_jakarta_region_id, pick_region_slot};
 use crate::models::{
     ConditionId, Coord, DipmlLegInfo, DipmlRouteSummary, DipmlSourceLabel, FloodSeverity,
     FloodZone, JakartaRegionId, RegionWeather, RouteLeg, RouteRequest, TrafficConfidence,
-    TrafficLevel, TransitLine, TransitMode, WeatherAlert, WeatherAlertSeverity,
+    TrafficLevel, TransitLine, TransitMode, WeatherAlert, WeatherAlertSeverity, WeatherOverride,
+    WeatherOverrideSource, WeatherSource,
 };
+use crate::router::{now_unix_ms, parse_iso_utc_ms};
 
 /// Canonical DipML constants — keep 100% identical to `src/engine/dipml.ts`.
 pub const DIPML_MIN_MULTIPLIER: f64 = 1.0;
@@ -184,11 +186,14 @@ pub struct DipmlContext {
     pub period_index: usize,
     pub has_custom_departure_hour: bool,
     pub user_raining: bool,
+    pub apply_wet_road_delays: bool,
     pub rain_tier: RainTier,
+    pub global_rain_tier: RainTier,
     pub live_weather_used: bool,
     pub flood_zones: Vec<FloodZone>,
     pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
     pub kecamatan_weather: Option<BTreeMap<String, RegionWeather>>,
+    pub weather_overrides: BTreeMap<String, WeatherOverride>,
     pub kecamatan_data: Arc<KecamatanData>,
     pub has_per_location_weather: bool,
     pub alerts: Vec<WeatherAlert>,
@@ -404,7 +409,11 @@ impl DipmlTraffic {
 
         let sensitivity = mode_traffic_sensitivity(line.mode, line.tier.as_deref());
         let mut mult = 1.0 + sensitivity * (tilted - 1.0);
-        let rain_boost = rain_boost_for_mode(line.mode, line.tier.as_deref(), effective_rain_tier);
+        let rain_boost = if ctx.apply_wet_road_delays || ctx.user_raining {
+            rain_boost_for_mode(line.mode, line.tier.as_deref(), effective_rain_tier)
+        } else {
+            0.0
+        };
         if rain_boost > 0.0 {
             mult = clamp_f64(
                 mult * (1.0 + rain_boost),
@@ -452,6 +461,7 @@ impl DipmlTraffic {
                 temp_c: None,
                 leg_raining: None,
                 leg_heavy_rain: None,
+                weather_source: None,
                 storm_alert: None,
             };
             apply_leg_weather_and_alert(&mut dipml, geometry, ctx, leg_weather.as_ref());
@@ -482,6 +492,7 @@ impl DipmlTraffic {
                 temp_c: None,
                 leg_raining: None,
                 leg_heavy_rain: None,
+                weather_source: None,
                 storm_alert: None,
             };
             apply_leg_weather_and_alert(&mut dipml, geometry, ctx, leg_weather.as_ref());
@@ -605,10 +616,13 @@ impl DipmlTraffic {
             }
         }
 
-        let (effective_rain_tier, leg_live_weather_used) =
+        let (effective_rain_tier, effective_weather_source) =
             match (!ctx.user_raining, leg_weather.as_ref()) {
-                (true, Some(lw)) => (lw.rain_tier, lw.rain_tier != RainTier::None),
-                _ => (ctx.rain_tier, ctx.live_weather_used),
+                (true, Some(lw)) => (lw.rain_tier, Some(lw.source)),
+                _ => (
+                    ctx.rain_tier,
+                    ctx.live_weather_used.then_some(WeatherSource::Bmkg),
+                ),
             };
 
         let tier = line.and_then(|l| l.tier.as_deref());
@@ -616,7 +630,11 @@ impl DipmlTraffic {
         let mut mult = 1.0 + sensitivity * (road_mult - 1.0);
         let mut jf = base_jf * sensitivity;
 
-        let rain_boost = rain_boost_for_mode(mode, tier, effective_rain_tier);
+        let rain_boost = if ctx.apply_wet_road_delays || ctx.user_raining {
+            rain_boost_for_mode(mode, tier, effective_rain_tier)
+        } else {
+            0.0
+        };
         if rain_boost > 0.0 {
             mult = clamp_f64(
                 mult * (1.0 + rain_boost),
@@ -624,15 +642,23 @@ impl DipmlTraffic {
                 DIPML_MAX_MULTIPLIER,
             );
             jf = clamp_f64(jf * (1.0 + rain_boost), 0.0, 10.0);
-            notes.push(
-                match effective_rain_tier {
-                    RainTier::Heavy if leg_live_weather_used => "Live heavy rain slowdown (BMKG)",
-                    RainTier::Heavy => "Rain slowdown applied",
-                    RainTier::Light => "Live rain slowdown (BMKG)",
-                    RainTier::None => "",
+            let note = match (effective_rain_tier, effective_weather_source) {
+                (RainTier::Heavy, Some(WeatherSource::UserVote)) => "Heavy rain slowdown (you)",
+                (RainTier::Heavy, Some(WeatherSource::CommunityQuorum)) => {
+                    "Community rain report slowdown"
                 }
-                .to_string(),
-            );
+                (RainTier::Heavy, Some(WeatherSource::Bmkg)) => "Live heavy rain slowdown (BMKG)",
+                (RainTier::Heavy, None) => "Rain slowdown applied",
+                (RainTier::Light, Some(WeatherSource::UserVote)) => "Light rain slowdown (you)",
+                (RainTier::Light, Some(WeatherSource::CommunityQuorum)) => {
+                    "Community rain report slowdown"
+                }
+                (RainTier::Light, _) => "Live rain slowdown (BMKG)",
+                (RainTier::None, _) => "",
+            };
+            if !note.is_empty() {
+                notes.push(note.to_string());
+            }
         }
 
         let multiplier = round2(clamp_f64(mult, DIPML_MIN_MULTIPLIER, DIPML_MAX_MULTIPLIER));
@@ -700,6 +726,7 @@ impl DipmlTraffic {
             temp_c: None,
             leg_raining: None,
             leg_heavy_rain: None,
+            weather_source: None,
             storm_alert: None,
         };
         apply_leg_weather_and_alert(&mut dipml, geometry, ctx, leg_weather.as_ref());
@@ -733,6 +760,8 @@ impl DipmlTraffic {
         let mut route_storm_alert: Option<String> = None;
         let mut route_storm_rank: i32 = -1;
         let mut any_road_leg_region_rain = false;
+        let mut any_road_leg_bmkg_rain = false;
+        let mut dominant_rain_source: Option<WeatherSource> = None;
         let mut min_leg_rain_rank: i32 = i32::MAX;
         let mut max_leg_rain_rank: i32 = -1;
 
@@ -805,6 +834,18 @@ impl DipmlTraffic {
                 all_rail = false;
                 if d.leg_raining == Some(true) {
                     any_road_leg_region_rain = true;
+                    let src = d.weather_source.unwrap_or(WeatherSource::Bmkg);
+                    if src == WeatherSource::Bmkg {
+                        any_road_leg_bmkg_rain = true;
+                    }
+                    dominant_rain_source = Some(match dominant_rain_source {
+                        Some(prev)
+                            if weather_source_priority(prev) >= weather_source_priority(src) =>
+                        {
+                            prev
+                        }
+                        _ => src,
+                    });
                 }
                 match d.confidence {
                     TrafficConfidence::RoadData => {
@@ -851,7 +892,7 @@ impl DipmlTraffic {
             ctx.rain_tier != RainTier::None && has_road_leg
         };
         let live_weather_used = if ctx.has_per_location_weather {
-            !ctx.user_raining && any_road_leg_region_rain
+            !ctx.user_raining && any_road_leg_bmkg_rain
         } else {
             ctx.live_weather_used && has_road_leg
         };
@@ -960,10 +1001,13 @@ impl DipmlTraffic {
         }
         if rain_adjusted && highlights.len() < 2 {
             highlights.push(
-                if live_weather_used {
-                    "Live BMKG rain adjustment"
-                } else {
-                    "Rain-adjusted road time"
+                match dominant_rain_source {
+                    Some(WeatherSource::UserVote) if !ctx.user_raining => "Rain (you)",
+                    Some(WeatherSource::CommunityQuorum) if !ctx.user_raining => {
+                        "Community rain report"
+                    }
+                    _ if live_weather_used => "Live BMKG rain adjustment",
+                    _ => "Rain-adjusted road time",
                 }
                 .to_string(),
             );
@@ -986,6 +1030,11 @@ impl DipmlTraffic {
                 flood_severity: max_flood,
                 rain_adjusted,
                 live_weather_used,
+                rain_source: if rain_adjusted && !ctx.user_raining {
+                    dominant_rain_source
+                } else {
+                    None
+                },
                 source_label,
                 highlights,
                 start_region_id,
@@ -1157,6 +1206,7 @@ pub fn build_dipml_context_with_kecamatan(
     conditions: &HashSet<ConditionId>,
     kecamatan_data: Arc<KecamatanData>,
 ) -> DipmlContext {
+    let now_ms = now_unix_ms();
     let (now_dow, now_hour) = wib_now();
     let day_of_week = match request.day_of_week {
         Some(raw) => raw.rem_euclid(7) as usize,
@@ -1185,34 +1235,63 @@ pub fn build_dipml_context_with_kecamatan(
     } else {
         None
     };
-    let has_per_location_weather = regions.is_some() || kecamatan_weather.is_some();
-    let alerts = if use_live {
-        request.alerts.clone().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+
+    // Weather overrides apply ONLY on live-hour trips (never clobber custom departure forecasts).
+    // Explicit `user_vote` entries are decoupled from `use_live_context` ("Include rain delays"),
+    // whereas `community_quorum` entries follow `use_live_context`.
+    let mut weather_overrides = BTreeMap::new();
+    if !has_custom_departure_hour {
+        if let Some(raw_overrides) = request.weather_overrides.as_ref() {
+            for (key, ov) in raw_overrides {
+                if ov.kecamatan_id != *key {
+                    continue;
+                }
+                if !kecamatan_data.is_empty() && kecamatan_data.get_mainland(key).is_none() {
+                    continue;
+                }
+                if ov.source == WeatherOverrideSource::CommunityQuorum && !use_live {
+                    continue;
+                }
+                let Some(exp_ms) = parse_iso_utc_ms(&ov.expires_at) else {
+                    continue;
+                };
+                if exp_ms <= now_ms {
+                    continue;
+                }
+                weather_overrides.insert(key.clone(), ov.clone());
+            }
+        }
+    }
+
+    let has_per_location_weather =
+        regions.is_some() || kecamatan_weather.is_some() || !weather_overrides.is_empty();
+    // CAP storm alerts and PetaBencana flood zones are safety overlays: strictly decoupled
+    // from `use_live_context === false` ("Include rain delays") and from `dry` weather votes.
+    let alerts = request.alerts.clone().unwrap_or_default();
     let live_heavy_rain = use_live && request.live_heavy_rain.unwrap_or(false);
     let live_rain = use_live && request.live_rain.unwrap_or(false);
+
+    let global_rain_tier = if user_raining {
+        RainTier::None
+    } else if live_heavy_rain {
+        RainTier::Heavy
+    } else if live_rain {
+        RainTier::Light
+    } else {
+        RainTier::None
+    };
 
     let (rain_tier, live_weather_used) = if user_raining {
         (RainTier::Heavy, false)
     } else if !has_per_location_weather {
-        if live_heavy_rain {
-            (RainTier::Heavy, true)
-        } else if live_rain {
-            (RainTier::Light, true)
-        } else {
-            (RainTier::None, false)
-        }
+        (global_rain_tier, global_rain_tier != RainTier::None)
     } else {
         (RainTier::None, false)
     };
 
-    let flood_zones = if use_live {
-        request.flood_zones.clone().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    // Flood zones (PetaBencana standing water) are strictly decoupled from `use_live_context`
+    // and from `dry` weather votes so standing water alerts are never silently suppressed.
+    let flood_zones = request.flood_zones.clone().unwrap_or_default();
 
     DipmlContext {
         day_of_week,
@@ -1221,11 +1300,14 @@ pub fn build_dipml_context_with_kecamatan(
         period_index,
         has_custom_departure_hour,
         user_raining,
+        apply_wet_road_delays: use_live,
         rain_tier,
+        global_rain_tier,
         live_weather_used,
         flood_zones,
         regions,
         kecamatan_weather,
+        weather_overrides,
         kecamatan_data,
         has_per_location_weather,
         alerts,
@@ -1237,6 +1319,7 @@ struct ResolvedPointWeather {
     kecamatan_name: Option<String>,
     kota_id: JakartaRegionId,
     from_exact_kecamatan: bool,
+    source: WeatherSource,
     weather: RegionWeather,
 }
 
@@ -1251,6 +1334,29 @@ struct LegWeatherMeta {
     rain_tier: RainTier,
     leg_raining: bool,
     leg_heavy_rain: bool,
+    source: WeatherSource,
+}
+
+fn weather_source_priority(src: WeatherSource) -> u8 {
+    match src {
+        WeatherSource::UserVote => 3,
+        WeatherSource::CommunityQuorum => 2,
+        WeatherSource::Bmkg => 1,
+    }
+}
+
+/// Resolve effective rain tier along a leg geometry (respecting precedence:
+/// legacy `conditions.raining` -> `user_vote` -> `community_quorum` -> BMKG -> `regions` -> global `liveRain`).
+pub fn resolve_leg_rain_tier(geometry: &[Coord], ctx: &DipmlContext) -> RainTier {
+    if ctx.user_raining {
+        return RainTier::Heavy;
+    }
+    if ctx.has_per_location_weather {
+        if let Some(lw) = resolve_leg_weather(geometry, ctx) {
+            return lw.rain_tier;
+        }
+    }
+    ctx.global_rain_tier
 }
 
 fn alert_severity_rank(sev: WeatherAlertSeverity) -> i32 {
@@ -1286,6 +1392,51 @@ fn resolve_point_weather(lat: f64, lng: f64, ctx: &DipmlContext) -> Option<Resol
     let kec = ctx.kecamatan_data.nearest_kecamatan(lat, lng, None);
     let kota_from_kec = kec.and_then(|k| k.kota_region_id());
 
+    // Precedence 2 & 3: non-expired `user_vote` / `community_quorum` override (live hour only).
+    if !ctx.has_custom_departure_hour {
+        if let Some(k) = kec {
+            if let Some(ov) = ctx.weather_overrides.get(&k.id) {
+                let kota_id = kota_from_kec.unwrap_or(JakartaRegionId::Pusat);
+                let base_rw = ctx
+                    .kecamatan_weather
+                    .as_ref()
+                    .and_then(|m| m.get(&k.id))
+                    .or_else(|| ctx.regions.as_ref().and_then(|m| m.get(&kota_id)));
+                let weather = RegionWeather {
+                    id: kota_id,
+                    area_name: k.name.clone(),
+                    lat: base_rw.map_or(k.lat, |b| b.lat),
+                    lng: base_rw.map_or(k.lng, |b| b.lng),
+                    condition: ov.condition.display_condition().to_string(),
+                    weather_code: Some(ov.condition.weather_code()),
+                    temp_c: base_rw.and_then(|b| b.temp_c),
+                    humidity_pct: base_rw.and_then(|b| b.humidity_pct),
+                    is_raining: ov.condition.is_raining(),
+                    is_heavy_rain: ov.condition.is_heavy_rain(),
+                    observed_at: Some(ov.voted_at.clone()),
+                    slots: None,
+                    kecamatan_id: Some(k.id.clone()),
+                    kecamatan_name: Some(k.name.clone()),
+                    kota: Some(kota_id),
+                    adm4: Some(k.adm4.clone()),
+                };
+                let source = match ov.source {
+                    WeatherOverrideSource::UserVote => WeatherSource::UserVote,
+                    WeatherOverrideSource::CommunityQuorum => WeatherSource::CommunityQuorum,
+                };
+                return Some(ResolvedPointWeather {
+                    kecamatan_id: Some(k.id.clone()),
+                    kecamatan_name: Some(k.name.clone()),
+                    kota_id,
+                    from_exact_kecamatan: true,
+                    source,
+                    weather,
+                });
+            }
+        }
+    }
+
+    // Precedence 4: exact BMKG `kecamatanWeather[kecId]`.
     if let (Some(k), Some(map)) = (kec, ctx.kecamatan_weather.as_ref()) {
         if let Some(exact_base) = map.get(&k.id) {
             let weather = if ctx.has_custom_departure_hour {
@@ -1298,26 +1449,65 @@ fn resolve_point_weather(lat: f64, lng: f64, ctx: &DipmlContext) -> Option<Resol
                 kecamatan_name: Some(k.name.clone()),
                 kota_id: kota_from_kec.unwrap_or(exact_base.kota.unwrap_or(exact_base.id)),
                 from_exact_kecamatan: true,
+                source: WeatherSource::Bmkg,
                 weather,
             });
         }
     }
 
-    let regions = ctx.regions.as_ref()?;
-    let kota_id = nearest_jakarta_region_id(lat, lng, Some(regions));
-    let kota_base = regions.get(&kota_id)?;
-    let weather = if ctx.has_custom_departure_hour {
-        pick_region_slot(kota_base, ctx.hour)
-    } else {
-        kota_base.clone()
-    };
-    Some(ResolvedPointWeather {
-        kecamatan_id: kec.map(|k| k.id.clone()),
-        kecamatan_name: kec.map(|k| k.name.clone()),
-        kota_id,
-        from_exact_kecamatan: false,
-        weather,
-    })
+    // Precedence 5: BMKG `regions[kotaId]`.
+    if let Some(regions) = ctx.regions.as_ref() {
+        let kota_id = nearest_jakarta_region_id(lat, lng, Some(regions));
+        if let Some(kota_base) = regions.get(&kota_id) {
+            let weather = if ctx.has_custom_departure_hour {
+                pick_region_slot(kota_base, ctx.hour)
+            } else {
+                kota_base.clone()
+            };
+            return Some(ResolvedPointWeather {
+                kecamatan_id: kec.map(|k| k.id.clone()),
+                kecamatan_name: kec.map(|k| k.name.clone()),
+                kota_id,
+                from_exact_kecamatan: false,
+                source: WeatherSource::Bmkg,
+                weather,
+            });
+        }
+    }
+
+    // Precedence 6: global `liveRain` / `liveHeavyRain` for unvoted districts when BMKG maps are absent.
+    if ctx.global_rain_tier != RainTier::None {
+        let kota_id = kota_from_kec.unwrap_or_else(|| nearest_jakarta_region_id(lat, lng, None));
+        let is_heavy = ctx.global_rain_tier == RainTier::Heavy;
+        let weather = RegionWeather {
+            id: kota_id,
+            area_name: kota_id.area_name().to_string(),
+            lat,
+            lng,
+            condition: if is_heavy { "Heavy Rain" } else { "Light Rain" }.to_string(),
+            weather_code: Some(if is_heavy { 63 } else { 61 }),
+            temp_c: None,
+            humidity_pct: None,
+            is_raining: true,
+            is_heavy_rain: is_heavy,
+            observed_at: None,
+            slots: None,
+            kecamatan_id: kec.map(|k| k.id.clone()),
+            kecamatan_name: kec.map(|k| k.name.clone()),
+            kota: Some(kota_id),
+            adm4: None,
+        };
+        return Some(ResolvedPointWeather {
+            kecamatan_id: kec.map(|k| k.id.clone()),
+            kecamatan_name: kec.map(|k| k.name.clone()),
+            kota_id,
+            from_exact_kecamatan: false,
+            source: WeatherSource::Bmkg,
+            weather,
+        });
+    }
+
+    None
 }
 
 fn sample_start_mid_end(geometry: &[Coord]) -> Vec<Coord> {
@@ -1375,10 +1565,21 @@ fn resolve_leg_weather(geometry: &[Coord], ctx: &DipmlContext) -> Option<LegWeat
         }
     }
 
-    let display = resolved
-        .iter()
-        .find(|entry| rain_tier_rank(region_rain_tier(&entry.weather)) == max_rank)
-        .unwrap_or(&resolved[resolved.len() / 2]);
+    // First-wins on equal rain rank and source priority (matches original `.find()` ordering).
+    let mut display = &resolved[resolved.len() / 2];
+    let mut best_priority: u8 = 0;
+    let mut found = false;
+    for entry in &resolved {
+        if rain_tier_rank(region_rain_tier(&entry.weather)) != max_rank {
+            continue;
+        }
+        let prio = weather_source_priority(entry.source);
+        if !found || prio > best_priority {
+            display = entry;
+            best_priority = prio;
+            found = true;
+        }
+    }
 
     let region_label = if display.from_exact_kecamatan {
         display
@@ -1400,6 +1601,7 @@ fn resolve_leg_weather(geometry: &[Coord], ctx: &DipmlContext) -> Option<LegWeat
         rain_tier: worst_tier,
         leg_raining: max_rank >= 1,
         leg_heavy_rain: max_rank >= 2,
+        source: display.source,
     })
 }
 
@@ -1516,6 +1718,7 @@ fn apply_leg_weather_and_alert(
         dipml.temp_c = lw.temp_c;
         dipml.leg_raining = Some(lw.leg_raining);
         dipml.leg_heavy_rain = Some(lw.leg_heavy_rain);
+        dipml.weather_source = Some(lw.source);
     }
     if !ctx.alerts.is_empty() {
         if let Some((label, _)) = detect_storm_alert(geometry, &ctx.alerts, &ctx.kecamatan_data) {
@@ -1857,11 +2060,14 @@ mod tests {
             period_index: period_index_for_hour(hour),
             has_custom_departure_hour: true,
             user_raining: false,
+            apply_wet_road_delays: true,
             rain_tier: RainTier::None,
+            global_rain_tier: RainTier::None,
             live_weather_used: false,
             flood_zones: Vec::new(),
             regions: None,
             kecamatan_weather: None,
+            weather_overrides: BTreeMap::new(),
             kecamatan_data: Arc::new(KecamatanData::empty()),
             has_per_location_weather: false,
             alerts: Vec::new(),
@@ -1908,7 +2114,9 @@ mod tests {
             period_index: 5,
             has_custom_departure_hour: true,
             user_raining: false,
+            apply_wet_road_delays: true,
             rain_tier: RainTier::Heavy,
+            global_rain_tier: RainTier::Heavy,
             live_weather_used: true,
             flood_zones: vec![FloodZone {
                 id: "f1".to_string(),
@@ -1921,6 +2129,7 @@ mod tests {
             }],
             regions: None,
             kecamatan_weather: None,
+            weather_overrides: BTreeMap::new(),
             kecamatan_data: Arc::new(KecamatanData::empty()),
             has_per_location_weather: false,
             alerts: Vec::new(),

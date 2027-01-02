@@ -84,10 +84,6 @@
     "activeCount_one": "{{count}} aktif",
     "activeCount_other": "{{count}} aktif",
     "clearAll": "Matikan semua",
-    "raining": {
-      "label": "Hujan",
-      "hint": "Utamakan kereta dan BRT beratap, hindari ojol motor, beri peringatan tunggu Mikrotrans di pinggir jalan."
-    },
     "heavyBags": {
       "label": "Barang berat",
       "hint": "Kurangi jarak jalan kaki, hindari transit berulang, utamakan mobil dibanding motor."
@@ -388,8 +384,6 @@
       "floodActive_one": "{{count}} area aktif · tertinggi: {{severity}}",
       "floodActive_other": "{{count}} area aktif · tertinggi: {{severity}}",
       "floodUnavailable": "Data banjir tidak tersedia saat ini.",
-      "autoRainLabel": "Sesuaikan otomatis saat hujan",
-      "autoRainHint": "Menambah jeda jalan basah saat BMKG mencatat hujan.",
       "refresh": "Muat ulang",
       "refreshing": "Memuat",
       "credits": "BMKG · PetaBencana.id · Zenodo v2 · pola TomTom",
@@ -404,11 +398,33 @@
       "floodActiveShort_one": "{{count}} banjir aktif",
       "floodActiveShort_other": "{{count}} banjir aktif",
       "floodUnavailableShort": "Status banjir tidak tersedia",
-      "autoRainBoost": "Hitung telat hujan",
-      "autoRainBoostHint": "Menambah jeda jalan basah saat BMKG mencatat hujan.",
+      "autoRainBoost": "Hitung jeda hujan",
+      "autoRainBoostHint": "Menambah jeda jalan basah untuk hujan BMKG atau laporanmu.",
       "regionSwitcherAria": "Pilih cuaca titik awal atau tujuan",
       "startTab": "Awal",
-      "endTab": "Tujuan"
+      "endTab": "Tujuan",
+      "votePrompt": "Apakah cuaca kami akurat di {{area}}?",
+      "votePromptNoFeed": "Cuaca {{area}} sekarang?",
+      "voteYes": "Sesuai",
+      "voteYesAria": "Konfirmasi {{condition}} di {{area}}",
+      "voteChange": "Ubah",
+      "votePickerTitle": "Kondisi di {{area}} sekarang?",
+      "voteCancel": "Batal",
+      "voteOption": {
+        "dry": "Kering",
+        "light_rain": "Gerimis",
+        "heavy_rain": "Hujan lebat",
+        "thunderstorm": "Hujan petir"
+      },
+      "voteConfirmed": "Terkonfirmasi",
+      "voteOverride": "Pilihanmu: {{condition}}",
+      "voteSharedHint": "Terkirim untuk {{area}} · 30 mnt",
+      "voteLocalHint": "Lokal saja · belum terkirim",
+      "voteLiveOnly": "Khusus sekarang",
+      "undo": "Batal",
+      "communityNearby": "{{count}} warga lapor {{condition}}",
+      "communityLabel": "Laporan warga ({{count}} orang)",
+      "bmkgStillActive": "Peringatan BMKG masih aktif"
     },
     "levels": {
       "clear": "Lancar",
@@ -434,7 +450,9 @@
       "cfd": "CFD",
       "floodNearby": "Banjir dekat",
       "rainAdj": "Efek hujan",
-      "liveRain": "Hujan BMKG"
+      "liveRain": "Hujan BMKG",
+      "userRain": "Hujan (kamu)",
+      "communityRain": "Hujan (warga)"
     },
     "severity": {
       "unknown": "Aktif",
@@ -450,8 +468,6 @@
       "legCoverage": "{{pct}}% cocok jalan",
       "ggNote": "Jam Ganjil-Genap aktif. Mobil online mungkin memutar atau butuh pelat sesuai.",
       "cfdNote": "Car Free Day Minggu di Sudirman-Thamrin (06.00-10.00). Waktu putar ditambahkan.",
-      "rainNoteLive": "Disesuaikan dengan hujan langsung BMKG.",
-      "rainNoteManual": "Disesuaikan dengan pilihan Hujan.",
       "floodNote": "Area banjir PetaBencana di sekitar ({{severity}}). Jeda ekstra ditambahkan ke jalur jalan.",
       "footer": "Estimasi historis dari data jalan 2025-26 (hari kerja/akhir pekan dimodelkan dari pola kota) + BMKG/PetaBencana langsung saat online. Non-komersial.",
       "perLegTitle": "Per tahap",
@@ -466,6 +482,22 @@
       "ggHours": "Jam Ganjil-Genap",
       "cfdDetour": "Pengalihan Car Free Day",
       "railClear": "Tidak kena macet"
+    },
+    "notice": {
+      "updatedTop": "Makasih — rute diperbarui. {{mode}} jadi #1.",
+      "updatedTopGeneric": "Makasih — urutan rute berubah. Kembali untuk lihat #1.",
+      "updatedEta": "Makasih — estimasi jadi {{min}} mnt ({{delta}}).",
+      "updatedMode": "Makasih — beralih ke opsi {{mode}} terbaru.",
+      "updatedGeneric": "Makasih — opsi rute diperbarui.",
+      "stillBest": "Makasih — rute ini masih yang paling cocok.",
+      "accurateAck": "Makasih sudah konfirmasi {{area}}.",
+      "revertedChanged": "Dibatalkan — kembali ke prakiraan BMKG. Rute diperbarui.",
+      "revertedSame": "Dibatalkan — kembali ke prakiraan BMKG.",
+      "offlineTail": "Diperbarui di perangkat ini saja.",
+      "rainDelaysOff": "Makasih — jeda hujan mati. Aktifkan untuk waktu jalan basah.",
+      "turnOn": "Aktifkan",
+      "seeOptions": "Lihat opsi",
+      "dismiss": "Tutup"
     }
   },
   "strip": {

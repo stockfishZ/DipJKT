@@ -1,8 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, Moon } from 'lucide-react';
+import { signatureOfLegs } from '../../engine/router';
 import type { Lang, RouteOption, RouteResponse, RouteTier } from '../../types';
 import { RouteCard } from './RouteCard';
+import { WeatherNoticeBanner, type WeatherUpdateNotice } from './RouteDetail';
 
 const TIER_ORDER: RouteTier[] = ['best_match', 'close_alternative', 'fallback'];
 
@@ -11,6 +13,13 @@ export interface RouteListProps {
   lang: Lang;
   selectedRouteId: string | null;
   onSelectRoute: (route: RouteOption) => void;
+  weatherNotice?: WeatherUpdateNotice | null;
+  onDismissWeatherNotice?: () => void;
+  onEnableRainDelays?: () => void;
+  /** Route leg signatures that moved up or became #1 after a weather update (1.8s highlight). */
+  highlightedSignatures?: ReadonlySet<string>;
+  /** Optional route IDs to highlight if caller tracks IDs directly. */
+  highlightedIds?: ReadonlySet<string>;
 }
 
 export function RouteList({
@@ -18,6 +27,11 @@ export function RouteList({
   lang,
   selectedRouteId,
   onSelectRoute,
+  weatherNotice = null,
+  onDismissWeatherNotice,
+  onEnableRainDelays,
+  highlightedSignatures,
+  highlightedIds,
 }: RouteListProps) {
   const { t } = useTranslation();
 
@@ -81,6 +95,17 @@ export function RouteList({
         </div>
       )}
 
+      {/* Compact inline weather update strip above route count (no See options button) */}
+      <AnimatePresence initial={false}>
+        {weatherNotice && (
+          <WeatherNoticeBanner
+            notice={weatherNotice}
+            onDismiss={onDismissWeatherNotice}
+            onEnableRainDelays={onEnableRainDelays}
+          />
+        )}
+      </AnimatePresence>
+
       {/* Route count header */}
       <div className="flex items-center justify-between">
         <h2 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
@@ -113,15 +138,22 @@ export function RouteList({
             </div>
 
             <div className="flex flex-col gap-2">
-              {tierRoutes.map((route) => (
-                <RouteCard
-                  key={route.id}
-                  route={route}
-                  lang={lang}
-                  selected={selectedRouteId === route.id}
-                  onSelect={onSelectRoute}
-                />
-              ))}
+              {tierRoutes.map((route) => {
+                const isHighlighted = Boolean(
+                  highlightedIds?.has(route.id) ||
+                    highlightedSignatures?.has(signatureOfLegs(route.legs)),
+                );
+                return (
+                  <RouteCard
+                    key={route.id}
+                    route={route}
+                    lang={lang}
+                    selected={selectedRouteId === route.id}
+                    highlighted={isHighlighted}
+                    onSelect={onSelectRoute}
+                  />
+                );
+              })}
             </div>
           </section>
         );

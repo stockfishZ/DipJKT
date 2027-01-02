@@ -20,6 +20,8 @@ export interface RouteCardProps {
   route: RouteOption;
   lang: Lang;
   selected?: boolean;
+  /** Brief static highlight when a route moved up or became #1 after a weather update. */
+  highlighted?: boolean;
   onSelect: (route: RouteOption) => void;
 }
 
@@ -27,6 +29,7 @@ export const RouteCard = memo(function RouteCard({
   route,
   lang,
   selected = false,
+  highlighted = false,
   onSelect,
 }: RouteCardProps) {
   const { t } = useTranslation();
@@ -96,10 +99,12 @@ export const RouteCard = memo(function RouteCard({
       whileHover={{ y: -2 }}
       whileTap={{ y: 0, scale: 0.985 }}
       transition={{ duration: 0.15, ease: [0.2, 0.8, 0.2, 1] }}
-      className={`group w-full rounded-[12px] border p-3.5 text-left transition-colors duration-150 ${
+      className={`group w-full rounded-[12px] border p-3.5 text-left transition-[color,background-color,border-color,box-shadow] duration-700 ${
         selected
           ? 'border-accent bg-[#f0f4f7] ring-1 ring-accent/25'
-          : 'border-line bg-card hover:border-line-strong'
+          : highlighted
+            ? 'border-accent/45 bg-[#f2f6f9] ring-1 ring-accent/45'
+            : 'border-line bg-card hover:border-line-strong'
       }`}
     >
       {/* Row 1: Hero Time & Price (Plus Jakarta Sans tabular-nums) */}
@@ -184,9 +189,13 @@ export const RouteCard = memo(function RouteCard({
             <span className="inline-flex items-center gap-1 rounded-full bg-[#e6eef3] px-2 py-0.5 leading-tight text-[#1d4058]">
               <CloudRain className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>
-                {dipml.liveWeatherUsed
-                  ? t('dipml.badges.liveRain')
-                  : t('dipml.badges.rainAdj')}
+                {dipml.rainSource === 'user_vote'
+                  ? t('dipml.badges.userRain')
+                  : dipml.rainSource === 'community_quorum'
+                    ? t('dipml.badges.communityRain')
+                    : dipml.liveWeatherUsed
+                      ? t('dipml.badges.liveRain')
+                      : t('dipml.badges.rainAdj')}
               </span>
             </span>
           )}

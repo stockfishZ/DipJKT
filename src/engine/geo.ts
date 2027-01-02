@@ -228,7 +228,7 @@ export function formatDistanceShort(meters: number): string {
 /** Estimate Jakarta walking duration range (minutes). */
 export function estimateWalkMinutes(
   distanceMeters: number,
-  options?: { heavyBags?: boolean; raining?: boolean },
+  options?: { heavyBags?: boolean; raining?: boolean; heavyRain?: boolean },
 ): [number, number] {
   if (distanceMeters <= 15) return [0, 1];
   const roadMeters = distanceMeters * 1.18;
@@ -238,7 +238,7 @@ export function estimateWalkMinutes(
     fastMpm *= 0.78;
     slowMpm *= 0.72;
   }
-  if (options?.raining) {
+  if (options?.raining || options?.heavyRain) {
     fastMpm *= 0.88;
     slowMpm *= 0.82;
   }
@@ -275,22 +275,33 @@ export function estimateOjolMoto(
 /** Estimate GoCar / GrabCar distance-based time & fare range. */
 export function estimateOjolCar(
   straightMeters: number,
-  options?: { raining?: boolean; afterHours?: boolean },
+  options?: {
+    raining?: boolean;
+    lightRain?: boolean;
+    heavyRain?: boolean;
+    afterHours?: boolean;
+  },
 ): { distanceMeters: number; durationMin: [number, number]; fareIdr: [number, number] } {
   const roadMeters = Math.max(400, Math.round(straightMeters * 1.36));
   const km = roadMeters / 1000;
 
+  const isHeavy =
+    Boolean(options?.heavyRain) || (Boolean(options?.raining) && !options?.lightRain);
+  const isLight = !isHeavy && (Boolean(options?.lightRain) || Boolean(options?.raining));
+
   const extraKm = Math.max(0, km - 3.5);
-  const surgeMult = options?.raining ? 1.25 : 1.0;
+  const surgeMult = isHeavy ? 1.25 : isLight ? 1.12 : 1.0;
   const lowFare = roundTo500((16000 + extraKm * 4300) * surgeMult);
   const highFare = roundTo500(
     (22000 + extraKm * 6200 + (options?.afterHours ? 5000 : 0)) * surgeMult,
   );
 
-  const pickupLow = options?.raining ? 6 : 4;
-  const pickupHigh = options?.raining ? 12 : options?.afterHours ? 9 : 8;
-  const rideLow = Math.max(3, Math.round((km / (options?.raining ? 18 : 24)) * 60));
-  const rideHigh = Math.max(rideLow + 3, Math.round((km / (options?.raining ? 11 : 14)) * 60));
+  const pickupLow = isHeavy ? 6 : isLight ? 5 : 4;
+  const pickupHigh = isHeavy ? 12 : isLight ? 10 : options?.afterHours ? 9 : 8;
+  const rideLowSpd = isHeavy ? 18 : isLight ? 21 : 24;
+  const rideHighSpd = isHeavy ? 11 : isLight ? 12.5 : 14;
+  const rideLow = Math.max(3, Math.round((km / rideLowSpd) * 60));
+  const rideHigh = Math.max(rideLow + 3, Math.round((km / rideHighSpd) * 60));
 
   return {
     distanceMeters: roadMeters,

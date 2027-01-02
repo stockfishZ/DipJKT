@@ -756,6 +756,7 @@ async fn context_fallback_and_dipml_route_fields() {
             }),
             regions: None,
             kecamatan_weather: None,
+            community_weather: None,
             alerts: None,
             errors: None,
         })
@@ -899,6 +900,7 @@ async fn split_weather_regions_and_alerts_enrich_routes_via_cache() {
             floods: None,
             regions: Some(regions),
             kecamatan_weather: None,
+            community_weather: None,
             alerts: Some(vec![WeatherAlert {
                 id: "cap-test".to_string(),
                 title: "Storm".to_string(),
@@ -1011,6 +1013,7 @@ async fn context_query_reuses_kecamatan_cache_and_route_uses_exact_weather() {
             floods: None,
             regions: Some(regions),
             kecamatan_weather: Some(kec_weather),
+            community_weather: None,
             alerts: Some(vec![WeatherAlert {
                 id: "cap-mixed".to_string(),
                 title: "Storm".to_string(),
@@ -1132,6 +1135,7 @@ async fn live_rain_api_picks_ojol_car_over_moto_on_sman49_to_ancol() {
             floods: None,
             regions: Some(regions),
             kecamatan_weather: Some(kec_weather),
+            community_weather: None,
             alerts: Some(vec![WeatherAlert {
                 id: "cap-jagakarsa-thunderstorm".to_string(),
                 title: "Thunderstorm".to_string(),
@@ -1188,4 +1192,804 @@ async fn live_rain_api_picks_ojol_car_over_moto_on_sman49_to_ancol() {
             r["id"], r["violations"]
         );
     }
+}
+
+async fn send_json_with_headers(
+    app: axum::Router,
+    method: Method,
+    uri: &str,
+    body: Option<String>,
+    extra_headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for &(name, value) in extra_headers {
+        builder = builder.header(name, value);
+    }
+    let req_body = match body {
+        Some(raw) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(raw)
+        }
+        None => Body::empty(),
+    };
+    let req = builder.body(req_body).expect("build request");
+    let res = app.oneshot(req).await.expect("oneshot response");
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res
+        .into_body()
+        .collect()
+        .await
+        .expect("collect body")
+        .to_bytes();
+    let val: Value = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        panic!(
+            "expected JSON response for {uri}, got error {e}: {}",
+            String::from_utf8_lossy(&bytes)
+        )
+    });
+    (status, headers, val)
+}
+
+#[tokio::test]
+async fn weather_votes_validation_upsert_withdraw_quorum_and_cache_invalidation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, _) = test_state(&dir.path().join("votes.db"), None);
+    let app = build_app(state.clone());
+
+    // 1. Reject Bogor / unknown / island / short token
+    for (payload, expected_status, expected_code) in [
+        (
+            json!({
+                "kecamatanId": "bogor-cibinong",
+                "accurate": false,
+                "reportedCondition": "heavy_rain",
+                "voterToken": "token-alpha-000001"
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "outOfJakarta",
+        ),
+        (
+            json!({
+                "kecamatanId": "seribu-utara",
+                "accurate": false,
+                "reportedCondition": "dry",
+                "voterToken": "token-alpha-000001"
+            }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "outOfJakarta",
+        ),
+        (
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "dry",
+                "voterToken": "short"
+            }),
+            StatusCode::BAD_REQUEST,
+            "invalidVoterToken",
+        ),
+        (
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "voterToken": "token-alpha-000001"
+            }),
+            StatusCode::BAD_REQUEST,
+            "missingReportedCondition",
+        ),
+    ] {
+        let (status, _, body) = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/weather-votes",
+            Some(payload.to_string()),
+        )
+        .await;
+        assert_eq!(status, expected_status, "payload={payload}");
+        assert_eq!(body["code"], expected_code);
+    }
+
+    // 2. Vote 1 & re-vote upsert replaces instead of stacking (quorum NOT met at 1 or 2)
+    let (status, _, v1) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "dry",
+                "predictedCondition": "Cloudy",
+                "voterToken": "token-voter-000001"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v1["saved"], true);
+    assert_eq!(v1["kecamatanName"], "Jagakarsa");
+    assert_eq!(v1["consensus"]["totalVotes"], 1);
+    assert_eq!(v1["consensus"]["quorumMet"], false);
+
+    let (status, _, v1_upsert) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "heavy_rain",
+                "voterToken": "token-voter-000001"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v1_upsert["consensus"]["totalVotes"], 1);
+    assert_eq!(v1_upsert["consensus"]["counts"]["dry"], 0);
+    assert_eq!(v1_upsert["consensus"]["counts"]["heavyRain"], 1);
+
+    let (_, _, v2) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "heavy_rain",
+                "voterToken": "token-voter-000002"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(v2["consensus"]["totalVotes"], 2);
+    assert_eq!(v2["consensus"]["quorumMet"], false);
+
+    // Populate /api/context cache with 2 votes first, then verify 3rd vote invalidates immediately!
+    let (status, _, ctx_before) = send_json(app.clone(), Method::GET, "/api/context", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ctx_before["communityWeather"]["jaksel-jagakarsa"]["totalVotes"],
+        2
+    );
+    assert_eq!(
+        ctx_before["communityWeather"]["jaksel-jagakarsa"]["quorumMet"],
+        false
+    );
+    assert!(state.weather_votes.snapshot_is_cached());
+
+    // 3rd agreeing vote reaches quorum (3/3 = 100%) and invalidates the 45s cache immediately
+    let (status, _, v3) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "heavy_rain",
+                "voterToken": "token-voter-000003"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v3["consensus"]["totalVotes"], 3);
+    assert_eq!(v3["consensus"]["quorumMet"], true);
+    assert_eq!(v3["consensus"]["overrideApplied"], true);
+    assert!(!state.weather_votes.snapshot_is_cached());
+
+    let (status, _, ctx_after) = send_json(app.clone(), Method::GET, "/api/context", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ctx_after["communityWeather"]["jaksel-jagakarsa"]["quorumMet"],
+        true
+    );
+
+    // 4th + 5th disagreeing votes (3/5 = 60% still meets quorum; 6th disagreeing = 3/6 = 50% breaks quorum)
+    let (_, _, v4) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "dry",
+                "voterToken": "token-voter-000004"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(v4["consensus"]["quorumMet"], true);
+
+    let (_, _, v5) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "light_rain",
+                "voterToken": "token-voter-000005"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(v5["consensus"]["totalVotes"], 5);
+    assert_eq!(v5["consensus"]["quorumMet"], true);
+
+    let (_, _, v6) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "dry",
+                "voterToken": "token-voter-000006"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(v6["consensus"]["totalVotes"], 6);
+    assert_eq!(v6["consensus"]["quorumMet"], false);
+
+    // Withdraw (Undo) removes voter-000006 -> back to 3/5 = 60% quorum, omits vote fields
+    let (status, _, vw) = send_json(
+        app,
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "voterToken": "token-voter-000006",
+                "withdraw": true
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(vw["saved"], false);
+    assert!(vw.get("accurate").is_none());
+    assert!(vw.get("reportedCondition").is_none());
+    assert!(vw.get("expiresAt").is_none());
+    assert_eq!(vw["consensus"]["totalVotes"], 5);
+    assert_eq!(vw["consensus"]["quorumMet"], true);
+}
+
+#[tokio::test]
+async fn weather_votes_rate_limits_voter_districts_and_ip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, _) = test_state(&dir.path().join("limits.db"), None);
+    let app = build_app(state);
+
+    // 1. Distinct district cap: 4th distinct kecamatan for same voter -> 429 tooManyDistricts
+    for kec in ["jaksel-jagakarsa", "jaksel-cilandak", "jaksel-tebet"] {
+        let (status, _, _) = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/weather-votes",
+            Some(
+                json!({
+                    "kecamatanId": kec,
+                    "accurate": false,
+                    "reportedCondition": "light_rain",
+                    "voterToken": "rate-limit-voter-01"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, _, err_dist) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jakpus-menteng",
+                "accurate": false,
+                "reportedCondition": "light_rain",
+                "voterToken": "rate-limit-voter-01"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(err_dist["code"], "tooManyDistricts");
+
+    // 2. Per-voter total cap: 3 more votes on already-used district reach 6 total; 7th -> 429
+    for _ in 0..3 {
+        let (status, _, _) = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/weather-votes",
+            Some(
+                json!({
+                    "kecamatanId": "jaksel-tebet",
+                    "accurate": false,
+                    "reportedCondition": "dry",
+                    "voterToken": "rate-limit-voter-01"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, _, err_voter) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-tebet",
+                "accurate": false,
+                "reportedCondition": "heavy_rain",
+                "voterToken": "rate-limit-voter-01"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(err_voter["code"], "rateLimitExceeded");
+
+    // 3. Per-IP cap: 20 votes from distinct tokens sharing x-forwarded-for succeed; 21st -> 429
+    for i in 0..20 {
+        let (status, _, _) = send_json_with_headers(
+            app.clone(),
+            Method::POST,
+            "/api/weather-votes",
+            Some(
+                json!({
+                    "kecamatanId": "jakpus-kemayoran",
+                    "accurate": false,
+                    "reportedCondition": "dry",
+                    "voterToken": format!("ip-cap-voter-{i:06}")
+                })
+                .to_string(),
+            ),
+            &[("x-forwarded-for", "203.0.113.42, 10.0.0.1")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "ip request {i}");
+    }
+    let (status, _, err_ip) = send_json_with_headers(
+        app,
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jakpus-kemayoran",
+                "accurate": false,
+                "reportedCondition": "dry",
+                "voterToken": "ip-cap-voter-000099"
+            })
+            .to_string(),
+        ),
+        &[("x-forwarded-for", "203.0.113.42")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(err_ip["code"], "rateLimitExceeded");
+}
+
+#[tokio::test]
+async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_floods() {
+    use dipjkt_backend::models::{
+        FloodSeverity, FloodZone, JakartaRegionId, LiveContext, LiveContextSource, RegionWeather,
+        WeatherAlert, WeatherAlertSeverity, WEATHER_VOTE_TTL_MS,
+    };
+    use dipjkt_backend::router::{iso_utc_from_unix_ms, now_unix_ms};
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, places) = test_state(&dir.path().join("override_route.db"), None);
+    let ancol = place_endpoint(&places, "place-ancol");
+
+    // Seed dry BMKG regions + dry Jagakarsa + active flood zone + active storm alert
+    let mut regions = BTreeMap::new();
+    for id in JakartaRegionId::ALL {
+        let (lat, lng) = id.lat_lng();
+        regions.insert(
+            id,
+            RegionWeather {
+                id,
+                area_name: id.area_name().to_string(),
+                lat,
+                lng,
+                condition: "Partly Cloudy".to_string(),
+                weather_code: Some(2),
+                temp_c: Some(30.0),
+                humidity_pct: Some(70.0),
+                is_raining: false,
+                is_heavy_rain: false,
+                observed_at: Some("2027-01-02 16:00:00".to_string()),
+                slots: None,
+                kecamatan_id: None,
+                kecamatan_name: None,
+                kota: Some(id),
+                adm4: None,
+            },
+        );
+    }
+    let mut kec_weather = BTreeMap::new();
+    kec_weather.insert(
+        "jaksel-jagakarsa".to_string(),
+        RegionWeather {
+            id: JakartaRegionId::Selatan,
+            area_name: "Jagakarsa".to_string(),
+            lat: -6.32537,
+            lng: 106.81925,
+            condition: "Light Rain".to_string(),
+            weather_code: Some(61),
+            temp_c: Some(27.0),
+            humidity_pct: Some(88.0),
+            is_raining: true,
+            is_heavy_rain: false,
+            observed_at: Some("2027-01-02 16:00:00".to_string()),
+            slots: None,
+            kecamatan_id: Some("jaksel-jagakarsa".to_string()),
+            kecamatan_name: Some("Jagakarsa".to_string()),
+            kota: Some(JakartaRegionId::Selatan),
+            adm4: Some("31.74.09.1001".to_string()),
+        },
+    );
+    state
+        .live_context
+        .set_cached(LiveContext {
+            source: LiveContextSource::Backend,
+            fetched_at: Some("2027-01-02T09:00:00Z".to_string()),
+            weather: None,
+            floods: None,
+            regions: Some(regions),
+            kecamatan_weather: Some(kec_weather),
+            community_weather: None,
+            alerts: Some(vec![WeatherAlert {
+                id: "cap-jgk".to_string(),
+                title: "Storm".to_string(),
+                severity: WeatherAlertSeverity::Moderate,
+                event: "Hujan Lebat".to_string(),
+                kecamatan: vec!["JAGAKARSA".to_string()],
+                primary_kecamatan: Some(vec!["JAGAKARSA".to_string()]),
+                spread_kecamatan: None,
+                affected_kota: Some(vec![JakartaRegionId::Selatan]),
+                expires_at: None,
+                polygons: None,
+            }]),
+            errors: None,
+        })
+        .await;
+
+    let app = build_app(state);
+    let now_ms = now_unix_ms();
+    let voted_at = iso_utc_from_unix_ms(now_ms - 60_000);
+    let expires_at = iso_utc_from_unix_ms(now_ms + WEATHER_VOTE_TTL_MS);
+
+    // 1. Validate > 5 weatherOverrides -> 400; non-DKI -> 422
+    let mut six_overrides = serde_json::Map::new();
+    for id in [
+        "jaksel-jagakarsa",
+        "jaksel-cilandak",
+        "jaksel-tebet",
+        "jakpus-menteng",
+        "jakpus-gambir",
+        "jakpus-kemayoran",
+    ] {
+        six_overrides.insert(
+            id.to_string(),
+            json!({
+                "kecamatanId": id,
+                "condition": "dry",
+                "source": "user_vote",
+                "votedAt": voted_at,
+                "expiresAt": expires_at
+            }),
+        );
+    }
+    let (status, _, err_six) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": ancol,
+                "preferences": default_prefs(),
+                "conditions": [],
+                "weatherOverrides": six_overrides
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err_six["code"], "tooManyWeatherOverrides");
+
+    // 2. Submit 3 agreeing votes for heavy_rain in Jagakarsa -> community_quorum auto-injects on live hour
+    for i in 1..=3 {
+        let (st, _, _) = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/weather-votes",
+            Some(
+                json!({
+                    "kecamatanId": "jaksel-jagakarsa",
+                    "accurate": false,
+                    "reportedCondition": "heavy_rain",
+                    "voterToken": format!("quorum-voter-0000{i}")
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    // Wait: remove CAP alert expectation for pure rain label test by checking a route without BMKG alert override first
+    let (status, _, quorum_body) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": ancol,
+                "preferences": default_prefs(),
+                "conditions": []
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let q_car = quorum_body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("car option");
+    assert_eq!(
+        q_car["legs"][0]["dipml"]["weatherSource"],
+        "community_quorum"
+    );
+    assert_eq!(q_car["legs"][0]["dipml"]["legHeavyRain"], true);
+    assert!(q_car["legs"][0]["dipml"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n.as_str().is_some_and(|s| s.contains("Community"))));
+
+    // 3. Custom departureHour ignores community_quorum & user_vote (falls back to BMKG!)
+    let (status, _, future_body) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": ancol,
+                "preferences": default_prefs(),
+                "conditions": [],
+                "departureHour": 10,
+                "weatherOverrides": {
+                    "jaksel-jagakarsa": {
+                        "kecamatanId": "jaksel-jagakarsa",
+                        "condition": "dry",
+                        "source": "user_vote",
+                        "votedAt": voted_at,
+                        "expiresAt": expires_at
+                    }
+                }
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let f_car = future_body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("car option");
+    assert_eq!(f_car["legs"][0]["dipml"]["weatherSource"], "bmkg");
+    assert_eq!(f_car["legs"][0]["dipml"]["legRaining"], true);
+    assert_eq!(f_car["legs"][0]["dipml"]["legHeavyRain"], false);
+
+    // 4. user_vote: "dry" beats community_quorum heavy_rain AND NEVER clears floodZones or BMKG stormAlert!
+    let flood = FloodZone {
+        id: "f-jgk".to_string(),
+        name: "Jagakarsa Flood".to_string(),
+        severity: FloodSeverity::Moderate,
+        lat: -6.32474,
+        lng: 106.81981,
+        radius_km: 1.0,
+        polygon: None,
+    };
+    let (status, _, dry_body) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": ancol,
+                "preferences": default_prefs(),
+                "conditions": [],
+                "useLiveContext": false,
+                "floodZones": [flood],
+                "weatherOverrides": {
+                    "jaksel-jagakarsa": {
+                        "kecamatanId": "jaksel-jagakarsa",
+                        "condition": "dry",
+                        "source": "user_vote",
+                        "votedAt": voted_at,
+                        "expiresAt": expires_at
+                    }
+                },
+                "alerts": [{
+                    "id": "cap-jgk",
+                    "title": "Storm",
+                    "severity": "moderate",
+                    "event": "Hujan Lebat",
+                    "kecamatan": ["JAGAKARSA"],
+                    "expiresAt": null
+                }]
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let d_car = dry_body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("car option");
+    assert_eq!(d_car["legs"][0]["dipml"]["weatherSource"], "user_vote");
+    assert_eq!(d_car["legs"][0]["dipml"]["legRaining"], false);
+    assert_eq!(d_car["legs"][0]["dipml"]["floodSeverity"], "moderate");
+    assert_eq!(
+        d_car["legs"][0]["dipml"]["stormAlert"],
+        "Hujan Lebat (JAGAKARSA)"
+    );
+
+    // 5. Explicit user_vote heavy_rain with useLiveContext=false sets source-aware "Rain (you)" label (never BMKG!)
+    let (status, _, you_rain_body) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": ancol,
+                "preferences": default_prefs(),
+                "conditions": [],
+                "useLiveContext": false,
+                "weatherOverrides": {
+                    "jaksel-jagakarsa": {
+                        "kecamatanId": "jaksel-jagakarsa",
+                        "condition": "heavy_rain",
+                        "source": "user_vote",
+                        "votedAt": voted_at,
+                        "expiresAt": expires_at
+                    }
+                }
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let y_car = you_rain_body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "route-ojol-car-direct")
+        .expect("car option");
+    assert_eq!(y_car["legs"][0]["dipml"]["weatherSource"], "user_vote");
+    assert_eq!(y_car["dipml"]["rainSource"], "user_vote");
+    assert_eq!(y_car["dipml"]["liveWeatherUsed"], false);
+    assert!(
+        y_car["dipml"]["highlights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h.as_str().is_some_and(|s| s.contains("Rain (you)"))),
+        "expected Rain (you) highlight: {:?}",
+        y_car["dipml"]["highlights"]
+    );
+    assert!(
+        !y_car["dipml"]["highlights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h.as_str().is_some_and(|s| s.contains("BMKG"))),
+        "user_vote must not be mislabeled BMKG: {:?}",
+        y_car["dipml"]["highlights"]
+    );
+
+    // Short trip inside Jagakarsa guarantees route-ojol-moto-direct is returned alongside car/transit
+    let (status, _, short_moto_body) = send_json(
+        app,
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": { "label": "Cilandak", "coord": [106.8090, -6.2920] },
+                "preferences": default_prefs(),
+                "conditions": [],
+                "useLiveContext": false,
+                "weatherOverrides": {
+                    "jaksel-jagakarsa": {
+                        "kecamatanId": "jaksel-jagakarsa",
+                        "condition": "heavy_rain",
+                        "source": "user_vote",
+                        "votedAt": voted_at,
+                        "expiresAt": expires_at
+                    }
+                }
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let y_moto = short_moto_body["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["legs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["mode"] == "ojol_moto")
+        })
+        .expect("short trip includes an ojol_moto option");
+    assert_eq!(y_moto["legs"][0]["dipml"]["weatherSource"], "user_vote");
+    let cc = y_moto["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["rule"] == "conditionConflict")
+        .expect("conditionConflict violation");
+    assert!(
+        cc["summary"]["en"].as_str().unwrap().contains("Rain (you)"),
+        "unexpected en violation: {}",
+        cc["summary"]["en"]
+    );
+    assert!(
+        cc["summary"]["id"]
+            .as_str()
+            .unwrap()
+            .contains("Hujan (kamu)"),
+        "unexpected id violation: {}",
+        cc["summary"]["id"]
+    );
+    assert!(
+        !cc["summary"]["en"].as_str().unwrap().contains("BMKG"),
+        "user_vote must not be mislabeled BMKG: {}",
+        cc["summary"]["en"]
+    );
 }

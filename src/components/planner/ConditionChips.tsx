@@ -1,13 +1,12 @@
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { Briefcase, CloudRain, Info, Users, Zap } from 'lucide-react';
+import { Briefcase, Info, Users, Zap } from 'lucide-react';
 import type { ConditionId } from '../../types';
 
 const CONDITIONS: {
   id: ConditionId;
-  Icon: typeof CloudRain;
+  Icon: typeof Briefcase;
 }[] = [
-  { id: 'raining', Icon: CloudRain },
   { id: 'heavyBags', Icon: Briefcase },
   { id: 'inHurry', Icon: Zap },
   { id: 'avoidCrowds', Icon: Users },

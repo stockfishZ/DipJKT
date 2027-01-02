@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::data::{KecamatanData, TransitNetwork};
 use crate::dipml::{
-    build_dipml_context_with_kecamatan, DipmlContext, DipmlTraffic, RainTier, CFD_ADDED_MINUTES_TJ,
+    build_dipml_context_with_kecamatan, resolve_leg_rain_tier, DipmlContext, DipmlTraffic,
+    RainTier, CFD_ADDED_MINUTES_TJ,
 };
 use crate::geo::{
     build_ojol_deep_links, estimate_ojol_car, estimate_ojol_moto, estimate_walk_minutes,
@@ -17,7 +18,7 @@ use crate::geo::{
 use crate::models::{
     ConditionId, Coord, DipmlLegInfo, LocalizedText, Preferences, RouteLeg, RouteOption,
     RouteRequest, RouteResponse, RouteTag, RouteTier, RuleKey, RuleSeverity, RuleViolation,
-    TransitLine, TransitMode, ENGINE_ID,
+    TransitLine, TransitMode, WeatherSource, ENGINE_ID,
 };
 
 const INTERCHANGE_TRANSFER_RADIUS_M: f64 = 520.0;
@@ -96,13 +97,18 @@ pub fn current_jakarta_hour_fractional() -> f64 {
     (secs_of_day as f64) / 3600.0
 }
 
-/// Current UTC timestamp formatted as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`) without external crates.
-pub fn now_iso_utc() -> String {
+/// Current UTC Unix epoch timestamp in milliseconds.
+pub fn now_unix_ms() -> i64 {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let total_secs = dur.as_secs() as i64;
-    let millis = dur.subsec_millis();
+    i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Format a UTC Unix epoch millisecond timestamp as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`).
+pub fn iso_utc_from_unix_ms(unix_ms: i64) -> String {
+    let total_secs = unix_ms.div_euclid(1000);
+    let millis = unix_ms.rem_euclid(1000) as u32;
     let days = total_secs.div_euclid(86_400);
     let secs_of_day = total_secs.rem_euclid(86_400);
     let hour = secs_of_day / 3600;
@@ -110,6 +116,111 @@ pub fn now_iso_utc() -> String {
     let second = secs_of_day % 60;
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+/// Current UTC timestamp formatted as ISO-8601 (`YYYY-MM-DDTHH:MM:SS.sssZ`) without external crates.
+pub fn now_iso_utc() -> String {
+    iso_utc_from_unix_ms(now_unix_ms())
+}
+
+/// Parse an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS[.fff](Z|+HH:MM|-HH:MM)`) to epoch ms.
+pub fn parse_iso_utc_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 20 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let minute: i64 = s.get(14..16)?.parse().ok()?;
+    let second: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let rest = s.get(19..)?;
+    let (frac_ms, tz_part) = if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits_end = after_dot
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after_dot.len());
+        if digits_end == 0 {
+            return None;
+        }
+        let frac_str = &after_dot[..digits_end];
+        let mut ms_val: i64 = 0;
+        let mut place: i64 = 100;
+        for ch in frac_str.chars().take(3) {
+            ms_val += (ch as i64 - b'0' as i64) * place;
+            place /= 10;
+        }
+        (ms_val, &after_dot[digits_end..])
+    } else {
+        (0, rest)
+    };
+
+    let tz_offset_secs: i64 = if tz_part == "Z" || tz_part == "z" {
+        0
+    } else if tz_part.len() == 6
+        && (tz_part.starts_with('+') || tz_part.starts_with('-'))
+        && tz_part.as_bytes()[3] == b':'
+    {
+        let sign: i64 = if tz_part.starts_with('+') { 1 } else { -1 };
+        let oh: i64 = tz_part.get(1..3)?.parse().ok()?;
+        let om: i64 = tz_part.get(4..6)?.parse().ok()?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+
+    let days = days_from_civil(year, month, day)?;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?
+        .checked_sub(tz_offset_secs)?;
+    secs.checked_mul(1000)?.checked_add(frac_ms)
+}
+
+/// Howard Hinnant's inverse Gregorian calendar conversion to Unix day count.
+fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
+    let max_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if d < 1 || d > max_day {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64; // [0, 399]
+    let m_u64 = m as u64;
+    let doy = (153 * (if m_u64 > 2 { m_u64 - 3 } else { m_u64 + 9 }) + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    Some(era * 146_097 + (doe as i64) - 719_468)
 }
 
 /// Howard Hinnant's Gregorian calendar conversion from Unix day count.
@@ -467,19 +578,29 @@ fn build_ojol_estimate_with_dipml(
             )
         }
         AccessKind::OjolCar => {
-            // Use dry ride speed as DipML base to avoid double-counting rain slowdown while keeping rain fare surge + pickup wait.
+            // Respect live/voted rain tier for fare surge & pickup wait while using dry ride speed
+            // as DipML base to avoid double-counting rain slowdown.
+            let seg_rain_tier = if raining {
+                RainTier::Heavy
+            } else {
+                resolve_leg_rain_tier(&[from_coord, to_coord], dipml_ctx)
+            };
+            let car_raining = seg_rain_tier != RainTier::None;
+            let car_heavy = seg_rain_tier == RainTier::Heavy;
             let est_fare = estimate_ojol_car(
                 straight_meters,
                 OjolCarOptions {
-                    raining,
+                    raining: car_raining,
+                    heavy_rain: car_heavy,
                     after_hours,
                 },
             );
-            let est_dry = if raining {
+            let est_dry = if car_raining {
                 estimate_ojol_car(
                     straight_meters,
                     OjolCarOptions {
                         raining: false,
+                        heavy_rain: false,
                         after_hours,
                     },
                 )
@@ -488,8 +609,20 @@ fn build_ojol_estimate_with_dipml(
             };
             let dry_p_low: u32 = 4;
             let dry_p_high: u32 = if after_hours { 9 } else { 8 };
-            let p_low: u32 = if raining { 6 } else { dry_p_low };
-            let p_high: u32 = if raining { 12 } else { dry_p_high };
+            let p_low: u32 = if car_heavy {
+                6
+            } else if car_raining {
+                5
+            } else {
+                dry_p_low
+            };
+            let p_high: u32 = if car_heavy {
+                12
+            } else if car_raining {
+                10
+            } else {
+                dry_p_high
+            };
             let r_low = est_dry.duration_min[0].saturating_sub(dry_p_low).max(1);
             let r_high = est_dry.duration_min[1]
                 .saturating_sub(dry_p_high)
@@ -601,6 +734,11 @@ fn build_access_options(
             .into_iter()
             .map(|(stop_idx, dist)| {
                 let dm = round_meters_u32(dist);
+                let seg_rain = if raining {
+                    RainTier::Heavy
+                } else {
+                    resolve_leg_rain_tier(&[coord, stops[stop_idx].coord], dipml_ctx)
+                };
                 AccessOption {
                     stop_idx,
                     kind: AccessKind::Walk,
@@ -609,7 +747,8 @@ fn build_access_options(
                         dm as f64,
                         WalkOptions {
                             heavy_bags,
-                            raining,
+                            raining: seg_rain != RainTier::None,
+                            heavy_rain: seg_rain == RainTier::Heavy,
                         },
                     ),
                     fare_idr: [0, 0],
@@ -1326,11 +1465,17 @@ fn materialize_legs(
                 if distance_meters >= 25 {
                     let from_stop = &stops[from_idx];
                     let to_stop = &stops[to_idx];
+                    let seg_rain = if raining {
+                        RainTier::Heavy
+                    } else {
+                        resolve_leg_rain_tier(&[from_stop.coord, to_stop.coord], dipml_ctx)
+                    };
                     let walk_dur = estimate_walk_minutes(
                         distance_meters as f64,
                         WalkOptions {
                             heavy_bags,
-                            raining,
+                            raining: seg_rain != RainTier::None,
+                            heavy_rain: seg_rain == RainTier::Heavy,
                         },
                     );
                     let walk_dipml = dipml.evaluate_leg_dipml(
@@ -1660,6 +1805,25 @@ fn evaluate_candidate(
     let live_route_heavy =
         !manual_raining && (legs.iter().any(|l| leg_live_heavy(l, dipml_ctx)) || coarse_live_heavy);
 
+    let live_moto_source = legs
+        .iter()
+        .filter(|l| l.mode == TransitMode::OjolMoto && leg_live_wet(l, dipml_ctx))
+        .filter_map(|l| l.dipml.as_ref().and_then(|d| d.weather_source))
+        .max_by_key(|src| match src {
+            WeatherSource::UserVote => 3u8,
+            WeatherSource::CommunityQuorum => 2,
+            WeatherSource::Bmkg => 1,
+        });
+    let live_mikro_source = legs
+        .iter()
+        .filter(|l| l.mode == TransitMode::Mikrotrans && leg_live_wet(l, dipml_ctx))
+        .filter_map(|l| l.dipml.as_ref().and_then(|d| d.weather_source))
+        .max_by_key(|src| match src {
+            WeatherSource::UserVote => 3u8,
+            WeatherSource::CommunityQuorum => 2,
+            WeatherSource::Bmkg => 1,
+        });
+
     if manual_raining {
         if uses_moto {
             violations.push(RuleViolation {
@@ -1693,10 +1857,20 @@ fn evaluate_candidate(
                     "Ojol motor melewati peringatan badai aktif",
                 )
             } else {
-                LocalizedText::new(
-                    "Motorcycle ojol exposed to live BMKG rain on this route",
-                    "Ojol motor berisiko kehujanan (BMKG) di rute ini",
-                )
+                match live_moto_source {
+                    Some(WeatherSource::UserVote) => LocalizedText::new(
+                        "Motorcycle ojol exposed — Rain (you)",
+                        "Ojol motor berisiko kehujanan — Hujan (kamu)",
+                    ),
+                    Some(WeatherSource::CommunityQuorum) => LocalizedText::new(
+                        "Motorcycle ojol exposed — Community rain report",
+                        "Ojol motor berisiko kehujanan — Laporan hujan warga",
+                    ),
+                    _ => LocalizedText::new(
+                        "Motorcycle ojol exposed to live BMKG rain on this route",
+                        "Ojol motor berisiko kehujanan (BMKG) di rute ini",
+                    ),
+                }
             },
         });
     } else if live_mikro_exposed {
@@ -1704,10 +1878,20 @@ fn evaluate_candidate(
             rule: RuleKey::ConditionConflict,
             severity: RuleSeverity::Soft,
             delta_value: None,
-            summary: LocalizedText::new(
-                "Open-air curb wait for Mikrotrans in live rain",
-                "Menunggu Mikrotrans di pinggir jalan saat hujan (BMKG)",
-            ),
+            summary: match live_mikro_source {
+                Some(WeatherSource::UserVote) => LocalizedText::new(
+                    "Open-air curb wait for Mikrotrans — Rain (you)",
+                    "Menunggu Mikrotrans di pinggir jalan — Hujan (kamu)",
+                ),
+                Some(WeatherSource::CommunityQuorum) => LocalizedText::new(
+                    "Open-air curb wait for Mikrotrans — Community rain report",
+                    "Menunggu Mikrotrans di pinggir jalan — Laporan hujan warga",
+                ),
+                _ => LocalizedText::new(
+                    "Open-air curb wait for Mikrotrans in live rain",
+                    "Menunggu Mikrotrans di pinggir jalan saat hujan (BMKG)",
+                ),
+            },
         });
     }
 
@@ -1902,7 +2086,7 @@ fn build_conflict_notes(
         && !prefs.allow_ojol_car
     {
         notes.push(LocalizedText::new(
-            "Raining + In a hurry conflict: motorcycle ojol is discouraged in rain and cars are turned off, so covered rail/BRT leads with fallback time trade-offs noted.",
+            "Rain + In a hurry conflict: motorcycle ojol is discouraged in rain and cars are turned off, so covered rail/BRT leads with fallback time trade-offs noted.",
             "Konflik Hujan + Buru-buru: ojol motor dihindari saat hujan dan mobil dimatikan, jadi kereta/BRT tertutup diprioritaskan dengan selisih waktu tertulis jelas.",
         ));
     }
@@ -2132,11 +2316,20 @@ pub fn route_trip_with_dipml_and_kecamatan(
 
     // Family A: Direct walk (if under 2.8km)
     if straight_dist <= 2800 {
+        let seg_rain = if raining {
+            RainTier::Heavy
+        } else {
+            resolve_leg_rain_tier(
+                &[request.origin.coord, request.destination.coord],
+                &dipml_ctx,
+            )
+        };
         let walk_dur = estimate_walk_minutes(
             straight_dist as f64,
             WalkOptions {
                 heavy_bags,
-                raining,
+                raining: seg_rain != RainTier::None,
+                heavy_rain: seg_rain == RainTier::Heavy,
             },
         );
         let walk_dipml = dipml.evaluate_leg_dipml(
@@ -2452,8 +2645,8 @@ pub fn route_trip_with_dipml_and_kecamatan(
         })
     {
         conflict_notes.push(LocalizedText::new(
-            "Live rain or storm alert affects motorcycle routes and cars are turned off, so covered transit leads with trade-offs noted.",
-            "Hujan atau peringatan badai langsung mengenai rute ojol motor sementara mobil dimatikan, jadi transit tertutup diprioritaskan dengan selisih tertulis jelas.",
+            "Rain or storm alert affects motorcycle routes and cars are turned off, so covered transit leads with trade-offs noted.",
+            "Hujan atau peringatan badai mengenai rute ojol motor sementara mobil dimatikan, jadi transit tertutup diprioritaskan dengan selisih tertulis jelas.",
         ));
     }
     sort_routes(&mut all_routes, prioritize_conditions);
@@ -2717,6 +2910,7 @@ mod tests {
             flood_zones: None,
             regions: None,
             kecamatan_weather: None,
+            weather_overrides: None,
             alerts: None,
         }
     }
@@ -2754,7 +2948,7 @@ mod tests {
         assert!(resp
             .conflict_notes
             .iter()
-            .any(|n| n.en.contains("Raining + In a hurry")));
+            .any(|n| n.en.contains("Rain + In a hurry")));
     }
 
     #[test]
@@ -2807,6 +3001,7 @@ mod tests {
             flood_zones: None,
             regions: None,
             kecamatan_weather: None,
+            weather_overrides: None,
             alerts: None,
         };
         let resp = route_trip(&net, &req).expect("ciganjur route ok");
@@ -2942,6 +3137,7 @@ mod tests {
                 flood_zones: None,
                 regions: None,
                 kecamatan_weather: None,
+                weather_overrides: None,
                 alerts: None,
             };
             let t0 = Instant::now();
@@ -2996,6 +3192,7 @@ mod tests {
                 flood_zones: None,
                 regions: None,
                 kecamatan_weather: None,
+                weather_overrides: None,
                 alerts: None,
             };
             let t0 = Instant::now();
@@ -3057,6 +3254,7 @@ mod tests {
             flood_zones,
             regions: None,
             kecamatan_weather: None,
+            weather_overrides: None,
             alerts: None,
         };
 
@@ -3269,6 +3467,7 @@ mod tests {
             flood_zones: None,
             regions: None,
             kecamatan_weather: None,
+            weather_overrides: None,
             alerts: None,
         };
 
@@ -3502,6 +3701,7 @@ mod tests {
             flood_zones: None,
             regions: Some(regions),
             kecamatan_weather: None,
+            weather_overrides: None,
             alerts: Some(vec![storm]),
         };
 
@@ -3702,6 +3902,7 @@ mod tests {
             flood_zones: None,
             regions: Some(regions.clone()),
             kecamatan_weather: Some(kec_weather.clone()),
+            weather_overrides: None,
             alerts: Some(vec![bogor_alert]),
         };
         let resp_bogor =
@@ -3861,6 +4062,7 @@ mod tests {
             flood_zones: None,
             regions: Some(dry_regions.clone()),
             kecamatan_weather: kec_weather,
+            weather_overrides: None,
             alerts,
         };
 

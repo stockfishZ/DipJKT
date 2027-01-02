@@ -10,6 +10,9 @@ import type {
   RouteRequest,
   RouteResponse,
   TransitNetworkPayload,
+  WeatherOverride,
+  WeatherVoteRequest,
+  WeatherVoteResponse,
 } from '../types';
 
 const API_BASE = '/api';
@@ -254,6 +257,22 @@ function buildRouteRequestBody(request: RouteRequest): RouteRequest {
   if (Array.isArray(request.alerts) && request.alerts.length > 0) {
     body.alerts = request.alerts;
   }
+  if (request.weatherOverrides && Object.keys(request.weatherOverrides).length > 0) {
+    const nowMs = Date.now();
+    const validOverrides: Record<string, WeatherOverride> = {};
+    let count = 0;
+    for (const [id, ov] of Object.entries(request.weatherOverrides)) {
+      if (count >= 5) break;
+      if (!ov || typeof ov.kecamatanId !== 'string' || !ov.kecamatanId.trim()) continue;
+      const expMs = Date.parse(ov.expiresAt);
+      if (!Number.isFinite(expMs) || expMs <= nowMs) continue;
+      validOverrides[id] = ov;
+      count += 1;
+    }
+    if (count > 0) {
+      body.weatherOverrides = validOverrides;
+    }
+  }
   return body;
 }
 
@@ -286,4 +305,35 @@ export function fetchReportCount(signal?: AbortSignal): Promise<ReportCountRespo
     signal,
     timeoutMs: 3500,
   });
+}
+
+/**
+ * Submit or withdraw a per-kecamatan weather vote (`POST /api/weather-votes`).
+ * Returns `null` cleanly on offline, 404 (static GitHub Pages), non-2xx, or invalid responses
+ * so callers can degrade honestly to local-only routing.
+ */
+export async function submitWeatherVote(
+  payload: WeatherVoteRequest,
+  signal?: AbortSignal,
+): Promise<WeatherVoteResponse | null> {
+  try {
+    const res = await fetchJson<WeatherVoteResponse>('/weather-votes', {
+      method: 'POST',
+      body: payload,
+      signal,
+      timeoutMs: 5000,
+    });
+    if (
+      !res ||
+      typeof res.saved !== 'boolean' ||
+      typeof res.kecamatanId !== 'string' ||
+      !res.consensus ||
+      typeof res.consensus.kecamatanId !== 'string'
+    ) {
+      return null;
+    }
+    return res;
+  } catch {
+    return null;
+  }
 }

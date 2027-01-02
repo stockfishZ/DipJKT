@@ -1,6 +1,7 @@
 import { DIPML_TRAFFIC, type DipmlGridCell, type DipmlProfile, type DipmlZone } from '../data/dipmlTraffic';
 import {
   filterDkiKecamatanNames,
+  KECAMATAN_BY_ID,
   kotaToRegionId,
   nearestKecamatan,
 } from '../data/kecamatan';
@@ -19,6 +20,7 @@ import type {
   JakartaRegionId,
   LineTier,
   RegionWeather,
+  ReportedWeatherCondition,
   RouteLeg,
   RouteRequest,
   TrafficConfidence,
@@ -26,6 +28,8 @@ import type {
   TransitLine,
   TransitMode,
   WeatherAlert,
+  WeatherOverride,
+  WeatherSource,
 } from '../types';
 import { haversineMeters } from './geo';
 
@@ -101,6 +105,8 @@ export const DAY_SHORT_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 export type RainTier = 'none' | 'light' | 'heavy';
 
+export const MAX_WEATHER_OVERRIDES = 5;
+
 export interface DipmlContext {
   dayOfWeek: number; // 0 = Mon .. 6 = Sun (WIB)
   hour: number; // 0..23.99 (WIB)
@@ -108,11 +114,14 @@ export interface DipmlContext {
   periodIndex: number; // 0..7
   hasCustomDepartureHour: boolean;
   userRaining: boolean;
+  applyRainDelays: boolean;
   rainTier: RainTier;
+  globalLiveRainTier: RainTier;
   liveWeatherUsed: boolean;
   floodZones: FloodZone[];
   regions?: Partial<Record<JakartaRegionId, RegionWeather>>;
   kecamatanWeather?: Record<string, RegionWeather>;
+  weatherOverrides?: Record<string, WeatherOverride>;
   hasPerLocationWeather: boolean;
   alerts: WeatherAlert[];
 }
@@ -218,6 +227,62 @@ export function formatHourLabel(hour: number): string {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 }
 
+function filterActiveWeatherOverrides(
+  raw: Record<string, WeatherOverride> | undefined,
+  hasCustomDepartureHour: boolean,
+  nowMs: number,
+): Record<string, WeatherOverride> | undefined {
+  if (hasCustomDepartureHour || !raw) return undefined;
+  const out: Record<string, WeatherOverride> = {};
+  let count = 0;
+  for (const [key, ov] of Object.entries(raw)) {
+    if (count >= MAX_WEATHER_OVERRIDES) break;
+    if (!ov || typeof ov.kecamatanId !== 'string') continue;
+    const entry = KECAMATAN_BY_ID.get(ov.kecamatanId);
+    if (!entry || entry.isIsland) continue;
+    if (ov.kecamatanId !== key) continue;
+    if (ov.source !== 'user_vote' && ov.source !== 'community_quorum') continue;
+    if (
+      ov.condition !== 'dry' &&
+      ov.condition !== 'light_rain' &&
+      ov.condition !== 'heavy_rain' &&
+      ov.condition !== 'thunderstorm'
+    ) {
+      continue;
+    }
+    const expMs = Date.parse(ov.expiresAt);
+    if (!Number.isFinite(expMs) || expMs <= nowMs) continue;
+    out[key] = ov;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function weatherOverrideMeta(condition: ReportedWeatherCondition): {
+  conditionLabel: string;
+  weatherCode: number;
+  isRaining: boolean;
+  isHeavyRain: boolean;
+} {
+  switch (condition) {
+    case 'dry':
+      return { conditionLabel: 'Clear', weatherCode: 0, isRaining: false, isHeavyRain: false };
+    case 'light_rain':
+      return { conditionLabel: 'Light Rain', weatherCode: 61, isRaining: true, isHeavyRain: false };
+    case 'heavy_rain':
+      return { conditionLabel: 'Heavy Rain', weatherCode: 63, isRaining: true, isHeavyRain: true };
+    case 'thunderstorm':
+      return { conditionLabel: 'Thunderstorm', weatherCode: 95, isRaining: true, isHeavyRain: true };
+  }
+}
+
+function sourcePriority(source: WeatherSource | undefined): number {
+  if (source === 'user_vote') return 3;
+  if (source === 'community_quorum') return 2;
+  if (source === 'bmkg') return 1;
+  return 0;
+}
+
 export function buildDipmlContext(
   request: RouteRequest,
   conditions: Set<ConditionId>,
@@ -237,35 +302,38 @@ export function buildDipmlContext(
   const periodIndex = periodIndexForHour(hour);
 
   const userRaining = conditions.has('raining');
-  const useLive = request.useLiveContext ?? true;
+  const applyRainDelays = request.useLiveContext ?? true;
   const regions =
-    useLive && request.regions && Object.keys(request.regions).length > 0
+    applyRainDelays && request.regions && Object.keys(request.regions).length > 0
       ? request.regions
       : undefined;
   const kecamatanWeather =
-    useLive && request.kecamatanWeather && Object.keys(request.kecamatanWeather).length > 0
+    applyRainDelays && request.kecamatanWeather && Object.keys(request.kecamatanWeather).length > 0
       ? request.kecamatanWeather
       : undefined;
-  const hasPerLocationWeather = Boolean(regions || kecamatanWeather);
-  const alerts = useLive && Array.isArray(request.alerts) ? request.alerts : [];
-  const liveHeavyRain = useLive && Boolean(request.liveHeavyRain);
-  const liveRain = useLive && Boolean(request.liveRain);
+  const weatherOverrides = filterActiveWeatherOverrides(
+    request.weatherOverrides,
+    hasCustomDepartureHour,
+    Date.now(),
+  );
+  const hasPerLocationWeather = Boolean(regions || kecamatanWeather || weatherOverrides);
+
+  // Flood zones and severe BMKG alerts are safety signals: never hide them when rain delays toggle is off or user votes dry.
+  const floodZones = Array.isArray(request.floodZones) ? request.floodZones : [];
+  const alerts = Array.isArray(request.alerts) ? request.alerts : [];
+
+  const liveHeavyRain = applyRainDelays && Boolean(request.liveHeavyRain);
+  const liveRain = applyRainDelays && Boolean(request.liveRain);
+  const globalLiveRainTier: RainTier = liveHeavyRain ? 'heavy' : liveRain ? 'light' : 'none';
 
   let rainTier: RainTier = 'none';
   let liveWeatherUsed = false;
   if (userRaining) {
     rainTier = 'heavy';
-  } else if (!hasPerLocationWeather) {
-    if (liveHeavyRain) {
-      rainTier = 'heavy';
-      liveWeatherUsed = true;
-    } else if (liveRain) {
-      rainTier = 'light';
-      liveWeatherUsed = true;
-    }
+  } else if (!hasPerLocationWeather && applyRainDelays) {
+    rainTier = globalLiveRainTier;
+    liveWeatherUsed = globalLiveRainTier !== 'none';
   }
-
-  const floodZones = useLive && Array.isArray(request.floodZones) ? request.floodZones : [];
 
   return {
     dayOfWeek,
@@ -274,11 +342,14 @@ export function buildDipmlContext(
     periodIndex,
     hasCustomDepartureHour,
     userRaining,
+    applyRainDelays,
     rainTier,
+    globalLiveRainTier,
     liveWeatherUsed,
     floodZones,
     regions,
     kecamatanWeather,
+    weatherOverrides,
     hasPerLocationWeather,
     alerts,
   };
@@ -461,6 +532,7 @@ interface ResolvedPointWeather {
   kecamatanName: string;
   kotaId: JakartaRegionId;
   fromExactKecamatan: boolean;
+  source: WeatherSource;
   weather: RegionWeather;
 }
 
@@ -468,6 +540,40 @@ function resolvePointWeather(lat: number, lng: number, ctx: DipmlContext): Resol
   if (!ctx.hasPerLocationWeather) return null;
   const kec = nearestKecamatan(lat, lng);
   const kotaFromKec = kotaToRegionId(kec.kota);
+
+  // Precedence (below legacy conditions.raining): user_vote -> community_quorum -> BMKG kecamatan -> BMKG region -> global liveRain
+  const override = !ctx.hasCustomDepartureHour ? ctx.weatherOverrides?.[kec.id] : undefined;
+  if (override && (override.source === 'user_vote' || ctx.applyRainDelays)) {
+    const meta = weatherOverrideMeta(override.condition);
+    const bmkgBase = ctx.kecamatanWeather?.[kec.id] ?? ctx.regions?.[kotaFromKec];
+    const rw: RegionWeather = {
+      id: kotaFromKec,
+      areaName: kec.name,
+      lat: kec.lat,
+      lng: kec.lng,
+      condition: meta.conditionLabel,
+      weatherCode: meta.weatherCode,
+      tempC: bmkgBase?.tempC ?? null,
+      humidityPct: bmkgBase?.humidityPct ?? null,
+      isRaining: meta.isRaining,
+      isHeavyRain: meta.isHeavyRain,
+      observedAt: override.votedAt,
+      kecamatanId: kec.id,
+      kecamatanName: kec.name,
+      kota: kotaFromKec,
+      adm4: kec.adm4,
+    };
+    return {
+      kecamatanId: kec.id,
+      kecamatanName: kec.name,
+      kotaId: kotaFromKec,
+      fromExactKecamatan: true,
+      source: override.source,
+      weather: rw,
+    };
+  }
+
+  if (!ctx.applyRainDelays) return null;
 
   const exactBase = ctx.kecamatanWeather?.[kec.id];
   if (exactBase) {
@@ -477,21 +583,50 @@ function resolvePointWeather(lat: number, lng: number, ctx: DipmlContext): Resol
       kecamatanName: kec.name,
       kotaId: kotaFromKec,
       fromExactKecamatan: true,
+      source: 'bmkg',
       weather: rw,
     };
   }
 
   const kotaId = ctx.regions ? nearestJakartaRegionId(lat, lng, ctx.regions) : kotaFromKec;
   const kotaBase = ctx.regions?.[kotaId];
-  if (!kotaBase) return null;
-  const rw = ctx.hasCustomDepartureHour ? pickRegionSlot(kotaBase, ctx.hour) : kotaBase;
-  return {
-    kecamatanId: kec.id,
-    kecamatanName: kec.name,
-    kotaId,
-    fromExactKecamatan: false,
-    weather: rw,
-  };
+  if (kotaBase) {
+    const rw = ctx.hasCustomDepartureHour ? pickRegionSlot(kotaBase, ctx.hour) : kotaBase;
+    return {
+      kecamatanId: kec.id,
+      kecamatanName: kec.name,
+      kotaId,
+      fromExactKecamatan: false,
+      source: 'bmkg',
+      weather: rw,
+    };
+  }
+
+  if (ctx.globalLiveRainTier !== 'none') {
+    const isHeavy = ctx.globalLiveRainTier === 'heavy';
+    return {
+      kecamatanId: kec.id,
+      kecamatanName: kec.name,
+      kotaId: kotaFromKec,
+      fromExactKecamatan: false,
+      source: 'bmkg',
+      weather: {
+        id: kotaFromKec,
+        areaName: JAKARTA_REGION_SHORT_LABEL[kotaFromKec],
+        lat: kec.lat,
+        lng: kec.lng,
+        condition: isHeavy ? 'Heavy Rain' : 'Light Rain',
+        weatherCode: isHeavy ? 63 : 61,
+        tempC: null,
+        humidityPct: null,
+        isRaining: true,
+        isHeavyRain: isHeavy,
+        observedAt: null,
+      },
+    };
+  }
+
+  return null;
 }
 
 interface LegWeatherMeta {
@@ -505,6 +640,7 @@ interface LegWeatherMeta {
   rainTier: RainTier;
   legRaining: boolean;
   legHeavyRain: boolean;
+  weatherSource: WeatherSource;
 }
 
 function resolveLegWeather(geometry: Coord[], ctx: DipmlContext): LegWeatherMeta | null {
@@ -516,41 +652,73 @@ function resolveLegWeather(geometry: Coord[], ctx: DipmlContext): LegWeatherMeta
   for (const pt of pts) {
     const entry = resolvePointWeather(pt[1], pt[0], ctx);
     if (!entry) continue;
-    const dedupeKey = `${entry.kecamatanId}|${entry.kotaId}`;
+    const dedupeKey = `${entry.kecamatanId}|${entry.kotaId}|${entry.source}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
     resolved.push(entry);
   }
   if (resolved.length === 0) return null;
 
-  let maxRank = -1;
-  let worstTier: RainTier = 'none';
-  for (const entry of resolved) {
+  let best = resolved[0];
+  let bestRank = rainTierRank(regionRainTier(best.weather));
+  let bestSrc = sourcePriority(best.source);
+  let worstTier: RainTier = regionRainTier(best.weather);
+
+  for (let i = 1; i < resolved.length; i++) {
+    const entry = resolved[i];
     const tier = regionRainTier(entry.weather);
     const r = rainTierRank(tier);
-    if (r > maxRank) {
-      maxRank = r;
+    const src = sourcePriority(entry.source);
+    if (r > bestRank || (r === bestRank && src > bestSrc)) {
+      best = entry;
+      bestRank = r;
+      bestSrc = src;
       worstTier = tier;
     }
   }
 
-  const display =
-    resolved.find((entry) => rainTierRank(regionRainTier(entry.weather)) === maxRank) ??
-    resolved[Math.floor(resolved.length / 2)];
-
   return {
-    regionId: display.kotaId,
-    regionLabel: display.fromExactKecamatan
-      ? display.kecamatanName
-      : JAKARTA_REGION_SHORT_LABEL[display.kotaId],
-    kecamatanId: display.kecamatanId,
-    kecamatanName: display.kecamatanName,
-    weatherCondition: display.weather.condition,
-    weatherCode: display.weather.weatherCode,
-    tempC: display.weather.tempC,
+    regionId: best.kotaId,
+    regionLabel: best.fromExactKecamatan
+      ? best.kecamatanName
+      : JAKARTA_REGION_SHORT_LABEL[best.kotaId],
+    kecamatanId: best.kecamatanId,
+    kecamatanName: best.kecamatanName,
+    weatherCondition: best.weather.condition,
+    weatherCode: best.weather.weatherCode,
+    tempC: best.weather.tempC,
     rainTier: worstTier,
-    legRaining: maxRank >= 1,
-    legHeavyRain: maxRank >= 2,
+    legRaining: bestRank >= 1,
+    legHeavyRain: bestRank >= 2,
+    weatherSource: best.source,
+  };
+}
+
+/** Query effective per-segment rain state for geo duration/fare estimators (walk & ojol_car). */
+export function getSegmentRainState(
+  fromCoord: Coord,
+  toCoord: Coord,
+  ctx: DipmlContext,
+): { raining: boolean; heavyRain: boolean; source?: WeatherSource } {
+  if (ctx.userRaining) {
+    return { raining: true, heavyRain: true, source: 'user_vote' };
+  }
+  if (!ctx.applyRainDelays) {
+    return { raining: false, heavyRain: false };
+  }
+  if (ctx.hasPerLocationWeather) {
+    const lw = resolveLegWeather([fromCoord, toCoord], ctx);
+    if (!lw) return { raining: false, heavyRain: false };
+    return {
+      raining: lw.legRaining,
+      heavyRain: lw.legHeavyRain,
+      source: lw.weatherSource,
+    };
+  }
+  return {
+    raining: ctx.rainTier !== 'none',
+    heavyRain: ctx.rainTier === 'heavy',
+    source: ctx.rainTier !== 'none' ? 'bmkg' : undefined,
   };
 }
 
@@ -613,6 +781,25 @@ function detectStormAlert(
   return bestLabel !== null ? { label: bestLabel, rank: bestRank } : null;
 }
 
+function rainSlowdownNote(rainTier: RainTier, source: WeatherSource | undefined): string {
+  if (source === 'user_vote') {
+    return rainTier === 'heavy'
+      ? 'Heavy rain slowdown (your report)'
+      : 'Light rain slowdown (your report)';
+  }
+  if (source === 'community_quorum') {
+    return rainTier === 'heavy'
+      ? 'Heavy rain slowdown (community report)'
+      : 'Light rain slowdown (community report)';
+  }
+  if (source === 'bmkg') {
+    return rainTier === 'heavy'
+      ? 'Live heavy rain slowdown (BMKG)'
+      : 'Live rain slowdown (BMKG)';
+  }
+  return 'Rain slowdown applied';
+}
+
 function applyLegWeatherAndAlert(
   dipml: DipmlLegInfo,
   geometry: Coord[],
@@ -629,6 +816,11 @@ function applyLegWeatherAndAlert(
     dipml.tempC = weather.tempC;
     dipml.legRaining = weather.legRaining;
     dipml.legHeavyRain = weather.legHeavyRain;
+    dipml.weatherSource = weather.weatherSource;
+  } else if (ctx.userRaining) {
+    dipml.weatherSource = 'user_vote';
+  } else if (ctx.rainTier !== 'none' && ctx.applyRainDelays) {
+    dipml.weatherSource = 'bmkg';
   }
   if (ctx.alerts.length > 0) {
     const matched = detectStormAlert(geometry, ctx.alerts);
@@ -661,10 +853,14 @@ export function getLineTrafficMultiplier(
     tilted = clamp(cityBaselineDelay('metro', ctx), DIPML_MIN_MULTIPLIER, DIPML_MAX_MULTIPLIER);
   }
 
-  let effectiveRainTier: RainTier = ctx.rainTier;
+  let effectiveRainTier: RainTier = ctx.userRaining
+    ? 'heavy'
+    : ctx.applyRainDelays
+      ? ctx.rainTier
+      : 'none';
   if (!ctx.userRaining && ctx.hasPerLocationWeather && edgeMidCoord) {
     const pw = resolvePointWeather(edgeMidCoord[1], edgeMidCoord[0], ctx);
-    effectiveRainTier = pw ? regionRainTier(pw.weather) : 'none';
+    effectiveRainTier = ctx.applyRainDelays && pw ? regionRainTier(pw.weather) : 'none';
   }
 
   const sensitivity = modeTrafficSensitivity(line.mode, line.tier);
@@ -813,28 +1009,33 @@ export function evaluateLegDipml(
     }
   }
 
-  let effectiveRainTier: RainTier = ctx.rainTier;
-  let legLiveWeatherUsed = ctx.liveWeatherUsed;
+  let effectiveRainTier: RainTier = ctx.userRaining
+    ? 'heavy'
+    : ctx.applyRainDelays
+      ? ctx.rainTier
+      : 'none';
+  let effectiveRainSource: WeatherSource | undefined = ctx.userRaining
+    ? 'user_vote'
+    : ctx.liveWeatherUsed && ctx.applyRainDelays
+      ? 'bmkg'
+      : undefined;
   if (!ctx.userRaining && legWeather) {
-    effectiveRainTier = legWeather.rainTier;
-    legLiveWeatherUsed = legWeather.rainTier !== 'none';
+    effectiveRainTier = ctx.applyRainDelays ? legWeather.rainTier : 'none';
+    effectiveRainSource = legWeather.weatherSource;
   }
 
   const sensitivity = modeTrafficSensitivity(mode, line?.tier);
   let mult = 1.0 + sensitivity * (roadMult - 1.0);
   let jf = baseJf * sensitivity;
 
-  const rainBoost = rainBoostForMode(mode, line?.tier, effectiveRainTier);
+  const rainBoost =
+    ctx.userRaining || ctx.applyRainDelays
+      ? rainBoostForMode(mode, line?.tier, effectiveRainTier)
+      : 0;
   if (rainBoost > 0) {
     mult = clamp(mult * (1.0 + rainBoost), DIPML_MIN_MULTIPLIER, DIPML_MAX_MULTIPLIER);
     jf = clamp(jf * (1.0 + rainBoost), 0, 10);
-    notes.push(
-      effectiveRainTier === 'heavy'
-        ? legLiveWeatherUsed
-          ? 'Live heavy rain slowdown (BMKG)'
-          : 'Rain slowdown applied'
-        : 'Live rain slowdown (BMKG)',
-    );
+    notes.push(rainSlowdownNote(effectiveRainTier, effectiveRainSource));
   }
 
   const multiplier = round2(clamp(mult, DIPML_MIN_MULTIPLIER, DIPML_MAX_MULTIPLIER));
@@ -911,6 +1112,7 @@ export function summarizeRouteDipml(
   let routeStormAlert: string | null = null;
   let routeStormRank = -1;
   let anyRoadLegRegionRain = false;
+  let roadLegRainSource: WeatherSource | undefined;
   let minLegRainRank = Infinity;
   let maxLegRainRank = -1;
 
@@ -975,6 +1177,9 @@ export function summarizeRouteDipml(
       allRail = false;
       if (d.legRaining) {
         anyRoadLegRegionRain = true;
+        if (sourcePriority(d.weatherSource) > sourcePriority(roadLegRainSource)) {
+          roadLegRainSource = d.weatherSource;
+        }
       }
       if (d.confidence === 'road_data') {
         anyRoadData = true;
@@ -1014,12 +1219,22 @@ export function summarizeRouteDipml(
   }
 
   const hasRoadLeg = hasNonWalk && !allRail;
-  const rainAdjusted = ctx.hasPerLocationWeather
-    ? (ctx.userRaining && hasRoadLeg) || anyRoadLegRegionRain
-    : ctx.rainTier !== 'none' && hasRoadLeg;
-  const liveWeatherUsed = ctx.hasPerLocationWeather
-    ? !ctx.userRaining && anyRoadLegRegionRain
-    : ctx.liveWeatherUsed && hasRoadLeg;
+  const rainAdjusted =
+    hasRoadLeg &&
+    (ctx.userRaining ||
+      (ctx.applyRainDelays &&
+        (ctx.hasPerLocationWeather ? anyRoadLegRegionRain : ctx.rainTier !== 'none')));
+  let rainSource: WeatherSource | undefined;
+  if (rainAdjusted) {
+    if (ctx.userRaining) {
+      rainSource = 'user_vote';
+    } else if (ctx.hasPerLocationWeather) {
+      rainSource = roadLegRainSource;
+    } else if (ctx.liveWeatherUsed) {
+      rainSource = 'bmkg';
+    }
+  }
+  const liveWeatherUsed = rainAdjusted && rainSource === 'bmkg';
 
   let startRegionId: JakartaRegionId | undefined;
   let endRegionId: JakartaRegionId | undefined;
@@ -1075,9 +1290,15 @@ export function summarizeRouteDipml(
     highlights.push('Odd-Even hours (GoCar/GrabCar)');
   }
   if (rainAdjusted && highlights.length < 2) {
-    highlights.push(
-      liveWeatherUsed ? 'Live BMKG rain adjustment' : 'Rain-adjusted road time',
-    );
+    if (rainSource === 'user_vote') {
+      highlights.push('Rain-adjusted (your report)');
+    } else if (rainSource === 'community_quorum') {
+      highlights.push('Rain-adjusted (community report)');
+    } else if (liveWeatherUsed) {
+      highlights.push('Live BMKG rain adjustment');
+    } else {
+      highlights.push('Rain-adjusted road time');
+    }
   }
 
   const floodPenalty = maxFlood ? FLOOD_SCORE_PENALTY[maxFlood] : 0;
@@ -1095,6 +1316,7 @@ export function summarizeRouteDipml(
     floodSeverity: maxFlood,
     rainAdjusted,
     liveWeatherUsed,
+    ...(rainSource ? { rainSource } : {}),
     sourceLabel,
     highlights: highlights.slice(0, 2),
   };

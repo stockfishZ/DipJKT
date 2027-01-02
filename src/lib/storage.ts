@@ -1,12 +1,42 @@
 import { DEFAULT_PREFERENCES } from '../engine/router';
-import type { Lang, MistakeReport, Preferences, RouteEndpoint } from '../types';
+import type {
+  JakartaRegionId,
+  Lang,
+  LocalWeatherVote,
+  LocalWeatherVoteMap,
+  MistakeReport,
+  Preferences,
+  ReportedWeatherCondition,
+  RouteEndpoint,
+} from '../types';
 
 const KEYS = {
   preferences: 'dipjkt_preferences',
   lang: 'dipjkt_lang',
   recentTrips: 'dipjkt_recent_trips',
   mistakeReports: 'dipjkt_mistake_reports',
+  weatherVotes: 'dipjkt_weather_votes_v1',
+  voterToken: 'dipjkt_voter_token_v1',
 } as const;
+
+export const WEATHER_VOTES_KEY = KEYS.weatherVotes;
+export const WEATHER_VOTE_TTL_MS = 30 * 60 * 1000;
+
+const VALID_KOTA = new Set<JakartaRegionId>(['pusat', 'selatan', 'barat', 'timur', 'utara']);
+const VALID_CONDITIONS = new Set<ReportedWeatherCondition>([
+  'dry',
+  'light_rain',
+  'heavy_rain',
+  'thunderstorm',
+]);
+const VALID_SYNC_STATES = new Set<LocalWeatherVote['syncState']>([
+  'pending',
+  'shared',
+  'local_only',
+]);
+const VOTER_TOKEN_RE = /^[0-9a-f]{32}$/;
+
+let memoryVoterToken: string | null = null;
 
 const MAX_RECENT_TRIPS = 8;
 const MAX_REPORTS = 50;
@@ -177,4 +207,114 @@ export function saveMistakeReport(
 
 export function clearMistakeReports(): void {
   safeRemoveItem(KEYS.mistakeReports);
+}
+
+function isValidLocalWeatherVote(value: unknown, nowMs: number): value is LocalWeatherVote {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<LocalWeatherVote>;
+  if (
+    typeof v.kecamatanId !== 'string' ||
+    !v.kecamatanId.trim() ||
+    typeof v.kecamatanName !== 'string' ||
+    !v.kecamatanName.trim() ||
+    typeof v.kota !== 'string' ||
+    !VALID_KOTA.has(v.kota as JakartaRegionId) ||
+    typeof v.accurate !== 'boolean' ||
+    typeof v.condition !== 'string' ||
+    !VALID_CONDITIONS.has(v.condition as ReportedWeatherCondition) ||
+    !(v.predictedCondition === null || typeof v.predictedCondition === 'string') ||
+    v.source !== 'user_vote' ||
+    typeof v.votedAt !== 'string' ||
+    typeof v.expiresAt !== 'string' ||
+    typeof v.syncState !== 'string' ||
+    !VALID_SYNC_STATES.has(v.syncState as LocalWeatherVote['syncState'])
+  ) {
+    return false;
+  }
+  const expMs = Date.parse(v.expiresAt);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
+function pruneExpiredWeatherVotes(
+  votes: LocalWeatherVoteMap,
+  nowMs: number,
+): { pruned: LocalWeatherVoteMap; changed: boolean } {
+  const pruned: LocalWeatherVoteMap = {};
+  let changed = false;
+  for (const [key, entry] of Object.entries(votes)) {
+    if (isValidLocalWeatherVote(entry, nowMs) && entry.kecamatanId === key) {
+      pruned[key] = entry;
+    } else {
+      changed = true;
+    }
+  }
+  return { pruned, changed };
+}
+
+/** Load persisted per-kecamatan weather votes, pruning expired or invalid entries on read. */
+export function loadWeatherVotes(nowMs = Date.now()): LocalWeatherVoteMap {
+  const raw = safeGetItem(KEYS.weatherVotes);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      safeRemoveItem(KEYS.weatherVotes);
+      return {};
+    }
+    const { pruned, changed } = pruneExpiredWeatherVotes(parsed as LocalWeatherVoteMap, nowMs);
+    if (changed) {
+      if (Object.keys(pruned).length > 0) {
+        safeSetItem(KEYS.weatherVotes, JSON.stringify(pruned));
+      } else {
+        safeRemoveItem(KEYS.weatherVotes);
+      }
+    }
+    return pruned;
+  } catch {
+    safeRemoveItem(KEYS.weatherVotes);
+    return {};
+  }
+}
+
+/** Persist per-kecamatan weather votes after pruning expired entries. */
+export function saveWeatherVotes(votes: LocalWeatherVoteMap, nowMs = Date.now()): void {
+  const { pruned } = pruneExpiredWeatherVotes(votes, nowMs);
+  if (Object.keys(pruned).length === 0) {
+    safeRemoveItem(KEYS.weatherVotes);
+    return;
+  }
+  safeSetItem(KEYS.weatherVotes, JSON.stringify(pruned));
+}
+
+function generateVoterToken(): string {
+  const bytes = new Uint8Array(16);
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+/** Return a persistent opaque 32-char crypto-random hex voter token for idempotent vote upserts. */
+export function getOrCreateVoterToken(): string {
+  const existing = safeGetItem(KEYS.voterToken);
+  if (existing && VOTER_TOKEN_RE.test(existing)) {
+    memoryVoterToken = existing;
+    return existing;
+  }
+  if (memoryVoterToken && VOTER_TOKEN_RE.test(memoryVoterToken)) {
+    return memoryVoterToken;
+  }
+  const token = generateVoterToken();
+  memoryVoterToken = token;
+  safeSetItem(KEYS.voterToken, token);
+  return token;
 }

@@ -187,13 +187,26 @@ interface CloudDeckConfig {
   speed: number;
 }
 
+/** Bounded module-level cache of generated cloud deck sprites keyed by (mood, seed, texW, texH). */
+const CLOUD_DECK_CACHE_LIMIT = 24;
+const cloudDeckCache = new Map<string, HTMLCanvasElement>();
+
 /**
  * Generates a horizontally seamless, multi-octave domain-warped FBM cloud deck texture
  * with directional self-shadowing and feathered horizon mist underside.
- * Built once per mood into an offscreen canvas — zero per-frame gradient or noise cost.
+ * Cached across mood switches so voting crossfades stay instant with zero FBM hitch.
  */
-function buildSeamlessCloudDeck(cfg: CloudDeckConfig): HTMLCanvasElement {
+function buildSeamlessCloudDeck(cfg: CloudDeckConfig, mood: WeatherMood): HTMLCanvasElement {
   const { texW, texH } = cfg;
+  const cacheKey = `${mood}:${cfg.seed}:${texW}x${texH}`;
+  const cached = cloudDeckCache.get(cacheKey);
+  if (cached) {
+    // Refresh insertion order for simple LRU eviction.
+    cloudDeckCache.delete(cacheKey);
+    cloudDeckCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const c = document.createElement('canvas');
   c.width = texW;
   c.height = texH;
@@ -329,6 +342,13 @@ function buildSeamlessCloudDeck(cfg: CloudDeckConfig): HTMLCanvasElement {
   }
 
   ctx.putImageData(img, 0, 0);
+  if (cloudDeckCache.size >= CLOUD_DECK_CACHE_LIMIT) {
+    const oldestKey = cloudDeckCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cloudDeckCache.delete(oldestKey);
+    }
+  }
+  cloudDeckCache.set(cacheKey, c);
   return c;
 }
 
@@ -578,7 +598,7 @@ export function WeatherAtmosphere({
       const texH = isCoarsePointer ? 152 : 192;
 
       const makeDeck = (cfg: CloudDeckConfig, initialPhaseFrac: number): CloudDeckLayer => {
-        const sprite = buildSeamlessCloudDeck(cfg);
+        const sprite = buildSeamlessCloudDeck(cfg, mood);
         return {
           sprite,
           yFrac: cfg.yFrac,

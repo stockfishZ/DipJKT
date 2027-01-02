@@ -1,8 +1,9 @@
 use std::collections::hash_map::RandomState;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,8 +11,13 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 use crate::config::AppConfig;
-use crate::models::{MistakeCategory, MistakeReport, ReportCreateRequest};
-use crate::router::now_iso_utc;
+use crate::data::KecamatanData;
+use crate::models::{
+    KecamatanWeatherConsensus, MistakeCategory, MistakeReport, ReportCreateRequest,
+    ReportedWeatherCondition, WeatherVoteCounts, WEATHER_VOTE_MIN_QUORUM, WEATHER_VOTE_TTL_MS,
+    WEATHER_VOTE_WINDOW_MINUTES,
+};
+use crate::router::{iso_utc_from_unix_ms, now_iso_utc};
 
 const TURSO_USER_AGENT: &str = "DipJKT-Vercel/1.0";
 const TURSO_TIMEOUT_SECS: u64 = 10;
@@ -27,6 +33,49 @@ const CREATE_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS mistake_reports (
 
 const CREATE_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS idx_mistake_reports_created_at
     ON mistake_reports (created_at DESC)";
+
+const CREATE_WEATHER_VOTES_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS weather_votes (
+    kecamatan_id TEXT NOT NULL,
+    voter_hash TEXT NOT NULL,
+    accurate INTEGER NOT NULL CHECK (accurate IN (0, 1)),
+    reported_condition TEXT NOT NULL CHECK (reported_condition IN ('dry', 'light_rain', 'heavy_rain', 'thunderstorm')),
+    predicted_condition TEXT,
+    created_at TEXT NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (kecamatan_id, voter_hash)
+)";
+
+const CREATE_WEATHER_VOTES_ACTIVE_IDX_SQL: &str =
+    "CREATE INDEX IF NOT EXISTS idx_weather_votes_active
+    ON weather_votes (kecamatan_id, expires_at_ms DESC)";
+
+const CREATE_WEATHER_VOTES_EXPIRES_IDX_SQL: &str =
+    "CREATE INDEX IF NOT EXISTS idx_weather_votes_expires
+    ON weather_votes (expires_at_ms)";
+
+const PRUNE_EXPIRED_WEATHER_VOTES_SQL: &str = "DELETE FROM weather_votes WHERE expires_at_ms <= ?";
+
+const UPSERT_WEATHER_VOTE_SQL: &str =
+    "INSERT INTO weather_votes (kecamatan_id, voter_hash, accurate, reported_condition, predicted_condition, created_at, expires_at_ms)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(kecamatan_id, voter_hash) DO UPDATE SET
+         accurate = excluded.accurate,
+         reported_condition = excluded.reported_condition,
+         predicted_condition = excluded.predicted_condition,
+         created_at = excluded.created_at,
+         expires_at_ms = excluded.expires_at_ms";
+
+const DELETE_WEATHER_VOTE_SQL: &str =
+    "DELETE FROM weather_votes WHERE kecamatan_id = ? AND voter_hash = ?";
+
+const SELECT_KECAMATAN_WEATHER_VOTES_SQL: &str =
+    "SELECT reported_condition, expires_at_ms FROM weather_votes WHERE kecamatan_id = ? AND expires_at_ms > ?";
+
+const SELECT_ALL_ACTIVE_WEATHER_VOTES_SQL: &str =
+    "SELECT kecamatan_id, reported_condition, expires_at_ms FROM weather_votes WHERE expires_at_ms > ?";
+
+/// Throttle prune-on-read for `weather_votes` to at most once every 10 minutes.
+pub const WEATHER_VOTE_READ_PRUNE_INTERVAL_MS: i64 = 10 * 60 * 1000;
 
 const INSERT_REPORT_SQL: &str =
     "INSERT INTO mistake_reports (id, route_id, route_summary, category, note, created_at)
@@ -224,9 +273,21 @@ pub fn normalize_turso_pipeline_url(raw: &str) -> Result<String, DbError> {
     Ok(format!("{http_scheme}://{base}/v2/pipeline"))
 }
 
+#[derive(Debug, Clone)]
+pub struct WeatherVoteUpsertInput {
+    pub kecamatan_id: String,
+    pub kecamatan_name: String,
+    pub voter_hash: String,
+    pub accurate: bool,
+    pub reported_condition: ReportedWeatherCondition,
+    pub predicted_condition: Option<String>,
+    pub now_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct ReportStore {
     backend: ReportStoreBackend,
+    last_weather_prune_ms: Arc<AtomicI64>,
 }
 
 impl ReportStore {
@@ -248,12 +309,16 @@ impl ReportStore {
              PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
              {CREATE_TABLE_SQL};
-             {CREATE_INDEX_SQL};"
+             {CREATE_INDEX_SQL};
+             {CREATE_WEATHER_VOTES_TABLE_SQL};
+             {CREATE_WEATHER_VOTES_ACTIVE_IDX_SQL};
+             {CREATE_WEATHER_VOTES_EXPIRES_IDX_SQL};"
         );
         conn.execute_batch(&schema_sql)?;
 
         Ok(Self {
             backend: ReportStoreBackend::Sqlite(Arc::new(Mutex::new(conn))),
+            last_weather_prune_ms: Arc::new(AtomicI64::new(0)),
         })
     }
 
@@ -263,11 +328,15 @@ impl ReportStore {
         let requests = vec![
             build_execute_request(CREATE_TABLE_SQL, vec![]),
             build_execute_request(CREATE_INDEX_SQL, vec![]),
+            build_execute_request(CREATE_WEATHER_VOTES_TABLE_SQL, vec![]),
+            build_execute_request(CREATE_WEATHER_VOTES_ACTIVE_IDX_SQL, vec![]),
+            build_execute_request(CREATE_WEATHER_VOTES_EXPIRES_IDX_SQL, vec![]),
             json!({ "type": "close" }),
         ];
         client.execute_pipeline(requests).await?;
         Ok(Self {
             backend: ReportStoreBackend::Turso(client),
+            last_weather_prune_ms: Arc::new(AtomicI64::new(0)),
         })
     }
 
@@ -466,6 +535,373 @@ impl ReportStore {
             }
         }
     }
+
+    /// Upsert a hashed device weather vote, prune expired rows in the same transaction/batch,
+    /// and return `(expires_at_iso, updated_consensus)`.
+    pub async fn upsert_weather_vote(
+        &self,
+        input: WeatherVoteUpsertInput,
+    ) -> Result<(String, KecamatanWeatherConsensus), DbError> {
+        let created_at = iso_utc_from_unix_ms(input.now_ms);
+        let expires_at_ms = input.now_ms.saturating_add(WEATHER_VOTE_TTL_MS);
+        let expires_at_iso = iso_utc_from_unix_ms(expires_at_ms);
+        let accurate_int: i64 = if input.accurate { 1 } else { 0 };
+        let kec_id_for_consensus = input.kecamatan_id.clone();
+        let kec_name_for_consensus = input.kecamatan_name.clone();
+
+        let rows: Vec<(String, i64)> = match &self.backend {
+            ReportStoreBackend::Sqlite(conn) => {
+                let conn = Arc::clone(conn);
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = conn.lock().map_err(|_| DbError::LockPoisoned)?;
+                    let tx = guard.transaction()?;
+                    tx.execute(PRUNE_EXPIRED_WEATHER_VOTES_SQL, params![input.now_ms])?;
+                    tx.execute(
+                        UPSERT_WEATHER_VOTE_SQL,
+                        params![
+                            input.kecamatan_id,
+                            input.voter_hash,
+                            accurate_int,
+                            input.reported_condition.as_str(),
+                            input.predicted_condition,
+                            created_at,
+                            expires_at_ms,
+                        ],
+                    )?;
+                    let collected = {
+                        let mut stmt = tx.prepare(SELECT_KECAMATAN_WEATHER_VOTES_SQL)?;
+                        let iter = stmt
+                            .query_map(params![input.kecamatan_id, input.now_ms], |row| {
+                                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                            })?;
+                        let mut out = Vec::new();
+                        for r in iter {
+                            out.push(r?);
+                        }
+                        out
+                    };
+                    tx.commit()?;
+                    Ok::<_, DbError>(collected)
+                })
+                .await
+                .map_err(|err| DbError::Join(err.to_string()))??
+            }
+            ReportStoreBackend::Turso(client) => {
+                let requests = vec![
+                    build_execute_request(
+                        PRUNE_EXPIRED_WEATHER_VOTES_SQL,
+                        vec![hrana_integer(input.now_ms)],
+                    ),
+                    build_execute_request(
+                        UPSERT_WEATHER_VOTE_SQL,
+                        vec![
+                            hrana_text(&input.kecamatan_id),
+                            hrana_text(&input.voter_hash),
+                            hrana_integer(accurate_int),
+                            hrana_text(input.reported_condition.as_str()),
+                            hrana_opt_text(input.predicted_condition.as_deref()),
+                            hrana_text(&created_at),
+                            hrana_integer(expires_at_ms),
+                        ],
+                    ),
+                    build_execute_request(
+                        SELECT_KECAMATAN_WEATHER_VOTES_SQL,
+                        vec![hrana_text(&input.kecamatan_id), hrana_integer(input.now_ms)],
+                    ),
+                    json!({ "type": "close" }),
+                ];
+                let results = client.execute_pipeline(requests).await?;
+                parse_vote_rows(&results[2], 2)?
+            }
+        };
+
+        self.last_weather_prune_ms
+            .store(input.now_ms, Ordering::Relaxed);
+        let consensus =
+            compute_kecamatan_consensus(&kec_id_for_consensus, &kec_name_for_consensus, &rows);
+        Ok((expires_at_iso, consensus))
+    }
+
+    /// Delete a caller's active vote for a kecamatan (Undo), prune expired rows in the same
+    /// transaction/batch, and return updated consensus.
+    pub async fn withdraw_weather_vote(
+        &self,
+        kecamatan_id: &str,
+        kecamatan_name: &str,
+        voter_hash: &str,
+        now_ms: i64,
+    ) -> Result<KecamatanWeatherConsensus, DbError> {
+        let kec_id = kecamatan_id.to_string();
+        let kec_id_turso = kec_id.clone();
+        let voter_hash = voter_hash.to_string();
+
+        let rows: Vec<(String, i64)> = match &self.backend {
+            ReportStoreBackend::Sqlite(conn) => {
+                let conn = Arc::clone(conn);
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = conn.lock().map_err(|_| DbError::LockPoisoned)?;
+                    let tx = guard.transaction()?;
+                    tx.execute(PRUNE_EXPIRED_WEATHER_VOTES_SQL, params![now_ms])?;
+                    tx.execute(DELETE_WEATHER_VOTE_SQL, params![kec_id, voter_hash])?;
+                    let collected = {
+                        let mut stmt = tx.prepare(SELECT_KECAMATAN_WEATHER_VOTES_SQL)?;
+                        let iter = stmt.query_map(params![kec_id, now_ms], |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                        })?;
+                        let mut out = Vec::new();
+                        for r in iter {
+                            out.push(r?);
+                        }
+                        out
+                    };
+                    tx.commit()?;
+                    Ok::<_, DbError>(collected)
+                })
+                .await
+                .map_err(|err| DbError::Join(err.to_string()))??
+            }
+            ReportStoreBackend::Turso(client) => {
+                let requests = vec![
+                    build_execute_request(
+                        PRUNE_EXPIRED_WEATHER_VOTES_SQL,
+                        vec![hrana_integer(now_ms)],
+                    ),
+                    build_execute_request(
+                        DELETE_WEATHER_VOTE_SQL,
+                        vec![hrana_text(&kec_id_turso), hrana_text(&voter_hash)],
+                    ),
+                    build_execute_request(
+                        SELECT_KECAMATAN_WEATHER_VOTES_SQL,
+                        vec![hrana_text(&kec_id_turso), hrana_integer(now_ms)],
+                    ),
+                    json!({ "type": "close" }),
+                ];
+                let results = client.execute_pipeline(requests).await?;
+                parse_vote_rows(&results[2], 2)?
+            }
+        };
+
+        self.last_weather_prune_ms.store(now_ms, Ordering::Relaxed);
+        Ok(compute_kecamatan_consensus(
+            kecamatan_id,
+            kecamatan_name,
+            &rows,
+        ))
+    }
+
+    /// Aggregate active community weather votes across all mainland DKI kecamatan.
+    /// Throttles expired-row DELETE pruning to at most once every 10 minutes via `AtomicI64`.
+    pub async fn list_active_weather_consensus(
+        &self,
+        kecamatan: &KecamatanData,
+        now_ms: i64,
+    ) -> Result<BTreeMap<String, KecamatanWeatherConsensus>, DbError> {
+        let last_prune = self.last_weather_prune_ms.load(Ordering::Relaxed);
+        let should_prune = last_prune == 0
+            || now_ms.saturating_sub(last_prune) >= WEATHER_VOTE_READ_PRUNE_INTERVAL_MS;
+
+        let raw_rows: Vec<(String, String, i64)> = match &self.backend {
+            ReportStoreBackend::Sqlite(conn) => {
+                let conn = Arc::clone(conn);
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|_| DbError::LockPoisoned)?;
+                    if should_prune {
+                        guard.execute(PRUNE_EXPIRED_WEATHER_VOTES_SQL, params![now_ms])?;
+                    }
+                    let mut stmt = guard.prepare(SELECT_ALL_ACTIVE_WEATHER_VOTES_SQL)?;
+                    let iter = stmt.query_map(params![now_ms], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })?;
+                    let mut out = Vec::new();
+                    for r in iter {
+                        out.push(r?);
+                    }
+                    Ok::<_, DbError>(out)
+                })
+                .await
+                .map_err(|err| DbError::Join(err.to_string()))??
+            }
+            ReportStoreBackend::Turso(client) => {
+                let mut requests = Vec::with_capacity(if should_prune { 3 } else { 2 });
+                if should_prune {
+                    requests.push(build_execute_request(
+                        PRUNE_EXPIRED_WEATHER_VOTES_SQL,
+                        vec![hrana_integer(now_ms)],
+                    ));
+                }
+                let select_idx = requests.len();
+                requests.push(build_execute_request(
+                    SELECT_ALL_ACTIVE_WEATHER_VOTES_SQL,
+                    vec![hrana_integer(now_ms)],
+                ));
+                requests.push(json!({ "type": "close" }));
+                let results = client.execute_pipeline(requests).await?;
+                let rows = pipeline_rows(&results[select_idx], select_idx)?;
+                let mut out = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let cells = row.as_array().ok_or_else(|| {
+                        DbError::InvalidData("expected row array in Turso result".to_string())
+                    })?;
+                    if cells.len() < 3 {
+                        return Err(DbError::InvalidData(format!(
+                            "expected at least 3 columns in weather_votes row, got {}",
+                            cells.len()
+                        )));
+                    }
+                    let kec_id = decode_text_cell(&cells[0], "kecamatan_id")?;
+                    let cond = decode_text_cell(&cells[1], "reported_condition")?;
+                    let exp = decode_i64_cell(&cells[2], "expires_at_ms")?;
+                    out.push((kec_id, cond, exp));
+                }
+                out
+            }
+        };
+
+        if should_prune {
+            self.last_weather_prune_ms.store(now_ms, Ordering::Relaxed);
+        }
+
+        let mut grouped: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
+        for (kec_id, cond, exp) in raw_rows {
+            grouped.entry(kec_id).or_default().push((cond, exp));
+        }
+
+        let mut result = BTreeMap::new();
+        for (kec_id, rows) in grouped {
+            let Some(entry) = kecamatan.get_mainland(&kec_id) else {
+                continue;
+            };
+            let consensus = compute_kecamatan_consensus(&entry.id, &entry.name, &rows);
+            if consensus.total_votes > 0 {
+                result.insert(entry.id.clone(), consensus);
+            }
+        }
+        Ok(result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_weather_prune_ms(&self) -> i64 {
+        self.last_weather_prune_ms.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn count_weather_vote_rows(&self) -> Result<u64, DbError> {
+        match &self.backend {
+            ReportStoreBackend::Sqlite(conn) => {
+                let conn = Arc::clone(conn);
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|_| DbError::LockPoisoned)?;
+                    let total: i64 =
+                        guard.query_row("SELECT COUNT(*) FROM weather_votes", [], |row| {
+                            row.get(0)
+                        })?;
+                    Ok(u64::try_from(total).unwrap_or(0))
+                })
+                .await
+                .map_err(|err| DbError::Join(err.to_string()))?
+            }
+            ReportStoreBackend::Turso(client) => {
+                let requests = vec![
+                    build_execute_request("SELECT COUNT(*) FROM weather_votes", vec![]),
+                    json!({ "type": "close" }),
+                ];
+                let results = client.execute_pipeline(requests).await?;
+                parse_count_from_result(&results[0], 0)
+            }
+        }
+    }
+}
+
+/// Pure consensus aggregation for active votes of one kecamatan.
+/// Requires `>= 3` distinct votes AND `leadingVotes / totalVotes >= 0.6` (exact integer check).
+pub fn compute_kecamatan_consensus(
+    kecamatan_id: &str,
+    kecamatan_name: &str,
+    rows: &[(String, i64)],
+) -> KecamatanWeatherConsensus {
+    let mut counts = WeatherVoteCounts::default();
+    let mut total_votes: u32 = 0;
+    let mut max_expires_ms: Option<i64> = None;
+
+    for (cond_raw, expires_ms) in rows {
+        let Some(cond) = ReportedWeatherCondition::parse_wire(cond_raw) else {
+            continue;
+        };
+        match cond {
+            ReportedWeatherCondition::Dry => counts.dry += 1,
+            ReportedWeatherCondition::LightRain => counts.light_rain += 1,
+            ReportedWeatherCondition::HeavyRain => counts.heavy_rain += 1,
+            ReportedWeatherCondition::Thunderstorm => counts.thunderstorm += 1,
+        }
+        total_votes += 1;
+        max_expires_ms = Some(match max_expires_ms {
+            Some(prev) => prev.max(*expires_ms),
+            None => *expires_ms,
+        });
+    }
+
+    let buckets = [
+        (ReportedWeatherCondition::Dry, counts.dry),
+        (ReportedWeatherCondition::LightRain, counts.light_rain),
+        (ReportedWeatherCondition::HeavyRain, counts.heavy_rain),
+        (ReportedWeatherCondition::Thunderstorm, counts.thunderstorm),
+    ];
+    let leading_votes = buckets.iter().map(|(_, c)| *c).max().unwrap_or(0);
+    let tied_leaders = if leading_votes > 0 {
+        buckets.iter().filter(|(_, c)| *c == leading_votes).count()
+    } else {
+        0
+    };
+    let leading_condition = if leading_votes > 0 && tied_leaders == 1 {
+        buckets
+            .iter()
+            .find(|(_, c)| *c == leading_votes)
+            .map(|(cond, _)| *cond)
+    } else {
+        None
+    };
+
+    let quorum_met = leading_condition.is_some()
+        && leading_votes >= WEATHER_VOTE_MIN_QUORUM
+        && total_votes > 0
+        && (leading_votes as u64) * 10 >= (total_votes as u64) * 6;
+
+    KecamatanWeatherConsensus {
+        kecamatan_id: kecamatan_id.to_string(),
+        kecamatan_name: kecamatan_name.to_string(),
+        total_votes,
+        counts,
+        leading_condition,
+        leading_votes,
+        quorum_met,
+        override_applied: quorum_met,
+        window_minutes: WEATHER_VOTE_WINDOW_MINUTES,
+        expires_at: max_expires_ms.map(iso_utc_from_unix_ms),
+    }
+}
+
+fn parse_vote_rows(result_entry: &Value, req_idx: usize) -> Result<Vec<(String, i64)>, DbError> {
+    let rows = pipeline_rows(result_entry, req_idx)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let cells = row.as_array().ok_or_else(|| {
+            DbError::InvalidData("expected row array in Turso result".to_string())
+        })?;
+        if cells.len() < 2 {
+            return Err(DbError::InvalidData(format!(
+                "expected at least 2 columns in weather_votes row, got {}",
+                cells.len()
+            )));
+        }
+        let cond = decode_text_cell(&cells[0], "reported_condition")?;
+        let exp = decode_i64_cell(&cells[1], "expires_at_ms")?;
+        out.push((cond, exp));
+    }
+    Ok(out)
 }
 
 fn build_execute_request(sql: &str, args: Vec<Value>) -> Value {
@@ -836,6 +1272,9 @@ mod tests {
                     "error": { "message": "table mistake_reports missing", "code": "SQLITE_ERROR" }
                 },
                 { "type": "ok", "response": { "type": "execute", "result": { "cols": [], "rows": [] } } },
+                { "type": "ok", "response": { "type": "execute", "result": { "cols": [], "rows": [] } } },
+                { "type": "ok", "response": { "type": "execute", "result": { "cols": [], "rows": [] } } },
+                { "type": "ok", "response": { "type": "execute", "result": { "cols": [], "rows": [] } } },
                 { "type": "ok", "response": { "type": "close" } }
             ]
         }))
@@ -929,6 +1368,65 @@ mod tests {
             json!({ "type": "integer", "value": "10" })
         );
 
+        // Verify weather_votes upsert + quorum + withdraw + expiry prune work over Turso Hrana v2.
+        let base_ms: i64 = 1_767_346_467_000;
+        let (_, c1) = store
+            .upsert_weather_vote(WeatherVoteUpsertInput {
+                kecamatan_id: "jakpus-kemayoran".to_string(),
+                kecamatan_name: "Kemayoran".to_string(),
+                voter_hash: "h1".to_string(),
+                accurate: false,
+                reported_condition: ReportedWeatherCondition::HeavyRain,
+                predicted_condition: Some("Cloudy".to_string()),
+                now_ms: base_ms,
+            })
+            .await
+            .expect("turso vote 1");
+        assert_eq!(c1.total_votes, 1);
+        assert!(!c1.quorum_met);
+
+        let (_, c2) = store
+            .upsert_weather_vote(WeatherVoteUpsertInput {
+                kecamatan_id: "jakpus-kemayoran".to_string(),
+                kecamatan_name: "Kemayoran".to_string(),
+                voter_hash: "h2".to_string(),
+                accurate: false,
+                reported_condition: ReportedWeatherCondition::HeavyRain,
+                predicted_condition: None,
+                now_ms: base_ms + 1000,
+            })
+            .await
+            .expect("turso vote 2");
+        assert_eq!(c2.total_votes, 2);
+        assert!(!c2.quorum_met);
+
+        let (_, c3) = store
+            .upsert_weather_vote(WeatherVoteUpsertInput {
+                kecamatan_id: "jakpus-kemayoran".to_string(),
+                kecamatan_name: "Kemayoran".to_string(),
+                voter_hash: "h3".to_string(),
+                accurate: false,
+                reported_condition: ReportedWeatherCondition::HeavyRain,
+                predicted_condition: None,
+                now_ms: base_ms + 2000,
+            })
+            .await
+            .expect("turso vote 3");
+        assert_eq!(c3.total_votes, 3);
+        assert!(c3.quorum_met);
+        assert!(c3.override_applied);
+        assert_eq!(
+            c3.leading_condition,
+            Some(ReportedWeatherCondition::HeavyRain)
+        );
+
+        let cw = store
+            .withdraw_weather_vote("jakpus-kemayoran", "Kemayoran", "h3", base_ms + 3000)
+            .await
+            .expect("turso withdraw");
+        assert_eq!(cw.total_votes, 2);
+        assert!(!cw.quorum_met);
+
         // Verify HTTP 401 returns DbError::Remote without leaking token.
         let bad_token_err = ReportStore::open_turso(&base_url, "wrong-token")
             .await
@@ -956,5 +1454,121 @@ mod tests {
         }
 
         server.abort();
+    }
+
+    #[test]
+    fn consensus_thresholds_handle_quorum_ratio_and_ties() {
+        let two = vec![
+            ("heavy_rain".to_string(), 1000),
+            ("heavy_rain".to_string(), 1000),
+        ];
+        let c2 = compute_kecamatan_consensus("jaksel-jagakarsa", "Jagakarsa", &two);
+        assert_eq!(c2.total_votes, 2);
+        assert!(!c2.quorum_met);
+        assert!(!c2.override_applied);
+        assert_eq!(
+            c2.leading_condition,
+            Some(ReportedWeatherCondition::HeavyRain)
+        );
+
+        // 3/5 = 0.60 exact -> meets quorum
+        let three_of_five = vec![
+            ("heavy_rain".to_string(), 1000),
+            ("heavy_rain".to_string(), 2000),
+            ("heavy_rain".to_string(), 3000),
+            ("dry".to_string(), 1500),
+            ("light_rain".to_string(), 2500),
+        ];
+        let c35 = compute_kecamatan_consensus("jaksel-jagakarsa", "Jagakarsa", &three_of_five);
+        assert_eq!(c35.total_votes, 5);
+        assert_eq!(c35.leading_votes, 3);
+        assert!(c35.quorum_met);
+        assert!(c35.override_applied);
+        assert_eq!(c35.expires_at, Some(iso_utc_from_unix_ms(3000)));
+
+        // 3/6 = 0.50 tie -> fails quorum and leading_condition is None
+        let tie = vec![
+            ("heavy_rain".to_string(), 1000),
+            ("heavy_rain".to_string(), 1000),
+            ("heavy_rain".to_string(), 1000),
+            ("dry".to_string(), 1000),
+            ("dry".to_string(), 1000),
+            ("dry".to_string(), 1000),
+        ];
+        let ctie = compute_kecamatan_consensus("jaksel-jagakarsa", "Jagakarsa", &tie);
+        assert!(!ctie.quorum_met);
+        assert_eq!(ctie.leading_condition, None);
+
+        // 3/6 with no tie (3 heavy, 2 dry, 1 light) = 0.50 < 0.60 -> fails quorum
+        let below_60 = vec![
+            ("heavy_rain".to_string(), 1000),
+            ("heavy_rain".to_string(), 1000),
+            ("heavy_rain".to_string(), 1000),
+            ("dry".to_string(), 1000),
+            ("dry".to_string(), 1000),
+            ("light_rain".to_string(), 1000),
+        ];
+        let cb60 = compute_kecamatan_consensus("jaksel-jagakarsa", "Jagakarsa", &below_60);
+        assert!(!cb60.quorum_met);
+        assert_eq!(
+            cb60.leading_condition,
+            Some(ReportedWeatherCondition::HeavyRain)
+        );
+    }
+
+    #[tokio::test]
+    async fn weather_votes_upsert_dedupe_withdraw_and_throttle_prune() {
+        let store = ReportStore::init(":memory:").expect("memory db");
+        let base_ms: i64 = 1_767_346_467_000;
+
+        // Same voter updating replaces instead of stacking
+        store
+            .upsert_weather_vote(WeatherVoteUpsertInput {
+                kecamatan_id: "jaksel-jagakarsa".to_string(),
+                kecamatan_name: "Jagakarsa".to_string(),
+                voter_hash: "voter-a".to_string(),
+                accurate: false,
+                reported_condition: ReportedWeatherCondition::Dry,
+                predicted_condition: None,
+                now_ms: base_ms,
+            })
+            .await
+            .expect("first vote");
+        let (_, updated) = store
+            .upsert_weather_vote(WeatherVoteUpsertInput {
+                kecamatan_id: "jaksel-jagakarsa".to_string(),
+                kecamatan_name: "Jagakarsa".to_string(),
+                voter_hash: "voter-a".to_string(),
+                accurate: false,
+                reported_condition: ReportedWeatherCondition::Thunderstorm,
+                predicted_condition: Some("Cloudy".to_string()),
+                now_ms: base_ms + 5000,
+            })
+            .await
+            .expect("replace vote");
+        assert_eq!(updated.total_votes, 1);
+        assert_eq!(updated.counts.dry, 0);
+        assert_eq!(updated.counts.thunderstorm, 1);
+        assert_eq!(store.count_weather_vote_rows().await.unwrap(), 1);
+
+        // Read throttling: prune timestamp updates on write, stays unchanged for < 10 min, advances after >= 10 min
+        let kec_data = KecamatanData::load_optional_from_dir(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../data"
+        )));
+        let _ = store
+            .list_active_weather_consensus(&kec_data, base_ms + 60_000)
+            .await
+            .expect("read within 10m");
+        assert_eq!(store.last_weather_prune_ms(), base_ms + 5000);
+
+        let after_ttl = base_ms + 5000 + WEATHER_VOTE_TTL_MS;
+        let map = store
+            .list_active_weather_consensus(&kec_data, after_ttl)
+            .await
+            .expect("read after TTL");
+        assert!(map.is_empty());
+        assert_eq!(store.last_weather_prune_ms(), after_ttl);
+        assert_eq!(store.count_weather_vote_rows().await.unwrap(), 0);
     }
 }

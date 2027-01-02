@@ -5,6 +5,149 @@ use serde::{Deserialize, Serialize};
 /// Canonical engine identifier emitted by the Rust/Axum backend.
 pub const ENGINE_ID: &str = "rust-axum-v1";
 
+/// Community weather vote window (30 minutes).
+pub const WEATHER_VOTE_WINDOW_MINUTES: u32 = 30;
+pub const WEATHER_VOTE_TTL_MS: i64 = (WEATHER_VOTE_WINDOW_MINUTES as i64) * 60 * 1000;
+pub const WEATHER_VOTE_MIN_QUORUM: u32 = 3;
+pub const MAX_WEATHER_OVERRIDES_PER_REQUEST: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportedWeatherCondition {
+    Dry,
+    LightRain,
+    HeavyRain,
+    Thunderstorm,
+}
+
+impl ReportedWeatherCondition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dry => "dry",
+            Self::LightRain => "light_rain",
+            Self::HeavyRain => "heavy_rain",
+            Self::Thunderstorm => "thunderstorm",
+        }
+    }
+
+    pub fn parse_wire(s: &str) -> Option<Self> {
+        match s {
+            "dry" => Some(Self::Dry),
+            "light_rain" => Some(Self::LightRain),
+            "heavy_rain" => Some(Self::HeavyRain),
+            "thunderstorm" => Some(Self::Thunderstorm),
+            _ => None,
+        }
+    }
+
+    pub fn display_condition(self) -> &'static str {
+        match self {
+            Self::Dry => "Clear",
+            Self::LightRain => "Light Rain",
+            Self::HeavyRain => "Heavy Rain",
+            Self::Thunderstorm => "Thunderstorm",
+        }
+    }
+
+    pub fn weather_code(self) -> i32 {
+        match self {
+            Self::Dry => 0,
+            Self::LightRain => 61,
+            Self::HeavyRain => 63,
+            Self::Thunderstorm => 95,
+        }
+    }
+
+    pub fn is_raining(self) -> bool {
+        !matches!(self, Self::Dry)
+    }
+
+    pub fn is_heavy_rain(self) -> bool {
+        matches!(self, Self::HeavyRain | Self::Thunderstorm)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeatherOverrideSource {
+    UserVote,
+    CommunityQuorum,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeatherSource {
+    UserVote,
+    CommunityQuorum,
+    Bmkg,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherOverride {
+    pub kecamatan_id: String,
+    pub condition: ReportedWeatherCondition,
+    pub source: WeatherOverrideSource,
+    pub voted_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherVoteCounts {
+    pub dry: u32,
+    pub light_rain: u32,
+    pub heavy_rain: u32,
+    pub thunderstorm: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KecamatanWeatherConsensus {
+    pub kecamatan_id: String,
+    pub kecamatan_name: String,
+    pub total_votes: u32,
+    pub counts: WeatherVoteCounts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading_condition: Option<ReportedWeatherCondition>,
+    pub leading_votes: u32,
+    pub quorum_met: bool,
+    pub override_applied: bool,
+    pub window_minutes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherVoteRequest {
+    pub kecamatan_id: String,
+    #[serde(default)]
+    pub accurate: bool,
+    #[serde(default)]
+    pub reported_condition: Option<ReportedWeatherCondition>,
+    #[serde(default)]
+    pub predicted_condition: Option<String>,
+    pub voter_token: String,
+    #[serde(default)]
+    pub withdraw: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherVoteResponse {
+    pub saved: bool,
+    pub kecamatan_id: String,
+    pub kecamatan_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accurate: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_condition: Option<ReportedWeatherCondition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    pub consensus: KecamatanWeatherConsensus,
+}
+
 /// GeoJSON coordinate tuple: `[longitude, latitude]`.
 pub type Coord = [f64; 2];
 
@@ -451,6 +594,8 @@ pub struct LiveContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kecamatan_weather: Option<BTreeMap<String, RegionWeather>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community_weather: Option<BTreeMap<String, KecamatanWeatherConsensus>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<WeatherAlert>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errors: Option<Vec<String>>,
@@ -488,6 +633,8 @@ pub struct DipmlLegInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leg_heavy_rain: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_source: Option<WeatherSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storm_alert: Option<String>,
 }
 
@@ -505,6 +652,8 @@ pub struct DipmlRouteSummary {
     pub flood_severity: Option<FloodSeverity>,
     pub rain_adjusted: bool,
     pub live_weather_used: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rain_source: Option<WeatherSource>,
     pub source_label: DipmlSourceLabel,
     pub highlights: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -549,6 +698,8 @@ pub struct RouteRequest {
     pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kecamatan_weather: Option<BTreeMap<String, RegionWeather>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_overrides: Option<BTreeMap<String, WeatherOverride>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<WeatherAlert>>,
 }

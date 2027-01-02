@@ -458,6 +458,7 @@ impl LiveContextService {
             floods,
             regions,
             kecamatan_weather: None,
+            community_weather: None,
             alerts,
             errors: if errors.is_empty() {
                 None
@@ -1940,6 +1941,7 @@ mod tests {
             floods: None,
             regions: None,
             kecamatan_weather: Some(seeded),
+            community_weather: None,
             alerts: None,
             errors: None,
         })

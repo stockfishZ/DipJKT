@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  Check,
   Cloud,
   CloudOff,
   CloudRain,
@@ -25,8 +26,12 @@ import {
 } from '../../lib/liveContext';
 import type {
   JakartaRegionId,
+  KecamatanWeatherConsensus,
   LiveContext,
+  LocalWeatherVote,
+  LocalWeatherVoteMap,
   RegionWeather,
+  ReportedWeatherCondition,
   RouteEndpoint,
   WeatherAlert,
 } from '../../types';
@@ -36,6 +41,22 @@ import {
   resolveWeatherMood,
   type WeatherMood,
 } from './WeatherAtmosphere';
+
+export interface WeatherVotePayload {
+  kecamatanId: string;
+  kecamatanName: string;
+  kota: JakartaRegionId;
+  accurate: boolean;
+  condition: ReportedWeatherCondition;
+  predictedCondition: string | null;
+}
+
+const WEATHER_VOTE_OPTIONS: readonly ReportedWeatherCondition[] = [
+  'dry',
+  'light_rain',
+  'heavy_rain',
+  'thunderstorm',
+];
 
 export interface LiveContextPillProps {
   context: LiveContext | null;
@@ -49,6 +70,10 @@ export interface LiveContextPillProps {
   destPreferredKota?: JakartaRegionId;
   /** Explicit custom departure hour (0..23.99 WIB), or null when live Now. */
   departureHour?: number | null;
+  hasCustomDepartureHour?: boolean;
+  weatherVotes?: LocalWeatherVoteMap;
+  onVoteWeather?: (payload: WeatherVotePayload) => void;
+  onUndoWeatherVote?: (kecamatanId: string) => void;
   compact?: boolean;
 }
 
@@ -63,6 +88,12 @@ export interface LiveWeatherCardProps {
   origPreferredKota?: JakartaRegionId;
   destPreferredKota?: JakartaRegionId;
   departureHour?: number | null;
+  hasCustomDepartureHour?: boolean;
+  weatherVotes?: LocalWeatherVoteMap;
+  onVoteWeather?: (payload: WeatherVotePayload) => void;
+  onUndoWeatherVote?: (kecamatanId: string) => void;
+  /** Notify parent popover when the inline 4-choice picker expands or collapses. */
+  onPickerToggle?: (expanded: boolean) => void;
   /** Compact inline mode embeds full-width inside RouteDetail (no close X button). */
   inline?: boolean;
   /** Pause the atmospheric canvas animation (e.g., when mobile sheet is collapsed). */
@@ -186,6 +217,180 @@ function rainShortWord(w: DisplayWeather, isId: boolean): string {
   return isId ? 'Kering' : 'Dry';
 }
 
+function isFutureIso(iso: string | null | undefined, nowMs = Date.now()): boolean {
+  if (!iso) return false;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) && parsed > nowMs;
+}
+
+function getActiveVote(
+  votes: LocalWeatherVoteMap | undefined,
+  kecamatanId: string,
+  isCustomHour: boolean,
+): LocalWeatherVote | null {
+  if (isCustomHour || !votes) return null;
+  const vote = votes[kecamatanId];
+  if (!vote || !isFutureIso(vote.expiresAt)) return null;
+  return vote;
+}
+
+function getActiveCommunityConsensus(
+  communityWeather: Record<string, KecamatanWeatherConsensus> | undefined,
+  kecamatanId: string,
+  isCustomHour: boolean,
+): KecamatanWeatherConsensus | null {
+  if (isCustomHour || !communityWeather) return null;
+  const consensus = communityWeather[kecamatanId];
+  if (
+    !consensus ||
+    consensus.totalVotes <= 0 ||
+    !consensus.leadingCondition ||
+    !isFutureIso(consensus.expiresAt)
+  ) {
+    return null;
+  }
+  return consensus;
+}
+
+function overlayConditionFields(condition: ReportedWeatherCondition): {
+  condition: string;
+  weatherCode: number;
+  isRaining: boolean;
+  isHeavyRain: boolean;
+} {
+  switch (condition) {
+    case 'dry':
+      return { condition: 'Clear', weatherCode: 0, isRaining: false, isHeavyRain: false };
+    case 'light_rain':
+      return { condition: 'Light Rain', weatherCode: 61, isRaining: true, isHeavyRain: false };
+    case 'heavy_rain':
+      return { condition: 'Heavy Rain', weatherCode: 63, isRaining: true, isHeavyRain: true };
+    case 'thunderstorm':
+      return { condition: 'Thunderstorm', weatherCode: 95, isRaining: true, isHeavyRain: true };
+  }
+}
+
+function inferPredictedCondition(w: DisplayWeather): ReportedWeatherCondition {
+  const code = w.weatherCode ?? -1;
+  const text = w.condition.toLowerCase();
+  if (
+    code === 95 ||
+    code === 96 ||
+    code === 97 ||
+    code === 99 ||
+    text.includes('thunder') ||
+    text.includes('petir') ||
+    text.includes('badai') ||
+    text.includes('storm')
+  ) {
+    return 'thunderstorm';
+  }
+  if (
+    w.isHeavyRain ||
+    code === 63 ||
+    code === 65 ||
+    code === 67 ||
+    code === 82 ||
+    text.includes('heavy rain') ||
+    text.includes('hujan lebat') ||
+    text.includes('deras')
+  ) {
+    return 'heavy_rain';
+  }
+  if (
+    w.isRaining ||
+    [51, 53, 55, 56, 57, 60, 61, 62, 66, 80, 81].includes(code) ||
+    text.includes('rain') ||
+    text.includes('shower') ||
+    text.includes('drizzle') ||
+    text.includes('hujan') ||
+    text.includes('gerimis')
+  ) {
+    return 'light_rain';
+  }
+  return 'dry';
+}
+
+function applyOverlayToDisplay(
+  base: DisplayWeather | null,
+  override: ReportedWeatherCondition | null,
+  fallbackTarget: { id: string; name: string; kota: JakartaRegionId },
+): DisplayWeather | null {
+  if (!override) return base;
+  const overlay = overlayConditionFields(override);
+  if (base) {
+    return {
+      ...base,
+      condition: overlay.condition,
+      weatherCode: overlay.weatherCode,
+      isRaining: overlay.isRaining,
+      isHeavyRain: overlay.isHeavyRain,
+    };
+  }
+  return {
+    available: true,
+    areaName: fallbackTarget.name,
+    kota: fallbackTarget.kota,
+    kecamatanId: fallbackTarget.id,
+    kecamatanName: fallbackTarget.name,
+    condition: overlay.condition,
+    weatherCode: overlay.weatherCode,
+    tempC: null,
+    humidityPct: null,
+    isRaining: overlay.isRaining,
+    isHeavyRain: overlay.isHeavyRain,
+    observedAt: null,
+  };
+}
+
+function resolveDisplayTargetKec(
+  context: LiveContext | null,
+  origin: RouteEndpoint | null | undefined,
+  destination: RouteEndpoint | null | undefined,
+  side: 'start' | 'end',
+  hasRegionsPair: boolean,
+  origPreferredKota?: JakartaRegionId,
+  destPreferredKota?: JakartaRegionId,
+): { id: string; name: string; kota: JakartaRegionId; kotaLabel?: string } {
+  if (hasRegionsPair && origin && destination) {
+    const picked =
+      side === 'end'
+        ? nearestKecamatan(destination.coord[1], destination.coord[0], destPreferredKota)
+        : nearestKecamatan(origin.coord[1], origin.coord[0], origPreferredKota);
+    return {
+      id: picked.id,
+      name: picked.name,
+      kota: kotaToRegionId(picked.kota) ?? 'pusat',
+      kotaLabel: picked.kotaLabel,
+    };
+  }
+  if (origin) {
+    const picked = nearestKecamatan(origin.coord[1], origin.coord[0], origPreferredKota);
+    return {
+      id: picked.id,
+      name: picked.name,
+      kota: kotaToRegionId(picked.kota) ?? 'pusat',
+      kotaLabel: picked.kotaLabel,
+    };
+  }
+  if (destination) {
+    const picked = nearestKecamatan(destination.coord[1], destination.coord[0], destPreferredKota);
+    return {
+      id: picked.id,
+      name: picked.name,
+      kota: kotaToRegionId(picked.kota) ?? 'pusat',
+      kotaLabel: picked.kotaLabel,
+    };
+  }
+  const kemayoran = KECAMATAN_BY_ID.get('jakpus-kemayoran');
+  return {
+    id: 'jakpus-kemayoran',
+    name: context?.weather?.areaName || kemayoran?.name || 'Kemayoran',
+    kota: 'pusat',
+    kotaLabel: kemayoran?.kotaLabel,
+  };
+}
+
 function useLiveWeatherEndpoints(
   context: LiveContext | null,
   origin: RouteEndpoint | null | undefined,
@@ -243,6 +448,8 @@ function useLiveWeatherEndpoints(
         const ed = toDisplayFromRegion(pickedEnd, eEntry?.kotaLabel, eEntry?.name);
         if (!sd.kota) sd.kota = sKotaId;
         if (!ed.kota) ed.kota = eKotaId;
+        if (!sd.kecamatanId) sd.kecamatanId = startKec.id;
+        if (!ed.kecamatanId) ed.kecamatanId = endKec.id;
         if (!sd.kecamatanName) sd.kecamatanName = startKec.name;
         if (!ed.kecamatanName) ed.kecamatanName = endKec.name;
         const split =
@@ -250,6 +457,8 @@ function useLiveWeatherEndpoints(
         return {
           startDisplay: sd,
           endDisplay: ed,
+          startKecId: startKec.id,
+          endKecId: endKec.id,
           hasRegionsPair: true,
           isWeatherSplit: split,
         };
@@ -259,6 +468,16 @@ function useLiveWeatherEndpoints(
     return {
       startDisplay: defaultWeather,
       endDisplay: defaultWeather,
+      startKecId: origin
+        ? nearestKecamatan(origin.coord[1], origin.coord[0], origPreferredKota).id
+        : destination
+          ? nearestKecamatan(destination.coord[1], destination.coord[0], destPreferredKota).id
+          : 'jakpus-kemayoran',
+      endKecId: destination
+        ? nearestKecamatan(destination.coord[1], destination.coord[0], destPreferredKota).id
+        : origin
+          ? nearestKecamatan(origin.coord[1], origin.coord[0], origPreferredKota).id
+          : 'jakpus-kemayoran',
       hasRegionsPair: false,
       isWeatherSplit: false,
     };
@@ -291,6 +510,11 @@ export function LiveWeatherCard({
   origPreferredKota,
   destPreferredKota,
   departureHour = null,
+  hasCustomDepartureHour,
+  weatherVotes,
+  onVoteWeather,
+  onUndoWeatherVote,
+  onPickerToggle,
   inline = false,
   paused = false,
   onClose,
@@ -298,6 +522,7 @@ export function LiveWeatherCard({
   const { t, i18n } = useTranslation();
   const isId = i18n.language === 'id';
   const [activeSide, setActiveSide] = useState<'start' | 'end'>('start');
+  const [pickerExpanded, setPickerExpanded] = useState(false);
   const [frontSlot, setFrontSlot] = useState<'a' | 'b'>('a');
   const [slotMoods, setSlotMoods] = useState<{ a: WeatherMood; b: WeatherMood }>({
     a: 'offline',
@@ -305,6 +530,10 @@ export function LiveWeatherCard({
   });
   const frontSlotRef = useRef<'a' | 'b'>('a');
   const currentMoodRef = useRef<WeatherMood | null>(null);
+  const changeButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const isCustomHour =
+    hasCustomDepartureHour ?? (departureHour !== null && departureHour !== undefined);
 
   const { startDisplay, endDisplay, hasRegionsPair } = useLiveWeatherEndpoints(
     context,
@@ -317,27 +546,112 @@ export function LiveWeatherCard({
 
   useEffect(() => {
     setActiveSide('start');
+    setPickerExpanded(false);
   }, [origin?.coord?.[0], origin?.coord?.[1], destination?.coord?.[0], destination?.coord?.[1]]);
 
-  const shownWeather = hasRegionsPair
+  const rawShownWeather = hasRegionsPair
     ? activeSide === 'end'
       ? endDisplay
       : startDisplay
     : startDisplay;
 
+  const targetKec = useMemo(
+    () =>
+      resolveDisplayTargetKec(
+        context,
+        origin,
+        destination,
+        activeSide,
+        hasRegionsPair,
+        origPreferredKota,
+        destPreferredKota,
+      ),
+    [context, origin, destination, activeSide, hasRegionsPair, origPreferredKota, destPreferredKota],
+  );
+
+  const targetAreaLabel = hasRegionsPair
+    ? rawShownWeather?.kecamatanName ||
+      targetKec.name ||
+      rawShownWeather?.areaName ||
+      t('dipml.live.defaultCity')
+    : origin || destination
+      ? targetKec.name || rawShownWeather?.areaName || t('dipml.live.defaultCity')
+      : rawShownWeather?.areaName || targetKec.name || t('dipml.live.defaultCity');
+
+  const activeVote = getActiveVote(weatherVotes, targetKec.id, isCustomHour);
+  const communityConsensus = getActiveCommunityConsensus(
+    context?.communityWeather,
+    targetKec.id,
+    isCustomHour,
+  );
+
+  const overlayCondition: ReportedWeatherCondition | null =
+    activeVote && !activeVote.accurate
+      ? activeVote.condition
+      : !activeVote && communityConsensus?.overrideApplied && communityConsensus.leadingCondition
+        ? communityConsensus.leadingCondition
+        : null;
+
+  const shownWeather = useMemo(
+    () => applyOverlayToDisplay(rawShownWeather, overlayCondition, targetKec),
+    [rawShownWeather, overlayCondition, targetKec],
+  );
+
+  const shownConditionLabel = overlayCondition
+    ? t(`dipml.live.voteOption.${overlayCondition}`)
+    : shownWeather
+      ? localizeCondition(shownWeather.condition, isId)
+      : '';
+
+  useEffect(() => {
+    setPickerExpanded(false);
+  }, [targetKec.id, activeVote?.votedAt, isCustomHour]);
+
+  useEffect(() => {
+    onPickerToggle?.(pickerExpanded);
+  }, [pickerExpanded, onPickerToggle]);
+
+  useEffect(() => {
+    if (!inline || !pickerExpanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPickerExpanded(false);
+        changeButtonRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [inline, pickerExpanded]);
+
+  // Safety invariant: floodZones and BMKG alerts ALWAYS reflect raw feeds, never hidden by a Dry vote.
   const floods = context?.floods?.available ? context.floods : null;
   const floodCount = floods?.activeCount ?? 0;
   const alerts = useMemo(
-    () => alertsMatchingDisplay(context?.alerts, shownWeather, hasRegionsPair),
-    [context?.alerts, shownWeather, hasRegionsPair],
+    () => alertsMatchingDisplay(context?.alerts, rawShownWeather ?? shownWeather, hasRegionsPair),
+    [context?.alerts, rawShownWeather, shownWeather, hasRegionsPair],
   );
   const alertCount = alerts.length;
   const anyHazard = floodCount > 0 || alertCount > 0;
+  const showDryDuringBmkgAlert = alertCount > 0 && activeVote?.condition === 'dry';
+
+  const communityText = useMemo(() => {
+    if (isCustomHour || !communityConsensus || !communityConsensus.leadingCondition) return null;
+    const count = communityConsensus.leadingVotes || communityConsensus.totalVotes;
+    if (communityConsensus.overrideApplied) {
+      return t('dipml.live.communityLabel', { count });
+    }
+    return t('dipml.live.communityNearby', {
+      count,
+      condition: t(`dipml.live.voteOption.${communityConsensus.leadingCondition}`),
+    });
+  }, [isCustomHour, communityConsensus, t]);
 
   const activeJakartaHour =
     departureHour !== null && departureHour !== undefined
       ? departureHour
-      : resolveJakartaHour(shownWeather?.observedAt, context?.fetchedAt);
+      : resolveJakartaHour(rawShownWeather?.observedAt ?? shownWeather?.observedAt, context?.fetchedAt);
 
   const targetMood = resolveWeatherMood({
     available: Boolean(shownWeather?.available),
@@ -365,13 +679,205 @@ export function LiveWeatherCard({
   }, [targetMood]);
 
   const observedClock =
-    formatObservedClock(shownWeather?.observedAt ?? null) ??
+    formatObservedClock(rawShownWeather?.observedAt ?? null) ??
     formatObservedClock(context?.fetchedAt ?? null);
 
   const tempRounded =
-    shownWeather && shownWeather.tempC !== null && Number.isFinite(shownWeather.tempC)
-      ? Math.round(shownWeather.tempC)
+    rawShownWeather && rawShownWeather.tempC !== null && Number.isFinite(rawShownWeather.tempC)
+      ? Math.round(rawShownWeather.tempC)
       : null;
+
+  const humidityRounded =
+    rawShownWeather &&
+    rawShownWeather.humidityPct !== null &&
+    Number.isFinite(rawShownWeather.humidityPct)
+      ? Math.round(rawShownWeather.humidityPct)
+      : null;
+
+  const handleConfirmYes = () => {
+    if (!onVoteWeather || !rawShownWeather?.available) return;
+    setPickerExpanded(false);
+    onVoteWeather({
+      kecamatanId: targetKec.id,
+      kecamatanName: targetKec.name,
+      kota: targetKec.kota,
+      accurate: true,
+      condition: inferPredictedCondition(rawShownWeather),
+      predictedCondition: rawShownWeather.condition,
+    });
+  };
+
+  const handleSelectCondition = (condition: ReportedWeatherCondition) => {
+    if (!onVoteWeather) return;
+    setPickerExpanded(false);
+    onVoteWeather({
+      kecamatanId: targetKec.id,
+      kecamatanName: targetKec.name,
+      kota: targetKec.kota,
+      accurate: false,
+      condition,
+      predictedCondition: rawShownWeather?.available ? rawShownWeather.condition : null,
+    });
+  };
+
+  const renderVoteFooter = () => {
+    if (!onVoteWeather) return null;
+
+    const footerBg = pickerExpanded
+      ? 'bg-[rgba(6,16,32,0.36)]'
+      : 'bg-[rgba(6,16,32,0.28)]';
+    const footerPad = inline ? 'px-3.5 py-2' : 'px-4 py-2.5';
+
+    // Flat translucent strip — intentionally zero backdrop-blur-* for mobile GPU safety.
+    return (
+      <div
+        className={`@container relative z-10 border-t border-white/15 transition-colors duration-150 ${footerBg} ${footerPad}`}
+      >
+        {isCustomHour ? (
+          <div className="flex min-h-[24px] items-center justify-between gap-2 text-[11.5px] font-medium text-white/80">
+            <span>{t('dipml.live.voteLiveOnly')}</span>
+          </div>
+        ) : activeVote && !pickerExpanded ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-semibold leading-tight text-white">
+                <Check className="h-3.5 w-3.5 shrink-0 text-white" aria-hidden="true" />
+                <span className="truncate">
+                  {activeVote.accurate
+                    ? t('dipml.live.voteConfirmed')
+                    : t('dipml.live.voteOverride', {
+                        condition: t(`dipml.live.voteOption.${activeVote.condition}`),
+                      })}
+                </span>
+              </div>
+              {activeVote.syncState === 'shared' && (
+                <span className="truncate pl-5 text-[10.5px] font-medium leading-tight text-white/80">
+                  {t('dipml.live.voteSharedHint', { area: targetAreaLabel })}
+                </span>
+              )}
+              {activeVote.syncState === 'local_only' && (
+                <span className="truncate pl-5 text-[10.5px] font-medium leading-tight text-white/80">
+                  {t('dipml.live.voteLocalHint')}
+                </span>
+              )}
+            </div>
+
+            {onUndoWeatherVote && (
+              <button
+                type="button"
+                onClick={() => onUndoWeatherVote(activeVote.kecamatanId)}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full border border-white/25 bg-white/15 px-3 text-[11.5px] font-semibold text-white transition-colors hover:bg-white/24 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white lg:min-h-[28px] lg:px-2.5"
+              >
+                {t('dipml.live.undo')}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col">
+            {!pickerExpanded && (
+              <div className="flex items-center justify-between gap-2">
+                <p className="m-0 min-w-0 text-[11.5px] font-medium leading-tight text-white/95">
+                  {rawShownWeather?.available
+                    ? t('dipml.live.votePrompt', { area: targetAreaLabel })
+                    : t('dipml.live.votePromptNoFeed', { area: targetAreaLabel })}
+                </p>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {rawShownWeather?.available && (
+                    <button
+                      type="button"
+                      aria-pressed={false}
+                      aria-label={t('dipml.live.voteYesAria', {
+                        condition: localizeCondition(rawShownWeather.condition, isId),
+                        area: targetAreaLabel,
+                      })}
+                      onClick={handleConfirmYes}
+                      className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded-full border border-white/25 bg-white/15 px-3 text-[11.5px] font-semibold text-white transition-colors hover:bg-white/24 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white lg:min-h-[28px] lg:px-2.5"
+                    >
+                      {t('dipml.live.voteYes')}
+                    </button>
+                  )}
+                  <button
+                    ref={changeButtonRef}
+                    type="button"
+                    aria-expanded={pickerExpanded}
+                    onClick={() => setPickerExpanded(true)}
+                    className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded-full border border-white/25 bg-white/15 px-3 text-[11.5px] font-semibold text-white transition-colors hover:bg-white/24 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white lg:min-h-[28px] lg:px-2.5"
+                  >
+                    {t('dipml.live.voteChange')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div
+              aria-hidden={!pickerExpanded}
+              className={`grid transition-[grid-template-rows,opacity] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                pickerExpanded
+                  ? 'grid-rows-[1fr] opacity-100'
+                  : 'pointer-events-none invisible grid-rows-[0fr] opacity-0'
+              }`}
+            >
+              <div className="overflow-hidden">
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 text-[11.5px] font-semibold leading-tight text-white">
+                      {t('dipml.live.votePickerTitle', { area: targetAreaLabel })}
+                    </span>
+                    <button
+                      type="button"
+                      tabIndex={pickerExpanded ? 0 : -1}
+                      onClick={() => {
+                        setPickerExpanded(false);
+                        changeButtonRef.current?.focus();
+                      }}
+                      className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full px-2.5 text-[11.5px] font-semibold text-white/90 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white lg:min-h-[26px] lg:px-2"
+                    >
+                      {t('dipml.live.voteCancel')}
+                    </button>
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label={t('dipml.live.votePickerTitle', { area: targetAreaLabel })}
+                    className={
+                      inline
+                        ? 'grid grid-cols-2 gap-1.5 @[330px]:grid-cols-4'
+                        : 'grid grid-cols-2 gap-1.5'
+                    }
+                  >
+                    {WEATHER_VOTE_OPTIONS.map((opt) => {
+                      const isSelected = Boolean(
+                        activeVote && !activeVote.accurate && activeVote.condition === opt,
+                      );
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          tabIndex={pickerExpanded ? 0 : -1}
+                          aria-pressed={isSelected}
+                          onClick={() => handleSelectCondition(opt)}
+                          className={`inline-flex min-h-[44px] items-center justify-center rounded-full border px-2 text-center text-[11.5px] font-semibold leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white lg:min-h-[30px] ${
+                            inline ? '@[330px]:px-1.5 @[330px]:text-[11px]' : ''
+                          } ${
+                            isSelected
+                              ? 'border-white bg-white/95 text-[#1d2530]'
+                              : 'border-white/25 bg-white/15 text-white hover:bg-white/24'
+                          }`}
+                        >
+                          {t(`dipml.live.voteOption.${opt}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderStartEndTabs = (compactTabs: boolean) =>
     hasRegionsPair ? (
@@ -492,11 +998,11 @@ export function LiveWeatherCard({
             <div className="flex min-w-0 items-center gap-1.5">
               <div className="min-w-0">
                 <h3 className="truncate text-[13px] font-bold leading-tight tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
-                  {shownWeather?.areaName || t('dipml.live.defaultCity')}
+                  {targetAreaLabel}
                 </h3>
-                {shownWeather?.kotaLabel && (
+                {(rawShownWeather?.kotaLabel ?? targetKec.kotaLabel) && (
                   <p className="truncate text-[10.5px] font-medium leading-none text-white/78">
-                    {shownWeather.kotaLabel}
+                    {rawShownWeather?.kotaLabel ?? targetKec.kotaLabel}
                   </p>
                 )}
               </div>
@@ -534,31 +1040,43 @@ export function LiveWeatherCard({
                   </span>
                   <div className="min-w-0">
                     <p className="truncate text-[13.5px] font-bold leading-tight text-white drop-shadow-[0_1px_3px_rgba(6,16,32,0.48)]">
-                      {localizeCondition(shownWeather.condition, isId)}
+                      {shownConditionLabel}
                     </p>
                     {observedClock && (
                       <p className="font-num text-[11px] font-medium text-white/88">
                         {observedClock} WIB
                       </p>
                     )}
+                    {communityText && (
+                      <p className="truncate text-[10.5px] font-medium text-white/82">
+                        {communityText}
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                {shownWeather.humidityPct !== null && Number.isFinite(shownWeather.humidityPct) && (
+                {humidityRounded !== null && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/25 bg-black/24 px-2 py-0.5 text-[11.5px] font-semibold text-white backdrop-blur-md">
                     <Droplets className="h-3 w-3 shrink-0 text-white/92" aria-hidden="true" />
-                    <span className="font-num">{Math.round(shownWeather.humidityPct)}%</span>
+                    <span className="font-num">{humidityRounded}%</span>
                   </span>
                 )}
               </>
             ) : (
-              <div className="flex items-baseline gap-2 py-0.5">
-                <span className="font-num text-[28px] font-extrabold leading-none text-white/90">
-                  --°
-                </span>
-                <p className="text-[12.5px] font-semibold text-white/86">
-                  {t('dipml.live.weatherUnavailableShort')}
-                </p>
+              <div className="flex flex-col gap-0.5 py-0.5">
+                <div className="flex items-baseline gap-2">
+                  <span className="font-num text-[28px] font-extrabold leading-none text-white/90">
+                    --°
+                  </span>
+                  <p className="text-[12.5px] font-semibold text-white/86">
+                    {t('dipml.live.weatherUnavailableShort')}
+                  </p>
+                </div>
+                {communityText && (
+                  <p className="truncate text-[10.5px] font-medium text-white/82">
+                    {communityText}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -589,17 +1107,24 @@ export function LiveWeatherCard({
                   </div>
                 )}
                 {alertCount > 0 && (
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-white">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.9)]"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">
-                      {alerts[0].event || alerts[0].title}
-                      {alerts[0].kecamatan.length > 0
-                        ? ` · ${alerts[0].kecamatan.slice(0, 2).join(', ')}`
-                        : ''}
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] font-bold text-white">
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.9)]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        {alerts[0].event || alerts[0].title}
+                        {alerts[0].kecamatan.length > 0
+                          ? ` · ${alerts[0].kecamatan.slice(0, 2).join(', ')}`
+                          : ''}
+                      </span>
                     </span>
+                    {showDryDuringBmkgAlert && (
+                      <span className="shrink-0 rounded-full border border-[#fbbf24]/45 bg-[#fbbf24]/25 px-1.5 py-0.5 text-[10px] font-bold text-[#fef3c7]">
+                        {t('dipml.live.bmkgStillActive')}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -645,11 +1170,11 @@ export function LiveWeatherCard({
             <div className="flex min-w-0 items-center gap-2">
               <div className="min-w-0">
                 <h3 className="truncate text-[14px] font-bold leading-tight tracking-[-0.01em] text-white drop-shadow-[0_1px_3px_rgba(6,18,38,0.55)]">
-                  {shownWeather?.areaName || t('dipml.live.defaultCity')}
+                  {targetAreaLabel}
                 </h3>
-                {shownWeather?.kotaLabel && (
+                {(rawShownWeather?.kotaLabel ?? targetKec.kotaLabel) && (
                   <p className="truncate text-[11px] font-medium leading-none text-white/78">
-                    {shownWeather.kotaLabel}
+                    {rawShownWeather?.kotaLabel ?? targetKec.kotaLabel}
                   </p>
                 )}
               </div>
@@ -697,14 +1222,19 @@ export function LiveWeatherCard({
                     {tempRounded !== null ? `${tempRounded}°` : '--°'}
                   </div>
                   <p className="mt-1 text-[14.5px] font-bold tracking-[-0.01em] text-white/96 drop-shadow-[0_1px_3px_rgba(0,0,0,0.28)]">
-                    {localizeCondition(shownWeather.condition, isId)}
+                    {shownConditionLabel}
                   </p>
+                  {communityText && (
+                    <p className="text-[11px] font-medium text-white/82">
+                      {communityText}
+                    </p>
+                  )}
                 </div>
 
-                {shownWeather.humidityPct !== null && Number.isFinite(shownWeather.humidityPct) && (
+                {humidityRounded !== null && (
                   <div className="mb-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-white/25 bg-white/18 px-2.5 py-1 text-[12px] font-semibold text-white backdrop-blur-md">
                     <Droplets className="h-3.5 w-3.5 shrink-0 text-white/92" aria-hidden="true" />
-                    <span className="font-num">{Math.round(shownWeather.humidityPct)}%</span>
+                    <span className="font-num">{humidityRounded}%</span>
                   </div>
                 )}
               </>
@@ -716,6 +1246,11 @@ export function LiveWeatherCard({
                 <p className="text-[13.5px] font-semibold text-white/88">
                   {t('dipml.live.weatherUnavailableShort')}
                 </p>
+                {communityText && (
+                  <p className="text-[11px] font-medium text-white/82">
+                    {communityText}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -761,15 +1296,22 @@ export function LiveWeatherCard({
 
                   {alertCount > 0 && (
                     <div className="flex flex-col gap-0.5">
-                      <span className="inline-flex items-center gap-2 text-[12px] font-bold text-white">
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.85)]"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">
-                          {alerts[0].event || alerts[0].title}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-bold text-white">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24] shadow-[0_0_8px_rgba(251,191,36,0.85)]"
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">
+                            {alerts[0].event || alerts[0].title}
+                          </span>
                         </span>
-                      </span>
+                        {showDryDuringBmkgAlert && (
+                          <span className="shrink-0 rounded-full border border-[#fbbf24]/45 bg-[#fbbf24]/25 px-1.5 py-0.5 text-[10px] font-bold text-[#fef3c7]">
+                            {t('dipml.live.bmkgStillActive')}
+                          </span>
+                        )}
+                      </div>
                       {alerts[0].kecamatan.length > 0 && (
                         <p className="truncate pl-4 text-[11px] font-medium text-white/86">
                           {alerts[0].kecamatan.slice(0, 3).join(', ')}
@@ -798,6 +1340,8 @@ export function LiveWeatherCard({
           </div>
         </div>
       )}
+
+      {renderVoteFooter()}
     </div>
   );
 }
@@ -813,11 +1357,16 @@ export function LiveContextPill({
   origPreferredKota,
   destPreferredKota,
   departureHour = null,
+  hasCustomDepartureHour,
+  weatherVotes,
+  onVoteWeather,
+  onUndoWeatherVote,
   compact = false,
 }: LiveContextPillProps) {
   const { t, i18n } = useTranslation();
   const isId = i18n.language === 'id';
   const [open, setOpen] = useState(false);
+  const [pickerExpanded, setPickerExpanded] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number }>({
@@ -826,7 +1375,16 @@ export function LiveContextPill({
     width: 312,
   });
 
-  const { startDisplay, endDisplay, hasRegionsPair, isWeatherSplit } = useLiveWeatherEndpoints(
+  const isCustomHour =
+    hasCustomDepartureHour ?? (departureHour !== null && departureHour !== undefined);
+
+  const {
+    startDisplay: rawStartDisplay,
+    endDisplay: rawEndDisplay,
+    startKecId,
+    endKecId,
+    hasRegionsPair,
+  } = useLiveWeatherEndpoints(
     context,
     origin,
     destination,
@@ -835,11 +1393,80 @@ export function LiveContextPill({
     destPreferredKota,
   );
 
+  const startTarget = useMemo(
+    () =>
+      resolveDisplayTargetKec(
+        context,
+        origin,
+        destination,
+        'start',
+        hasRegionsPair,
+        origPreferredKota,
+        destPreferredKota,
+      ),
+    [context, origin, destination, hasRegionsPair, origPreferredKota, destPreferredKota],
+  );
+  const endTarget = useMemo(
+    () =>
+      resolveDisplayTargetKec(
+        context,
+        origin,
+        destination,
+        'end',
+        hasRegionsPair,
+        origPreferredKota,
+        destPreferredKota,
+      ),
+    [context, origin, destination, hasRegionsPair, origPreferredKota, destPreferredKota],
+  );
+
+  const startVote = getActiveVote(weatherVotes, startKecId, isCustomHour);
+  const endVote = getActiveVote(weatherVotes, endKecId, isCustomHour);
+  const startCommunity = getActiveCommunityConsensus(
+    context?.communityWeather,
+    startKecId,
+    isCustomHour,
+  );
+  const endCommunity = getActiveCommunityConsensus(
+    context?.communityWeather,
+    endKecId,
+    isCustomHour,
+  );
+
+  const startOverride =
+    startVote && !startVote.accurate
+      ? startVote.condition
+      : !startVote && startCommunity?.overrideApplied && startCommunity.leadingCondition
+        ? startCommunity.leadingCondition
+        : null;
+  const endOverride =
+    endVote && !endVote.accurate
+      ? endVote.condition
+      : !endVote && endCommunity?.overrideApplied && endCommunity.leadingCondition
+        ? endCommunity.leadingCondition
+        : null;
+
+  const startDisplay = useMemo(
+    () => applyOverlayToDisplay(rawStartDisplay, startOverride, startTarget),
+    [rawStartDisplay, startOverride, startTarget],
+  );
+  const endDisplay = useMemo(
+    () => applyOverlayToDisplay(rawEndDisplay, endOverride, endTarget),
+    [rawEndDisplay, endOverride, endTarget],
+  );
+  const isWeatherSplit = Boolean(
+    hasRegionsPair &&
+      startDisplay &&
+      endDisplay &&
+      (startDisplay.isRaining !== endDisplay.isRaining ||
+        startDisplay.isHeavyRain !== endDisplay.isHeavyRain),
+  );
+
   const floods = context?.floods?.available ? context.floods : null;
   const floodCount = floods?.activeCount ?? 0;
   const alertCount = useMemo(
-    () => alertsMatchingDisplay(context?.alerts, startDisplay, hasRegionsPair).length,
-    [context?.alerts, startDisplay, hasRegionsPair],
+    () => alertsMatchingDisplay(context?.alerts, rawStartDisplay ?? startDisplay, hasRegionsPair).length,
+    [context?.alerts, rawStartDisplay, startDisplay, hasRegionsPair],
   );
   const anyHazard = floodCount > 0 || alertCount > 0;
 
@@ -854,7 +1481,7 @@ export function LiveContextPill({
   const activeJakartaHour =
     departureHour !== null && departureHour !== undefined
       ? departureHour
-      : resolveJakartaHour(pillWeather?.observedAt, context?.fetchedAt);
+      : resolveJakartaHour(rawStartDisplay?.observedAt ?? pillWeather?.observedAt, context?.fetchedAt);
 
   const targetMood = resolveWeatherMood({
     available: Boolean(pillWeather?.available),
@@ -880,11 +1507,12 @@ export function LiveContextPill({
     }
     if (left < margin) left = margin;
 
-    const estHeight = hasRegionsPair ? 350 : 312;
+    const baseEstHeight = hasRegionsPair ? 392 : 354;
+    const estHeight = Math.min(vh - margin * 2, pickerExpanded ? baseEstHeight + 68 : baseEstHeight);
     const openAbove = rect.bottom + 8 + estHeight > vh - margin && rect.top - 8 > estHeight * 0.65;
     const top = openAbove
       ? Math.max(margin, rect.top - Math.min(estHeight, rect.top - margin) - 6)
-      : Math.min(vh - margin - 240, rect.bottom + 6);
+      : Math.max(margin, Math.min(vh - margin - estHeight, rect.bottom + 6));
 
     setPopoverPos({
       top: Math.round(top),
@@ -893,10 +1521,16 @@ export function LiveContextPill({
     });
   };
 
+  useEffect(() => {
+    if (!open) setPickerExpanded(false);
+  }, [open]);
+
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-  }, [open, hasRegionsPair]);
+    const raf = window.requestAnimationFrame(() => updatePosition());
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, hasRegionsPair, pickerExpanded]);
 
   useEffect(() => {
     if (!open) return;
@@ -925,7 +1559,7 @@ export function LiveContextPill({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [open]);
+  }, [open, hasRegionsPair, pickerExpanded]);
 
   const pillTemp =
     pillWeather && pillWeather.tempC !== null && Number.isFinite(pillWeather.tempC)
@@ -1017,7 +1651,7 @@ export function LiveContextPill({
               left: `${popoverPos.left}px`,
               width: `${popoverPos.width}px`,
             }}
-            className="fixed z-50"
+            className="fixed z-50 max-h-[calc(100dvh-24px)] overflow-y-auto overscroll-contain rounded-[22px]"
           >
             <LiveWeatherCard
               context={context}
@@ -1030,6 +1664,11 @@ export function LiveContextPill({
               origPreferredKota={origPreferredKota}
               destPreferredKota={destPreferredKota}
               departureHour={departureHour}
+              hasCustomDepartureHour={isCustomHour}
+              weatherVotes={weatherVotes}
+              onVoteWeather={onVoteWeather}
+              onUndoWeatherVote={onUndoWeatherVote}
+              onPickerToggle={setPickerExpanded}
               onClose={() => setOpen(false)}
             />
           </div>,

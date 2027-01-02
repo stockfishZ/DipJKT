@@ -84,10 +84,6 @@
     "activeCount_one": "{{count}} active",
     "activeCount_other": "{{count}} active",
     "clearAll": "Clear switches",
-    "raining": {
-      "label": "Raining",
-      "hint": "Prefers covered rail and BRT, avoids motorcycle rides, flags open-air Mikrotrans waits."
-    },
     "heavyBags": {
       "label": "Heavy bags",
       "hint": "Cuts walking distance, avoids extra transfers, prefers car rides over motorcycle."
@@ -388,8 +384,6 @@
       "floodActive_one": "{{count}} active zone · highest: {{severity}}",
       "floodActive_other": "{{count}} active zones · highest: {{severity}}",
       "floodUnavailable": "Flood feed unavailable right now.",
-      "autoRainLabel": "Auto-adjust for live rain",
-      "autoRainHint": "Adds wet-road delays when BMKG reports rain.",
       "refresh": "Refresh",
       "refreshing": "Refreshing",
       "credits": "BMKG · PetaBencana.id · Zenodo v2 · TomTom pattern",
@@ -404,11 +398,33 @@
       "floodActiveShort_one": "{{count}} active flood",
       "floodActiveShort_other": "{{count}} active floods",
       "floodUnavailableShort": "Flood status unavailable",
-      "autoRainBoost": "Include live rain delays",
-      "autoRainBoostHint": "Adds wet-road delays when BMKG reports rain.",
+      "autoRainBoost": "Include rain delays",
+      "autoRainBoostHint": "Adds wet-road delays for BMKG or reported rain.",
       "regionSwitcherAria": "Switch between start and end weather",
       "startTab": "Start",
-      "endTab": "End"
+      "endTab": "End",
+      "votePrompt": "Is our weather accurate in {{area}}?",
+      "votePromptNoFeed": "How's {{area}} now?",
+      "voteYes": "Yes",
+      "voteYesAria": "Confirm {{condition}} in {{area}}",
+      "voteChange": "Not right",
+      "votePickerTitle": "What's it like in {{area}}?",
+      "voteCancel": "Cancel",
+      "voteOption": {
+        "dry": "Dry",
+        "light_rain": "Light rain",
+        "heavy_rain": "Heavy rain",
+        "thunderstorm": "Storm"
+      },
+      "voteConfirmed": "Confirmed",
+      "voteOverride": "You: {{condition}}",
+      "voteSharedHint": "Shared for {{area}} · 30 min",
+      "voteLocalHint": "Local only · not sent",
+      "voteLiveOnly": "Now only",
+      "undo": "Undo",
+      "communityNearby": "{{count}} riders reported {{condition}}",
+      "communityLabel": "Community report ({{count}} riders)",
+      "bmkgStillActive": "BMKG alert still active"
     },
     "levels": {
       "clear": "Clear",
@@ -434,7 +450,9 @@
       "cfd": "CFD",
       "floodNearby": "Flood nearby",
       "rainAdj": "Rain adj.",
-      "liveRain": "BMKG rain"
+      "liveRain": "BMKG rain",
+      "userRain": "Rain (you)",
+      "communityRain": "Community rain"
     },
     "severity": {
       "unknown": "Active",
@@ -450,8 +468,6 @@
       "legCoverage": "{{pct}}% road match",
       "ggNote": "Odd-Even hours active. Car rides may reroute or require a matching plate.",
       "cfdNote": "Sunday Car Free Day along Sudirman-Thamrin (06:00-10:00). Surface detour added.",
-      "rainNoteLive": "Adjusted for live BMKG rainfall.",
-      "rainNoteManual": "Adjusted for active Raining toggle.",
       "floodNote": "PetaBencana flood zone nearby ({{severity}}). Extra buffer added to road legs.",
       "footer": "Historical estimates from 2025-26 road data (weekdays/weekends modeled from citywide pattern) + live BMKG/PetaBencana when online. Non-commercial.",
       "perLegTitle": "By leg",
@@ -466,6 +482,22 @@
       "ggHours": "Ganjil-Genap hours",
       "cfdDetour": "Car Free Day detour",
       "railClear": "Not affected by traffic"
+    },
+    "notice": {
+      "updatedTop": "Thanks — routes updated. {{mode}} now #1.",
+      "updatedTopGeneric": "Thanks — options changed. Back to see #1.",
+      "updatedEta": "Thanks — updated to {{min}} min ({{delta}}).",
+      "updatedMode": "Thanks — switched to updated {{mode}} option.",
+      "updatedGeneric": "Thanks — route options updated.",
+      "stillBest": "Thanks — this route is still your best match.",
+      "accurateAck": "Thanks for confirming {{area}}.",
+      "revertedChanged": "Undone — back to BMKG forecast. Routes updated.",
+      "revertedSame": "Undone — back to BMKG forecast.",
+      "offlineTail": "Updated on this device only.",
+      "rainDelaysOff": "Thanks — rain delays are off. Turn on for wet-road time.",
+      "turnOn": "Turn on",
+      "seeOptions": "See options",
+      "dismiss": "Dismiss"
     }
   },
   "strip": {

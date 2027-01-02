@@ -84,6 +84,7 @@ pub struct AppState {
     pub places: Arc<PlacesData>,
     pub geocoder: Arc<dyn PlaceGeocoder>,
     pub reports: ReportStore,
+    pub weather_votes: routes::WeatherVoteRuntime,
     pub network_json: Bytes,
     pub places_json: Bytes,
     pub static_dir: Option<PathBuf>,
@@ -137,6 +138,7 @@ impl AppState {
             places: Arc::new(places),
             geocoder,
             reports,
+            weather_votes: routes::WeatherVoteRuntime::from_env(),
             network_json,
             places_json,
             static_dir,
@@ -196,6 +198,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/places", get(routes::get_places))
         .route("/api/places/search", get(routes::search_places))
         .route("/api/context", get(routes::get_context))
+        .route("/api/weather-votes", post(routes::post_weather_vote))
         .route("/api/route", post(routes::post_route))
         .route(
             "/api/reports",

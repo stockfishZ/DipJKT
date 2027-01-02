@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  ArrowUpDown,
   Check,
   CheckCircle2,
   Clock,
@@ -18,6 +19,7 @@ import {
   Repeat2,
   TrainFront,
   Waves,
+  X,
 } from 'lucide-react';
 import { formatDistanceShort, formatIdrShort } from '../../engine/geo';
 import type {
@@ -25,13 +27,123 @@ import type {
   Lang,
   LiveContext,
   LocalizedText,
+  LocalWeatherVoteMap,
   RouteEndpoint,
   RouteLeg,
   RouteOption,
 } from '../../types';
-import { LiveWeatherCard } from './LiveContextPill';
+import { LiveWeatherCard, type WeatherVotePayload } from './LiveContextPill';
 import { ModeBadge } from './ModeBadge';
 import { RouteConditionsStrip } from './RouteConditionsStrip';
+
+export type WeatherUpdateNoticeTone =
+  | 'changed'
+  | 'rain_delays_off'
+  | 'still_best'
+  | 'accurate_ack'
+  | 'reverted_same';
+
+export interface WeatherUpdateNotice {
+  id: string;
+  tone: WeatherUpdateNoticeTone;
+  message: string;
+  /** Optional short secondary note (e.g., offline device-only confirmation). */
+  detail?: string;
+  /** Optional override for the inline action label. */
+  actionLabel?: string;
+}
+
+export interface WeatherNoticeBannerProps {
+  notice: WeatherUpdateNotice;
+  onDismiss?: () => void;
+  /** Only rendered in RouteDetail when tone === 'changed'. */
+  onSeeOptions?: () => void;
+  /** Rendered when tone === 'rain_delays_off'. */
+  onEnableRainDelays?: () => void;
+}
+
+export function WeatherNoticeBanner({
+  notice,
+  onDismiss,
+  onSeeOptions,
+  onEnableRainDelays,
+}: WeatherNoticeBannerProps) {
+  const { t } = useTranslation();
+
+  const toneClasses =
+    notice.tone === 'changed'
+      ? 'border-accent/25 bg-[#eaf1f5] text-ink'
+      : notice.tone === 'rain_delays_off'
+        ? 'border-warn/30 bg-warn-bg text-warn'
+        : 'border-ok/25 bg-ok-bg text-ok';
+
+  const icon =
+    notice.tone === 'changed' ? (
+      <ArrowUpDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+    ) : notice.tone === 'rain_delays_off' ? (
+      <CloudRain className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" aria-hidden="true" />
+    ) : (
+      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+    );
+
+  const showSeeOptions = notice.tone === 'changed' && Boolean(onSeeOptions);
+  const showTurnOn = notice.tone === 'rain_delays_off' && Boolean(onEnableRainDelays);
+
+  return (
+    <motion.div
+      key={notice.id}
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }}
+      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+      className={`flex items-start justify-between gap-2 rounded-[12px] border px-3 py-2 text-[12px] leading-snug ${toneClasses}`}
+    >
+      <div className="flex min-w-0 items-start gap-2">
+        {icon}
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-semibold">{notice.message}</span>
+          {notice.detail && (
+            <span className="text-[11px] font-medium opacity-80">{notice.detail}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {showSeeOptions && (
+          <button
+            type="button"
+            onClick={onSeeOptions}
+            className="relative whitespace-nowrap font-bold text-accent transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent before:absolute before:-inset-y-2 before:-inset-x-1 before:content-['']"
+          >
+            {notice.actionLabel ?? t('dipml.notice.seeOptions')}
+          </button>
+        )}
+        {showTurnOn && (
+          <button
+            type="button"
+            onClick={onEnableRainDelays}
+            className="relative whitespace-nowrap rounded-full border border-warn/35 bg-white/75 px-2.5 py-0.5 text-[11.5px] font-bold text-warn transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-warn before:absolute before:-inset-y-2 before:-inset-x-1 before:content-['']"
+          >
+            {notice.actionLabel ?? t('dipml.notice.turnOn')}
+          </button>
+        )}
+        {onDismiss && (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label={t('dipml.notice.dismiss')}
+            className="relative inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full opacity-75 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current before:absolute before:-inset-2 before:content-['']"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </motion.div>
+  );
+}
 
 export interface RouteDetailProps {
   route: RouteOption;
@@ -53,6 +165,15 @@ export interface RouteDetailProps {
   origPreferredKota?: JakartaRegionId;
   destPreferredKota?: JakartaRegionId;
   departureHour?: number | null;
+  hasCustomDepartureHour?: boolean;
+  weatherVotes?: LocalWeatherVoteMap;
+  onVoteWeather?: (payload: WeatherVotePayload) => void;
+  onUndoWeatherVote?: (kecamatanId: string) => void;
+  weatherNotice?: WeatherUpdateNotice | null;
+  onDismissWeatherNotice?: () => void;
+  onEnableRainDelays?: () => void;
+  /** Stable key for RouteConditionsStrip so silent route ID migrations never remount it. */
+  pinnedKey?: string;
   /** Pause embedded weather canvas when parent sheet is collapsed. */
   weatherPaused?: boolean;
 }
@@ -163,6 +284,14 @@ export function RouteDetail({
   origPreferredKota,
   destPreferredKota,
   departureHour = null,
+  hasCustomDepartureHour,
+  weatherVotes,
+  onVoteWeather,
+  onUndoWeatherVote,
+  weatherNotice = null,
+  onDismissWeatherNotice,
+  onEnableRainDelays,
+  pinnedKey,
   weatherPaused = false,
 }: RouteDetailProps) {
   const { t } = useTranslation();
@@ -317,14 +446,30 @@ export function RouteDetail({
           origPreferredKota={origPreferredKota}
           destPreferredKota={destPreferredKota}
           departureHour={departureHour}
+          hasCustomDepartureHour={hasCustomDepartureHour}
+          weatherVotes={weatherVotes}
+          onVoteWeather={onVoteWeather}
+          onUndoWeatherVote={onUndoWeatherVote}
           paused={weatherPaused}
           inline
         />
       )}
 
+      {/* Slim inline notice banner after weather vote/undo (no double toast) */}
+      <AnimatePresence initial={false}>
+        {weatherNotice && (
+          <WeatherNoticeBanner
+            notice={weatherNotice}
+            onDismiss={onDismissWeatherNotice}
+            onSeeOptions={onBack}
+            onEnableRainDelays={onEnableRainDelays}
+          />
+        )}
+      </AnimatePresence>
+
       {/* Unified A -> B Route Conditions Strip */}
       <RouteConditionsStrip
-        key={route.id}
+        key={pinnedKey ?? route.id}
         route={route}
         originLabel={originLabel}
         destinationLabel={destinationLabel}

@@ -102,7 +102,7 @@ export interface RouteRequest {
   dayOfWeek?: number;
   /** Departure hour in WIB (0..23.99). Omit for live "Now". */
   departureHour?: number;
-  /** Whether to incorporate live BMKG/PetaBencana signals when supplied (default true). */
+  /** Whether to incorporate live BMKG rain delays when supplied (default true). Flood zones and explicit user votes stay active. */
   useLiveContext?: boolean;
   liveRain?: boolean;
   liveHeavyRain?: boolean;
@@ -110,6 +110,89 @@ export interface RouteRequest {
   regions?: Record<JakartaRegionId, RegionWeather>;
   kecamatanWeather?: Record<string, RegionWeather>;
   alerts?: WeatherAlert[];
+  /** Explicit per-kecamatan weather overrides (user votes or active community quorum). */
+  weatherOverrides?: Record<string, WeatherOverride>;
+}
+
+export type ReportedWeatherCondition =
+  | 'dry'
+  | 'light_rain'
+  | 'heavy_rain'
+  | 'thunderstorm';
+
+export type WeatherSource = 'bmkg' | 'user_vote' | 'community_quorum';
+
+export interface WeatherOverride {
+  kecamatanId: string;
+  condition: ReportedWeatherCondition;
+  source: 'user_vote' | 'community_quorum';
+  votedAt: string;
+  expiresAt: string;
+}
+
+export interface WeatherVoteCounts {
+  dry: number;
+  lightRain: number;
+  heavyRain: number;
+  thunderstorm: number;
+}
+
+export interface KecamatanWeatherConsensus {
+  kecamatanId: string;
+  kecamatanName: string;
+  totalVotes: number;
+  counts: WeatherVoteCounts;
+  leadingCondition?: ReportedWeatherCondition | null;
+  leadingVotes: number;
+  quorumMet: boolean;
+  overrideApplied: boolean;
+  windowMinutes: number;
+  expiresAt?: string | null;
+}
+
+export interface WeatherVoteRequest {
+  kecamatanId: string;
+  accurate: boolean;
+  reportedCondition: ReportedWeatherCondition;
+  predictedCondition?: string | null;
+  voterToken: string;
+  withdraw?: boolean;
+}
+
+export interface WeatherVoteResponse {
+  saved: boolean;
+  kecamatanId: string;
+  kecamatanName: string;
+  accurate?: boolean | null;
+  reportedCondition?: ReportedWeatherCondition | null;
+  expiresAt?: string | null;
+  consensus: KecamatanWeatherConsensus;
+}
+
+export interface LocalWeatherVote {
+  kecamatanId: string;
+  kecamatanName: string;
+  kota: JakartaRegionId;
+  accurate: boolean;
+  condition: ReportedWeatherCondition;
+  predictedCondition: string | null;
+  source: 'user_vote';
+  votedAt: string;
+  expiresAt: string;
+  syncState: 'pending' | 'shared' | 'local_only';
+}
+
+export type LocalWeatherVoteMap = Record<string, LocalWeatherVote>;
+
+export interface RouteChangeDiff {
+  noticeKind: 'accurate_ack' | 'updated' | 'still_best' | 'reverted';
+  changed: boolean;
+  topPickChanged: boolean;
+  orderChanged: boolean;
+  modeSwapped: { from: TransitMode; to: TransitMode } | null;
+  pinnedRank: { from: number; to: number | null } | null;
+  pinnedEtaDeltaMin: number | null;
+  topEtaDeltaMin: number | null;
 }
 
 export type JakartaRegionId = 'pusat' | 'selatan' | 'barat' | 'timur' | 'utara';
@@ -210,6 +293,7 @@ export interface LiveContext {
   regions?: Record<JakartaRegionId, RegionWeather>;
   kecamatanWeather?: Record<string, RegionWeather>;
   alerts?: WeatherAlert[];
+  communityWeather?: Record<string, KecamatanWeatherConsensus>;
   errors?: string[];
 }
 
@@ -233,6 +317,7 @@ export interface DipmlLegInfo {
   tempC?: number | null;
   legRaining?: boolean;
   legHeavyRain?: boolean;
+  weatherSource?: WeatherSource;
   stormAlert?: string | null;
 }
 
@@ -248,6 +333,7 @@ export interface DipmlRouteSummary {
   floodSeverity: FloodSeverity | null;
   rainAdjusted: boolean;
   liveWeatherUsed: boolean;
+  rainSource?: WeatherSource;
   sourceLabel: 'road_data' | 'mixed' | 'area_estimate' | 'rail_immune';
   highlights: string[];
   startRegionId?: JakartaRegionId;

@@ -5,6 +5,7 @@ import type {
   DipmlLegInfo,
   LocalizedText,
   Preferences,
+  RouteChangeDiff,
   RouteLeg,
   RouteOption,
   RouteRequest,
@@ -15,12 +16,14 @@ import type {
   Stop,
   TransitLine,
   TransitMode,
+  WeatherSource,
 } from '../types';
 import {
   CFD_ADDED_MINUTES_TJ,
   buildDipmlContext,
   evaluateLegDipml,
   getLineTrafficMultiplier,
+  getSegmentRainState,
   isLineCfdActive,
   lineMaxFloodPenalty,
   summarizeRouteDipml,
@@ -290,8 +293,12 @@ function buildOjolEstimateWithDipml(
   fareIdr: [number, number];
   dipml: DipmlLegInfo;
 } {
-  const raining = conditions.has('raining');
+  const manualRaining = conditions.has('raining');
   const inHurry = conditions.has('inHurry');
+  const segRain = getSegmentRainState(fromCoord, toCoord, dipmlCtx);
+  const carRaining = Boolean(manualRaining || segRain.raining);
+  const carHeavy = Boolean(manualRaining || segRain.heavyRain);
+  const carLight = carRaining && !carHeavy;
 
   let distanceMeters: number;
   let fareIdr: [number, number];
@@ -310,14 +317,21 @@ function buildOjolEstimateWithDipml(
     rideHigh = Math.max(rideLow + 1, est.durationMin[1] - pickupHigh);
   } else {
     // Use dry ride speed as DipML base to avoid double-counting rain slowdown while keeping rain fare surge + pickup wait.
-    const estFare = estimateOjolCar(straightMeters, { raining, afterHours });
-    const estDry = raining ? estimateOjolCar(straightMeters, { raining: false, afterHours }) : estFare;
+    const estFare = estimateOjolCar(straightMeters, {
+      raining: carRaining,
+      lightRain: carLight,
+      heavyRain: carHeavy,
+      afterHours,
+    });
+    const estDry = carRaining
+      ? estimateOjolCar(straightMeters, { raining: false, afterHours })
+      : estFare;
     distanceMeters = estFare.distanceMeters;
     fareIdr = estFare.fareIdr;
     const dryPickupLow = 4;
     const dryPickupHigh = afterHours ? 9 : 8;
-    pickupLow = raining ? 6 : dryPickupLow;
-    pickupHigh = raining ? 12 : dryPickupHigh;
+    pickupLow = carHeavy ? 6 : carLight ? 5 : dryPickupLow;
+    pickupHigh = carHeavy ? 12 : carLight ? 10 : dryPickupHigh;
     rideLow = Math.max(1, estDry.durationMin[0] - dryPickupLow);
     rideHigh = Math.max(rideLow + 1, estDry.durationMin[1] - dryPickupHigh);
   }
@@ -392,11 +406,18 @@ function buildAccessOptions(
         : sorted.slice(0, 3);
     return picked.map(({ stop, dist }) => {
       const dm = Math.round(dist);
+      const fromCoord = isDestination ? stop.coord : coord;
+      const toCoord = isDestination ? coord : stop.coord;
+      const segRain = getSegmentRainState(fromCoord, toCoord, dipmlCtx);
       return {
         stop,
         kind: 'walk',
         distanceMeters: dm,
-        durationMin: estimateWalkMinutes(dm, { heavyBags, raining }),
+        durationMin: estimateWalkMinutes(dm, {
+          heavyBags,
+          raining: raining || segRain.raining,
+          heavyRain: raining || segRain.heavyRain,
+        }),
         fareIdr: [0, 0],
       };
     });
@@ -914,7 +935,12 @@ function materializeLegs(
       const fromStop = STOP_BY_ID.get(edge.fromId);
       const toStop = STOP_BY_ID.get(edge.toId);
       if (fromStop && toStop && edge.distanceMeters >= 25) {
-        const walkDur = estimateWalkMinutes(edge.distanceMeters, { heavyBags, raining });
+        const segRain = getSegmentRainState(fromStop.coord, toStop.coord, dipmlCtx);
+        const walkDur = estimateWalkMinutes(edge.distanceMeters, {
+          heavyBags,
+          raining: raining || segRain.raining,
+          heavyRain: raining || segRain.heavyRain,
+        });
         const walkLeg: RouteLeg = {
           id: `${routeKey}-l${legCounter++}`,
           mode: 'walk',
@@ -1009,11 +1035,119 @@ function summarizeLegs(legs: RouteLeg[]): {
   };
 }
 
-function signatureOfLegs(legs: RouteLeg[]): string {
+/** Canonical signature of a route's non-walk legs for deduplication, pinning, and diffing. */
+export function signatureOfLegs(legs: RouteLeg[]): string {
   return legs
     .filter((l) => l.mode !== 'walk')
     .map((l) => l.lineId ?? l.mode)
     .join('>');
+}
+
+function routeSignatureOrWalk(route: RouteOption): string {
+  return signatureOfLegs(route.legs) || 'walk-only';
+}
+
+function midEtaMin(route: RouteOption): number {
+  return (route.totalDurationMin[0] + route.totalDurationMin[1]) / 2;
+}
+
+function primaryTransitMode(route: RouteOption): TransitMode {
+  return route.legs.find((l) => l.mode !== 'walk')?.mode ?? 'walk';
+}
+
+export interface DiffRouteChangesOptions {
+  pinnedSignature?: string | null;
+  mode: 'override' | 'accurate' | 'undo';
+}
+
+/**
+ * Compare previous and recomputed route lists by canonical leg signature (never raw `id`).
+ * Used by inline Route Steps / Route Options weather confirmation notices.
+ */
+export function diffRouteChanges(
+  prevRoutes: RouteOption[],
+  nextRoutes: RouteOption[],
+  opts: DiffRouteChangesOptions,
+): RouteChangeDiff {
+  const prevTop = prevRoutes[0] ?? null;
+  const nextTop = nextRoutes[0] ?? null;
+  const topPickChanged = Boolean(
+    prevTop && nextTop && routeSignatureOrWalk(prevTop) !== routeSignatureOrWalk(nextTop),
+  );
+  const orderChanged =
+    prevRoutes.map(routeSignatureOrWalk).join('|') !==
+    nextRoutes.map(routeSignatureOrWalk).join('|');
+
+  let pinnedRank: RouteChangeDiff['pinnedRank'] = null;
+  let pinnedEtaDeltaMin: number | null = null;
+  let modeSwapped: RouteChangeDiff['modeSwapped'] = null;
+
+  const pinnedSig = opts.pinnedSignature || null;
+  const prevPinnedIdx = pinnedSig
+    ? prevRoutes.findIndex((r) => routeSignatureOrWalk(r) === pinnedSig)
+    : -1;
+  const nextPinnedIdx = pinnedSig
+    ? nextRoutes.findIndex((r) => routeSignatureOrWalk(r) === pinnedSig)
+    : -1;
+
+  if (prevPinnedIdx >= 0) {
+    pinnedRank = {
+      from: prevPinnedIdx + 1,
+      to: nextPinnedIdx >= 0 ? nextPinnedIdx + 1 : null,
+    };
+    if (nextPinnedIdx >= 0) {
+      pinnedEtaDeltaMin = Math.round(
+        midEtaMin(nextRoutes[nextPinnedIdx]) - midEtaMin(prevRoutes[prevPinnedIdx]),
+      );
+    } else if (nextTop) {
+      const fromMode = primaryTransitMode(prevRoutes[prevPinnedIdx]);
+      const toMode = primaryTransitMode(nextTop);
+      modeSwapped = { from: fromMode, to: toMode };
+    }
+  } else if (topPickChanged && prevTop && nextTop) {
+    const fromMode = primaryTransitMode(prevTop);
+    const toMode = primaryTransitMode(nextTop);
+    if (fromMode !== toMode) {
+      modeSwapped = { from: fromMode, to: toMode };
+    }
+  }
+
+  const topEtaDeltaMin =
+    prevTop && nextTop ? Math.round(midEtaMin(nextTop) - midEtaMin(prevTop)) : null;
+
+  const changed =
+    topPickChanged ||
+    orderChanged ||
+    Boolean(modeSwapped) ||
+    Math.abs(pinnedEtaDeltaMin ?? 0) >= 2 ||
+    Math.abs(topEtaDeltaMin ?? 0) >= 2;
+
+  let noticeKind: RouteChangeDiff['noticeKind'];
+  if (opts.mode === 'accurate') {
+    noticeKind = 'accurate_ack';
+  } else if (opts.mode === 'undo') {
+    noticeKind = 'reverted';
+  } else if (changed) {
+    noticeKind = 'updated';
+  } else {
+    noticeKind = 'still_best';
+  }
+
+  return {
+    noticeKind,
+    changed,
+    topPickChanged,
+    orderChanged,
+    modeSwapped,
+    pinnedRank,
+    pinnedEtaDeltaMin,
+    topEtaDeltaMin,
+  };
+}
+
+function legHasThunderstormCode(leg: RouteLeg): boolean {
+  const code = leg.dipml?.weatherCode;
+  return code === 95 || code === 97;
 }
 
 function legLiveWet(leg: RouteLeg, dipmlCtx: DipmlContext): boolean {
@@ -1021,15 +1155,102 @@ function legLiveWet(leg: RouteLeg, dipmlCtx: DipmlContext): boolean {
   if (dipmlCtx.hasPerLocationWeather) {
     return leg.dipml?.legRaining === true || Boolean(leg.dipml?.stormAlert);
   }
-  return dipmlCtx.rainTier !== 'none' || Boolean(leg.dipml?.stormAlert);
+  return (dipmlCtx.applyRainDelays && dipmlCtx.rainTier !== 'none') || Boolean(leg.dipml?.stormAlert);
 }
 
 function legLiveHeavy(leg: RouteLeg, dipmlCtx: DipmlContext): boolean {
   if (dipmlCtx.userRaining) return false;
   if (dipmlCtx.hasPerLocationWeather) {
-    return leg.dipml?.legHeavyRain === true || Boolean(leg.dipml?.stormAlert);
+    return (
+      leg.dipml?.legHeavyRain === true ||
+      legHasThunderstormCode(leg) ||
+      Boolean(leg.dipml?.stormAlert)
+    );
   }
-  return dipmlCtx.rainTier === 'heavy' || Boolean(leg.dipml?.stormAlert);
+  return (
+    (dipmlCtx.applyRainDelays && dipmlCtx.rainTier === 'heavy') ||
+    Boolean(leg.dipml?.stormAlert)
+  );
+}
+
+function pickViolationSource(legs: RouteLeg[]): WeatherSource {
+  let best: WeatherSource = 'bmkg';
+  let bestPrio = 0;
+  for (const leg of legs) {
+    const src = leg.dipml?.weatherSource;
+    const prio = src === 'user_vote' ? 3 : src === 'community_quorum' ? 2 : src === 'bmkg' ? 1 : 0;
+    if (prio > bestPrio) {
+      bestPrio = prio;
+      best = src ?? 'bmkg';
+    }
+  }
+  return best;
+}
+
+function formatMotoRainSummary(
+  source: WeatherSource,
+  hasCapStormAlert: boolean,
+  isThunderstormVote: boolean,
+): LocalizedText {
+  if (hasCapStormAlert) {
+    return {
+      en: 'Motorcycle ojol passes through an active storm alert',
+      id: 'Ojol motor melewati peringatan badai aktif',
+    };
+  }
+  if (isThunderstormVote) {
+    if (source === 'user_vote') {
+      return {
+        en: 'Motorcycle ojol exposed to storm — Rain (you)',
+        id: 'Ojol motor berisiko badai — Hujan (kamu)',
+      };
+    }
+    if (source === 'community_quorum') {
+      return {
+        en: 'Motorcycle ojol exposed to storm — Community rain report',
+        id: 'Ojol motor berisiko badai — Laporan hujan warga',
+      };
+    }
+    return {
+      en: 'Motorcycle ojol exposed to thunderstorm on this route',
+      id: 'Ojol motor berisiko hujan petir (BMKG) di rute ini',
+    };
+  }
+  if (source === 'user_vote') {
+    return {
+      en: 'Motorcycle ojol exposed to rain — Rain (you)',
+      id: 'Ojol motor berisiko kehujanan — Hujan (kamu)',
+    };
+  }
+  if (source === 'community_quorum') {
+    return {
+      en: 'Motorcycle ojol exposed to rain — Community rain report',
+      id: 'Ojol motor berisiko kehujanan — Laporan hujan warga',
+    };
+  }
+  return {
+    en: 'Motorcycle ojol exposed to live BMKG rain on this route',
+    id: 'Ojol motor berisiko kehujanan (BMKG) di rute ini',
+  };
+}
+
+function formatMikroRainSummary(source: WeatherSource): LocalizedText {
+  if (source === 'user_vote') {
+    return {
+      en: 'Open-air curb wait for Mikrotrans — Rain (you)',
+      id: 'Menunggu Mikrotrans di pinggir jalan — Hujan (kamu)',
+    };
+  }
+  if (source === 'community_quorum') {
+    return {
+      en: 'Open-air curb wait for Mikrotrans — Community rain report',
+      id: 'Menunggu Mikrotrans di pinggir jalan — Laporan hujan warga',
+    };
+  }
+  return {
+    en: 'Open-air curb wait for Mikrotrans in live rain',
+    id: 'Menunggu Mikrotrans di pinggir jalan saat hujan (BMKG)',
+  };
 }
 
 function evaluateCandidate(
@@ -1118,19 +1339,28 @@ function evaluateCandidate(
     });
   }
 
-  // 6. Trip condition checks (manual chips + live BMKG rain/storm exposure on route legs)
+  // 6. Trip condition checks (manual chips + live/voted/community rain or storm exposure on route legs)
   const manualRaining = conditions.has('raining');
   const coarseLiveRain =
-    !manualRaining && !dipmlCtx.hasPerLocationWeather && dipmlCtx.rainTier !== 'none';
+    !manualRaining &&
+    !dipmlCtx.hasPerLocationWeather &&
+    dipmlCtx.applyRainDelays &&
+    dipmlCtx.rainTier !== 'none';
   const coarseLiveHeavy =
-    !manualRaining && !dipmlCtx.hasPerLocationWeather && dipmlCtx.rainTier === 'heavy';
-  const liveMotoExposed =
-    !manualRaining && legs.some((l) => l.mode === 'ojol_moto' && legLiveWet(l, dipmlCtx));
-  const liveMotoStorm =
-    liveMotoExposed &&
-    legs.some((l) => l.mode === 'ojol_moto' && Boolean(l.dipml?.stormAlert));
-  const liveMikroExposed =
-    !manualRaining && legs.some((l) => l.mode === 'mikrotrans' && legLiveWet(l, dipmlCtx));
+    !manualRaining &&
+    !dipmlCtx.hasPerLocationWeather &&
+    dipmlCtx.applyRainDelays &&
+    dipmlCtx.rainTier === 'heavy';
+  const exposedMotoLegs = !manualRaining
+    ? legs.filter((l) => l.mode === 'ojol_moto' && legLiveWet(l, dipmlCtx))
+    : [];
+  const liveMotoExposed = exposedMotoLegs.length > 0;
+  const liveMotoCapStorm = exposedMotoLegs.some((l) => Boolean(l.dipml?.stormAlert));
+  const liveMotoThunderstorm = exposedMotoLegs.some((l) => legHasThunderstormCode(l));
+  const exposedMikroLegs = !manualRaining
+    ? legs.filter((l) => l.mode === 'mikrotrans' && legLiveWet(l, dipmlCtx))
+    : [];
+  const liveMikroExposed = exposedMikroLegs.length > 0;
   const liveRouteWet =
     !manualRaining && (legs.some((l) => legLiveWet(l, dipmlCtx)) || coarseLiveRain);
   const liveRouteHeavy =
@@ -1160,24 +1390,17 @@ function evaluateCandidate(
     violations.push({
       rule: 'conditionConflict',
       severity: 'hard',
-      summary: liveMotoStorm
-        ? {
-            en: 'Motorcycle ojol passes through an active storm alert',
-            id: 'Ojol motor melewati peringatan badai aktif',
-          }
-        : {
-            en: 'Motorcycle ojol exposed to live BMKG rain on this route',
-            id: 'Ojol motor berisiko kehujanan (BMKG) di rute ini',
-          },
+      summary: formatMotoRainSummary(
+        pickViolationSource(exposedMotoLegs),
+        liveMotoCapStorm,
+        liveMotoThunderstorm,
+      ),
     });
   } else if (liveMikroExposed) {
     violations.push({
       rule: 'conditionConflict',
       severity: 'soft',
-      summary: {
-        en: 'Open-air curb wait for Mikrotrans in live rain',
-        id: 'Menunggu Mikrotrans di pinggir jalan saat hujan (BMKG)',
-      },
+      summary: formatMikroRainSummary(pickViolationSource(exposedMikroLegs)),
     });
   }
 
@@ -1296,7 +1519,7 @@ function evaluateCandidate(
       en: 'Ranked to soften known peak hubs (v1 has no live crowd sensors).',
       id: 'Diurutkan untuk menghindari simpul padat umum (v1 belum punya sensor keramaian langsung).',
     };
-  } else if (usesMikro && !conditions.has('raining')) {
+  } else if (usesMikro && !conditions.has('raining') && !liveMikroExposed) {
     summaryNote = {
       en: 'Includes a one-way Mikrotrans loop — hail from the marked curb; waits vary more than rail.',
       id: 'Melewati loop Mikrotrans satu arah — setop dari sisi jalan yang ditandai; waktu tunggu lebih bervariasi.',
@@ -1335,7 +1558,7 @@ function buildConflictNotes(
 
   if (conditions.has('raining') && conditions.has('inHurry') && !preferences.allowOjolCar) {
     notes.push({
-      en: 'Raining + In a hurry conflict: motorcycle ojol is discouraged in rain and cars are turned off, so covered rail/BRT leads with fallback time trade-offs noted.',
+      en: 'Rain + In a hurry conflict: motorcycle ojol is discouraged in rain and cars are turned off, so covered rail/BRT leads with fallback time trade-offs noted.',
       id: 'Konflik Hujan + Buru-buru: ojol motor dihindari saat hujan dan mobil dimatikan, jadi kereta/BRT tertutup diprioritaskan dengan selisih waktu tertulis jelas.',
     });
   }
@@ -1479,9 +1702,15 @@ export function routeTrip(request: RouteRequest): RouteResponse {
 
   // Family A: Direct walk (if under 2.8km)
   if (straightDist <= 2800) {
+    const directWalkRain = getSegmentRainState(
+      request.origin.coord,
+      request.destination.coord,
+      dipmlCtx,
+    );
     const walkDur = estimateWalkMinutes(straightDist, {
       heavyBags: conditions.has('heavyBags'),
-      raining: conditions.has('raining'),
+      raining: conditions.has('raining') || directWalkRain.raining,
+      heavyRain: conditions.has('raining') || directWalkRain.heavyRain,
     });
     const walkLeg: RouteLeg = {
       id: 'walk-direct-l0',
@@ -1660,8 +1889,8 @@ export function routeTrip(request: RouteRequest): RouteResponse {
     )
   ) {
     conflictNotes.push({
-      en: 'Live rain or storm alert affects motorcycle routes and cars are turned off, so covered transit leads with trade-offs noted.',
-      id: 'Hujan atau peringatan badai langsung mengenai rute ojol motor sementara mobil dimatikan, jadi transit tertutup diprioritaskan dengan selisih tertulis jelas.',
+      en: 'Rain or storm alert affects motorcycle routes and cars are turned off, so covered transit leads with trade-offs noted.',
+      id: 'Hujan atau peringatan badai mengenai rute ojol motor sementara mobil dimatikan, jadi transit tertutup diprioritaskan dengan selisih tertulis jelas.',
     });
   }
 

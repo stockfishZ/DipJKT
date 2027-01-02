@@ -21,8 +21,8 @@ import { PreferencesDrawer } from './components/modals/PreferencesDrawer';
 import { ReportModal } from './components/modals/ReportModal';
 import { ConditionChips } from './components/planner/ConditionChips';
 import { DipmlTimePicker } from './components/planner/DipmlTimePicker';
-import { LiveContextPill } from './components/planner/LiveContextPill';
-import { RouteDetail } from './components/planner/RouteDetail';
+import { LiveContextPill, type WeatherVotePayload } from './components/planner/LiveContextPill';
+import { RouteDetail, type WeatherUpdateNotice } from './components/planner/RouteDetail';
 import { RouteList } from './components/planner/RouteList';
 import { SearchBar } from './components/planner/SearchBar';
 import { TopControls } from './components/planner/TopControls';
@@ -30,7 +30,12 @@ import { PLACES } from './data/places';
 import { nearestKecamatan, preferredKotaFromDistrict } from './data/kecamatan';
 import { STOPS, TRANSIT_LINES } from './data/transitNetwork';
 import { formatIdrShort, haversineMeters } from './engine/geo';
-import { DEFAULT_PREFERENCES, routeTrip } from './engine/router';
+import {
+  DEFAULT_PREFERENCES,
+  diffRouteChanges,
+  routeTrip,
+  signatureOfLegs,
+} from './engine/router';
 import { setLanguage } from './i18n';
 import {
   ApiClientError,
@@ -38,6 +43,7 @@ import {
   fetchNetwork,
   fetchReportCount,
   routeTripApi,
+  submitWeatherVote,
 } from './lib/api';
 import {
   LIVE_CONTEXT_TTL_MS,
@@ -46,33 +52,191 @@ import {
   loadCachedLiveContext,
 } from './lib/liveContext';
 import {
+  WEATHER_VOTE_TTL_MS,
   clearRecentTrips,
+  getOrCreateVoterToken,
   loadLang,
   loadMistakeReports,
   loadPreferences,
   loadRecentTrips,
+  loadWeatherVotes,
   resetPreferences,
   savePreferences,
   saveRecentTrip,
+  saveWeatherVotes,
   type RecentTrip,
 } from './lib/storage';
 import type {
   ConditionId,
   Coord,
   JakartaRegionId,
+  KecamatanWeatherConsensus,
   Lang,
   LiveContext,
+  LocalWeatherVote,
+  LocalWeatherVoteMap,
   Preferences,
+  ReportedWeatherCondition,
   RouteEndpoint,
   RouteOption,
   RouteRequest,
   RouteResponse,
   Stop,
   TransitLine,
+  TransitMode,
+  WeatherOverride,
 } from './types';
 
 const AUTO_LIVE_RAIN_STORAGE_KEY = 'dipjkt_auto_live_rain_v1';
+const WEATHER_VOTE_PRUNE_INTERVAL_MS = 30_000;
+const WEATHER_NOTICE_AUTO_DISMISS_MS = 5_000;
+const ROUTE_HIGHLIGHT_MS = 1_800;
+const MAX_WEATHER_OVERRIDES = 5;
 const PLACE_DISTRICT_BY_ID = new Map(PLACES.map((p) => [p.id, p.district]));
+
+function pruneExpiredVotes(
+  votes: LocalWeatherVoteMap,
+  nowMs = Date.now(),
+): { next: LocalWeatherVoteMap; changed: boolean } {
+  const entries = Object.entries(votes);
+  let changed = false;
+  const next: LocalWeatherVoteMap = {};
+  for (const [id, vote] of entries) {
+    const expMs = Date.parse(vote.expiresAt);
+    if (Number.isFinite(expMs) && expMs > nowMs) {
+      next[id] = vote;
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? { next, changed: true } : { next: votes, changed: false };
+}
+
+function buildWeatherOverrides(
+  votes: LocalWeatherVoteMap,
+  communityWeather: Record<string, KecamatanWeatherConsensus> | undefined,
+  preferredIds: string[] | undefined,
+  nowMs = Date.now(),
+): Record<string, WeatherOverride> {
+  const preferredSet = new Set(preferredIds ?? []);
+  const out: Record<string, WeatherOverride> = {};
+  let count = 0;
+
+  const userCandidates = Object.values(votes)
+    .filter((v) => !v.accurate && Number.isFinite(Date.parse(v.expiresAt)) && Date.parse(v.expiresAt) > nowMs)
+    .sort((a, b) => {
+      const aPref = preferredSet.has(a.kecamatanId) ? 1 : 0;
+      const bPref = preferredSet.has(b.kecamatanId) ? 1 : 0;
+      if (aPref !== bPref) return bPref - aPref;
+      return Date.parse(b.votedAt) - Date.parse(a.votedAt);
+    });
+
+  for (const vote of userCandidates) {
+    if (count >= MAX_WEATHER_OVERRIDES) break;
+    out[vote.kecamatanId] = {
+      kecamatanId: vote.kecamatanId,
+      condition: vote.condition,
+      source: 'user_vote',
+      votedAt: vote.votedAt,
+      expiresAt: vote.expiresAt,
+    };
+    count += 1;
+  }
+
+  if (communityWeather && count < MAX_WEATHER_OVERRIDES) {
+    const communityCandidates = Object.values(communityWeather)
+      .filter(
+        (c) =>
+          c.overrideApplied &&
+          c.quorumMet &&
+          c.leadingCondition != null &&
+          c.expiresAt != null &&
+          !out[c.kecamatanId] &&
+          Number.isFinite(Date.parse(c.expiresAt)) &&
+          Date.parse(c.expiresAt) > nowMs,
+      )
+      .sort((a, b) => {
+        const aPref = preferredSet.has(a.kecamatanId) ? 1 : 0;
+        const bPref = preferredSet.has(b.kecamatanId) ? 1 : 0;
+        if (aPref !== bPref) return bPref - aPref;
+        return b.leadingVotes - a.leadingVotes;
+      });
+
+    for (const c of communityCandidates) {
+      if (count >= MAX_WEATHER_OVERRIDES || !c.leadingCondition || !c.expiresAt) break;
+      out[c.kecamatanId] = {
+        kecamatanId: c.kecamatanId,
+        condition: c.leadingCondition,
+        source: 'community_quorum',
+        votedAt: c.expiresAt,
+        expiresAt: c.expiresAt,
+      };
+      count += 1;
+    }
+  }
+
+  return out;
+}
+
+function getWeatherOverridesKey(overrides: Record<string, WeatherOverride>): string {
+  return Object.entries(overrides)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, ov]) => `${id}:${ov.source}:${ov.condition}:${ov.expiresAt}`)
+    .join('|');
+}
+
+function midEtaMin(route: RouteOption): number {
+  return Math.round((route.totalDurationMin[0] + route.totalDurationMin[1]) / 2);
+}
+
+function primaryModeLabel(
+  route: RouteOption | null,
+  modeOverride: TransitMode | null,
+  t: (key: string) => string,
+): string {
+  const mode: TransitMode =
+    modeOverride ??
+    route?.legs.find((leg) => leg.mode !== 'walk')?.mode ??
+    'walk';
+  switch (mode) {
+    case 'mrt':
+      return t('modes.mrt');
+    case 'lrt':
+      return t('modes.lrt');
+    case 'krl':
+      return t('modes.krl');
+    case 'tj':
+      return t('modes.tjShort');
+    case 'mikrotrans':
+      return t('modes.mikrotransShort');
+    case 'ojol_moto':
+      return t('modes.ojolMotoShort');
+    case 'ojol_car':
+      return t('modes.ojolCarShort');
+    case 'walk':
+    default:
+      return t('modes.walk');
+  }
+}
+
+interface PendingVoteDiff {
+  revision: number | null;
+  prevRoutes: RouteOption[];
+  pinnedId: string | null;
+  pinnedSig: string | null;
+  mode: 'override' | 'accurate' | 'undo';
+  area: string;
+  condition: ReportedWeatherCondition;
+  kecamatanId: string;
+  isLocalOnly: boolean;
+}
+
+interface PinnedRouteState {
+  id: string;
+  signature: string;
+  snapshot: RouteOption;
+  pinnedKey: string;
+}
 
 function resolvePreferredKota(
   endpoint: RouteEndpoint | null,
@@ -203,12 +367,35 @@ export default function App() {
   const [autoLiveRain, setAutoLiveRain] = useState<boolean>(() => loadAutoLiveRain());
   const [liveContext, setLiveContext] = useState<LiveContext | null>(() => loadCachedLiveContext());
   const [liveContextLoading, setLiveContextLoading] = useState(false);
+  const [weatherVotes, setWeatherVotes] = useState<LocalWeatherVoteMap>(() => loadWeatherVotes());
+  const [weatherNotice, setWeatherNotice] = useState<WeatherUpdateNotice | null>(null);
+  const [highlightedSignatures, setHighlightedSignatures] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
   const [enabledModes, setEnabledModes] = useState<Set<FilterableTransitMode>>(
     () => new Set<FilterableTransitMode>(TRANSIT_FILTER_MODES),
   );
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [detailRouteId, setDetailRouteId] = useState<string | null>(null);
+  const [pinnedDisappeared, setPinnedDisappeared] = useState(false);
   const [pinDropTarget, setPinDropTarget] = useState<'origin' | 'destination' | null>(null);
+
+  const routeRevisionRef = useRef(0);
+  const routeResponseRef = useRef<RouteResponse | null>(null);
+  routeResponseRef.current = routeResponse;
+  const pinnedRouteRef = useRef<PinnedRouteState | null>(null);
+  const pendingVoteDiffRef = useRef<PendingVoteDiff | null>(null);
+  const voteSubmitSeqRef = useRef<Map<string, number>>(new Map());
+  const weatherNoticeSeqRef = useRef(0);
+  const weatherNoticeTimerRef = useRef<number | null>(null);
+  const activeNoticeMetaRef = useRef<{ id: string; kecamatanId: string } | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const lastChangedSigsRef = useRef<Set<string>>(new Set());
+  const lastHeavyVoteRef = useRef<{
+    kecamatanId: string;
+    area: string;
+    condition: ReportedWeatherCondition;
+  } | null>(null);
 
   // Chrome & modal state
   const [viewMode, setViewMode] = useState<'home' | 'map'>('home');
@@ -250,11 +437,89 @@ export default function App() {
     }, 2600);
   }, []);
 
+  const clearWeatherNotice = useCallback(() => {
+    if (weatherNoticeTimerRef.current) {
+      window.clearTimeout(weatherNoticeTimerRef.current);
+      weatherNoticeTimerRef.current = null;
+    }
+    activeNoticeMetaRef.current = null;
+    setWeatherNotice(null);
+  }, []);
+
+  const showWeatherNotice = useCallback(
+    (
+      notice: Omit<WeatherUpdateNotice, 'id'>,
+      meta?: { kecamatanId: string },
+    ) => {
+      if (weatherNoticeTimerRef.current) {
+        window.clearTimeout(weatherNoticeTimerRef.current);
+        weatherNoticeTimerRef.current = null;
+      }
+      weatherNoticeSeqRef.current += 1;
+      const id = `weather-notice-${weatherNoticeSeqRef.current}`;
+      activeNoticeMetaRef.current = meta ? { id, kecamatanId: meta.kecamatanId } : null;
+      setWeatherNotice({ ...notice, id });
+      if (
+        notice.tone === 'accurate_ack' ||
+        notice.tone === 'still_best' ||
+        notice.tone === 'reverted_same'
+      ) {
+        weatherNoticeTimerRef.current = window.setTimeout(() => {
+          setWeatherNotice((cur) => (cur?.id === id ? null : cur));
+          if (activeNoticeMetaRef.current?.id === id) activeNoticeMetaRef.current = null;
+          weatherNoticeTimerRef.current = null;
+        }, WEATHER_NOTICE_AUTO_DISMISS_MS);
+      }
+    },
+    [],
+  );
+
+  const triggerHighlight = useCallback((sigs: Set<string>) => {
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    if (sigs.size === 0) {
+      setHighlightedSignatures((prev) => (prev.size === 0 ? prev : new Set<string>()));
+      return;
+    }
+    setHighlightedSignatures(new Set(sigs));
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedSignatures(new Set<string>());
+      highlightTimerRef.current = null;
+    }, ROUTE_HIGHLIGHT_MS);
+  }, []);
+
+  const clearPinnedDetail = useCallback(() => {
+    setDetailRouteId(null);
+    pinnedRouteRef.current = null;
+    setPinnedDisappeared(false);
+    lastChangedSigsRef.current = new Set();
+    pendingVoteDiffRef.current = null;
+    clearWeatherNotice();
+  }, [clearWeatherNotice]);
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       if (morphTimerRef.current) window.clearTimeout(morphTimerRef.current);
+      if (weatherNoticeTimerRef.current) window.clearTimeout(weatherNoticeTimerRef.current);
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
     };
+  }, []);
+
+  // Gently prune expired weather votes every 30s so overrides drop promptly at TTL
+  useEffect(() => {
+    const prune = () => {
+      setWeatherVotes((prev) => {
+        const { next, changed } = pruneExpiredVotes(prev);
+        if (changed) saveWeatherVotes(next);
+        return next;
+      });
+    };
+    prune();
+    const timer = window.setInterval(prune, WEATHER_VOTE_PRUNE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
   }, []);
 
   const transitionViewMode = useCallback(
@@ -338,12 +603,12 @@ export default function App() {
 
   const handleGoHome = useCallback(() => {
     transitionViewMode('home', () => {
-      setDetailRouteId(null);
+      clearPinnedDetail();
       setPinDropTarget(null);
       setMobileSearchOpen(false);
       setSearchCloseSignal((n) => n + 1);
     });
-  }, [transitionViewMode]);
+  }, [transitionViewMode, clearPinnedDetail]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -549,13 +814,13 @@ export default function App() {
 
   const handleToggleAutoLiveRain = useCallback((next: boolean) => {
     setAutoLiveRain(next);
-    setSelectedRouteId(null);
+    if (!detailRouteId) setSelectedRouteId(null);
     try {
       window.localStorage.setItem(AUTO_LIVE_RAIN_STORAGE_KEY, String(next));
     } catch {
       // Ignore private-mode storage errors
     }
-  }, []);
+  }, [detailRouteId]);
 
   const handleChangeDepartureSlot = useCallback(
     (next: { dayOfWeek: number | null; hour: number | null }) => {
@@ -632,6 +897,23 @@ export default function App() {
     [activeAlerts],
   );
 
+  const hasCustomDepartureHour = selectedHour !== null;
+  const activeWeatherOverrides = useMemo(() => {
+    if (hasCustomDepartureHour) return {} as Record<string, WeatherOverride>;
+    return buildWeatherOverrides(
+      weatherVotes,
+      liveContext?.communityWeather,
+      routeKecamatanIds,
+    );
+  }, [hasCustomDepartureHour, weatherVotes, liveContext?.communityWeather, routeKecamatanIds]);
+  const weatherOverridesKey = useMemo(
+    () => getWeatherOverridesKey(activeWeatherOverrides),
+    [activeWeatherOverrides],
+  );
+
+  const weatherOverridesRef = useRef<Record<string, WeatherOverride>>(activeWeatherOverrides);
+  weatherOverridesRef.current = activeWeatherOverrides;
+
   const livePayloadRef = useRef({
     floodZones: activeFloodZones,
     regions: activeRegions,
@@ -645,10 +927,157 @@ export default function App() {
     alerts: activeAlerts,
   };
 
+  const resolvePendingVoteDiff = useCallback(
+    (nextResponse: RouteResponse, revision: number, usingFallback: boolean) => {
+      const pending = pendingVoteDiffRef.current;
+      if (!pending || pending.revision !== revision) return;
+      pendingVoteDiffRef.current = null;
+
+      const diff = diffRouteChanges(pending.prevRoutes, nextResponse.routes, {
+        pinnedSignature: pending.pinnedSig,
+        mode: pending.mode,
+      });
+
+      const nextRoutes = nextResponse.routes;
+      const pinnedMatch = pending.pinnedSig
+        ? nextRoutes.find((r) => signatureOfLegs(r.legs) === pending.pinnedSig) ?? null
+        : pending.pinnedId
+          ? nextRoutes.find((r) => r.id === pending.pinnedId) ?? null
+          : null;
+      const pinnedDisappearedNow = Boolean(pending.pinnedSig && !pinnedMatch);
+
+      if (pending.mode === 'override' || pending.mode === 'undo') {
+        const prevRankBySig = new Map<string, number>();
+        pending.prevRoutes.forEach((r, idx) => prevRankBySig.set(signatureOfLegs(r.legs), idx));
+        const promoted = new Set<string>();
+        nextRoutes.forEach((r, idx) => {
+          const sig = signatureOfLegs(r.legs);
+          const prevIdx = prevRankBySig.get(sig);
+          if ((idx === 0 && prevIdx !== 0) || (prevIdx !== undefined && idx < prevIdx)) {
+            promoted.add(sig);
+          }
+        });
+        if (promoted.size > 0) {
+          lastChangedSigsRef.current = promoted;
+          triggerHighlight(promoted);
+        }
+      }
+
+      const voteState = weatherVotesRef.current[pending.kecamatanId];
+      const isLocalOnly =
+        usingFallback ||
+        pending.isLocalOnly ||
+        voteState?.syncState === 'local_only';
+      const detail = isLocalOnly ? t('dipml.notice.offlineTail') : undefined;
+
+      if (
+        pending.mode === 'override' &&
+        (pending.condition === 'heavy_rain' || pending.condition === 'thunderstorm') &&
+        !autoLiveRainRef.current
+      ) {
+        lastHeavyVoteRef.current = {
+          kecamatanId: pending.kecamatanId,
+          area: pending.area,
+          condition: pending.condition,
+        };
+        showWeatherNotice(
+          {
+            tone: 'rain_delays_off',
+            message: t('dipml.notice.rainDelaysOff'),
+            detail,
+            actionLabel: t('dipml.notice.turnOn'),
+          },
+          { kecamatanId: pending.kecamatanId },
+        );
+        return;
+      }
+
+      if (diff.noticeKind === 'accurate_ack') {
+        showWeatherNotice(
+          {
+            tone: 'accurate_ack',
+            message: t('dipml.notice.accurateAck', { area: pending.area }),
+            detail,
+          },
+          { kecamatanId: pending.kecamatanId },
+        );
+        return;
+      }
+
+      if (diff.noticeKind === 'reverted') {
+        if (diff.changed) {
+          showWeatherNotice(
+            {
+              tone: 'changed',
+              message: t('dipml.notice.revertedChanged'),
+              detail,
+            },
+            { kecamatanId: pending.kecamatanId },
+          );
+        } else {
+          showWeatherNotice(
+            {
+              tone: 'reverted_same',
+              message: t('dipml.notice.revertedSame'),
+              detail,
+            },
+            { kecamatanId: pending.kecamatanId },
+          );
+        }
+        return;
+      }
+
+      if (diff.noticeKind === 'updated') {
+        let message: string;
+        if ((pinnedDisappearedNow || diff.topPickChanged) && nextRoutes[0]) {
+          message = t('dipml.notice.updatedTop', {
+            mode: primaryModeLabel(nextRoutes[0], null, t),
+          });
+        } else if (diff.topPickChanged) {
+          message = t('dipml.notice.updatedTopGeneric');
+        } else if (diff.pinnedEtaDeltaMin !== null && Math.abs(diff.pinnedEtaDeltaMin) >= 2 && pinnedMatch) {
+          const delta = `${diff.pinnedEtaDeltaMin > 0 ? '+' : ''}${diff.pinnedEtaDeltaMin} ${t('common.minutesShort')}`;
+          message = t('dipml.notice.updatedEta', {
+            min: midEtaMin(pinnedMatch),
+            delta,
+          });
+        } else {
+          message = t('dipml.notice.updatedGeneric');
+        }
+        showWeatherNotice(
+          {
+            tone: 'changed',
+            message,
+            detail,
+          },
+          { kecamatanId: pending.kecamatanId },
+        );
+        return;
+      }
+
+      showWeatherNotice(
+        {
+          tone: 'still_best',
+          message: t('dipml.notice.stillBest'),
+          detail,
+        },
+        { kecamatanId: pending.kecamatanId },
+      );
+    },
+    [showWeatherNotice, t, triggerHighlight],
+  );
+
+  const weatherVotesRef = useRef<LocalWeatherVoteMap>(weatherVotes);
+  weatherVotesRef.current = weatherVotes;
+  const autoLiveRainRef = useRef(autoLiveRain);
+  autoLiveRainRef.current = autoLiveRain;
+
   useEffect(() => {
     const curOrigin = routeEndpointsRef.current.origin;
     const curDest = routeEndpointsRef.current.destination;
     if (!curOrigin || !curDest || sameEndpoint) {
+      routeRevisionRef.current += 1;
+      pendingVoteDiffRef.current = null;
       setRouteResponse(null);
       setRouteErrorKind('none');
       setRouteLoading(false);
@@ -656,7 +1085,25 @@ export default function App() {
       return;
     }
 
+    const thisRevision = routeRevisionRef.current + 1;
+    routeRevisionRef.current = thisRevision;
+    if (pendingVoteDiffRef.current && pendingVoteDiffRef.current.revision === null) {
+      pendingVoteDiffRef.current.revision = thisRevision;
+    }
+
     const live = livePayloadRef.current;
+    // Prune right before route compute so expired votes are never sent
+    const nowMs = Date.now();
+    const freshOverrides: Record<string, WeatherOverride> = {};
+    if (selectedHour === null) {
+      for (const [id, ov] of Object.entries(weatherOverridesRef.current)) {
+        const expMs = Date.parse(ov.expiresAt);
+        if (Number.isFinite(expMs) && expMs > nowMs) {
+          freshOverrides[id] = ov;
+        }
+      }
+    }
+
     const request: RouteRequest = {
       origin: curOrigin,
       destination: curDest,
@@ -677,15 +1124,21 @@ export default function App() {
         ? { kecamatanWeather: live.kecamatanWeather }
         : {}),
       ...(live.alerts.length > 0 ? { alerts: live.alerts } : {}),
+      ...(Object.keys(freshOverrides).length > 0 ? { weatherOverrides: freshOverrides } : {}),
     };
 
     const runLocalFallback = () => {
+      if (thisRevision !== routeRevisionRef.current) return;
       try {
         const localResponse = routeTrip(request);
         setRouteResponse(localResponse);
         setRouteErrorKind('none');
         setRouteUsingFallback(true);
+        resolvePendingVoteDiff(localResponse, thisRevision, true);
       } catch {
+        if (pendingVoteDiffRef.current?.revision === thisRevision) {
+          pendingVoteDiffRef.current = null;
+        }
         setRouteResponse(null);
         setRouteErrorKind('generic');
         setRouteUsingFallback(true);
@@ -705,13 +1158,18 @@ export default function App() {
     void (async () => {
       try {
         const response = await routeTripApi(request, controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || thisRevision !== routeRevisionRef.current) return;
         setRouteResponse(response);
         setRouteErrorKind('none');
         setRouteUsingFallback(false);
         setBackendStatus('connected');
+        resolvePendingVoteDiff(response, thisRevision, false);
       } catch (err) {
-        if (controller.signal.aborted || (err instanceof ApiClientError && err.isAborted)) {
+        if (
+          controller.signal.aborted ||
+          thisRevision !== routeRevisionRef.current ||
+          (err instanceof ApiClientError && err.isAborted)
+        ) {
           return;
         }
         if (
@@ -719,6 +1177,9 @@ export default function App() {
           !err.isNetworkError &&
           (err.status === 422 || err.code.toLowerCase().includes('jakarta'))
         ) {
+          if (pendingVoteDiffRef.current?.revision === thisRevision) {
+            pendingVoteDiffRef.current = null;
+          }
           setRouteResponse(null);
           setRouteErrorKind('outOfJakarta');
           setRouteUsingFallback(false);
@@ -726,6 +1187,9 @@ export default function App() {
           return;
         }
         if (err instanceof ApiClientError && !err.isNetworkError && err.status === 400) {
+          if (pendingVoteDiffRef.current?.revision === thisRevision) {
+            pendingVoteDiffRef.current = null;
+          }
           setRouteResponse(null);
           setRouteErrorKind('generic');
           setRouteUsingFallback(false);
@@ -737,7 +1201,7 @@ export default function App() {
         setReportCountSource('local');
         runLocalFallback();
       } finally {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && thisRevision === routeRevisionRef.current) {
           setRouteLoading(false);
         }
       }
@@ -766,31 +1230,371 @@ export default function App() {
     regionsKey,
     kecamatanWeatherKey,
     alertsKey,
+    weatherOverridesKey,
     isOffline,
     isBackendOffline,
+    resolvePendingVoteDiff,
   ]);
 
   const routeFailed = routeErrorKind === 'generic';
   const routeOutOfJakarta = routeErrorKind === 'outOfJakarta';
 
-  // Keep selectedRoute synced with latest re-ranked results
-  const activeRoute = useMemo(() => {
-    if (!routeResponse || routeResponse.routes.length === 0) return null;
-    if (detailRouteId) {
-      const found = routeResponse.routes.find((r) => r.id === detailRouteId);
-      if (found) return found;
+  const mergeConsensus = useCallback((consensus: KecamatanWeatherConsensus) => {
+    setLiveContext((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        communityWeather: {
+          ...(prev.communityWeather ?? {}),
+          [consensus.kecamatanId]: consensus,
+        },
+      };
+    });
+  }, []);
+
+  const handleVoteWeather = useCallback(
+    (payload: WeatherVotePayload) => {
+      const nowMs = Date.now();
+      const votedAt = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + WEATHER_VOTE_TTL_MS).toISOString();
+      const willTryServer = !isOffline && backendStatus !== 'offline';
+      const initialSync: LocalWeatherVote['syncState'] = willTryServer ? 'pending' : 'local_only';
+
+      const vote: LocalWeatherVote = {
+        kecamatanId: payload.kecamatanId,
+        kecamatanName: payload.kecamatanName,
+        kota: payload.kota,
+        accurate: payload.accurate,
+        condition: payload.condition,
+        predictedCondition: payload.predictedCondition,
+        source: 'user_vote',
+        votedAt,
+        expiresAt,
+        syncState: initialSync,
+      };
+
+      const prevPruned = pruneExpiredVotes(weatherVotesRef.current, nowMs).next;
+      const nextVotes: LocalWeatherVoteMap = {
+        ...prevPruned,
+        [payload.kecamatanId]: vote,
+      };
+      weatherVotesRef.current = nextVotes;
+      setWeatherVotes(nextVotes);
+      saveWeatherVotes(nextVotes, nowMs);
+
+      const seq = (voteSubmitSeqRef.current.get(payload.kecamatanId) ?? 0) + 1;
+      voteSubmitSeqRef.current.set(payload.kecamatanId, seq);
+
+      const hasActiveTrip = Boolean(origin && destination && !sameEndpoint && !hasCustomDepartureHour);
+
+      if (payload.accurate) {
+        pendingVoteDiffRef.current = null;
+        if (routeResponseRef.current || detailRouteId) {
+          showWeatherNotice(
+            {
+              tone: 'accurate_ack',
+              message: t('dipml.notice.accurateAck', { area: payload.kecamatanName }),
+              detail: willTryServer ? undefined : t('dipml.notice.offlineTail'),
+            },
+            { kecamatanId: payload.kecamatanId },
+          );
+        }
+      } else if (hasActiveTrip) {
+        if (payload.condition === 'heavy_rain' || payload.condition === 'thunderstorm') {
+          lastHeavyVoteRef.current = {
+            kecamatanId: payload.kecamatanId,
+            area: payload.kecamatanName,
+            condition: payload.condition,
+          };
+        }
+        const prevRoutes =
+          pendingVoteDiffRef.current?.prevRoutes ?? routeResponseRef.current?.routes ?? [];
+        pendingVoteDiffRef.current = {
+          revision: null,
+          prevRoutes,
+          pinnedId: detailRouteId,
+          pinnedSig: pinnedRouteRef.current?.signature ?? null,
+          mode: 'override',
+          area: payload.kecamatanName,
+          condition: payload.condition,
+          kecamatanId: payload.kecamatanId,
+          isLocalOnly: !willTryServer,
+        };
+      }
+
+      if (!willTryServer) return;
+
+      void submitWeatherVote({
+        kecamatanId: payload.kecamatanId,
+        accurate: payload.accurate,
+        reportedCondition: payload.condition,
+        predictedCondition: payload.predictedCondition ?? undefined,
+        voterToken: getOrCreateVoterToken(),
+        withdraw: false,
+      }).then((res) => {
+        if (voteSubmitSeqRef.current.get(payload.kecamatanId) !== seq) return;
+        const nextSync: LocalWeatherVote['syncState'] = res ? 'shared' : 'local_only';
+        setWeatherVotes((prev) => {
+          const existing = prev[payload.kecamatanId];
+          if (!existing || existing.votedAt !== votedAt) return prev;
+          const updated: LocalWeatherVoteMap = {
+            ...prev,
+            [payload.kecamatanId]: { ...existing, syncState: nextSync },
+          };
+          weatherVotesRef.current = updated;
+          saveWeatherVotes(updated);
+          return updated;
+        });
+        if (res) {
+          mergeConsensus(res.consensus);
+        } else if (
+          activeNoticeMetaRef.current &&
+          activeNoticeMetaRef.current.kecamatanId === payload.kecamatanId
+        ) {
+          const targetId = activeNoticeMetaRef.current.id;
+          setWeatherNotice((cur) =>
+            cur && cur.id === targetId && !cur.detail
+              ? { ...cur, detail: t('dipml.notice.offlineTail') }
+              : cur,
+          );
+        }
+      });
+    },
+    [
+      isOffline,
+      backendStatus,
+      origin,
+      destination,
+      sameEndpoint,
+      hasCustomDepartureHour,
+      detailRouteId,
+      showWeatherNotice,
+      mergeConsensus,
+      t,
+    ],
+  );
+
+  const handleUndoWeatherVote = useCallback(
+    (kecamatanId: string) => {
+      const prevVote = weatherVotesRef.current[kecamatanId];
+      if (!prevVote) return;
+
+      const hadOverride = !prevVote.accurate;
+      const nowMs = Date.now();
+      const nextVotes: LocalWeatherVoteMap = { ...weatherVotesRef.current };
+      delete nextVotes[kecamatanId];
+      weatherVotesRef.current = nextVotes;
+      setWeatherVotes(nextVotes);
+      saveWeatherVotes(nextVotes, nowMs);
+
+      if (lastHeavyVoteRef.current?.kecamatanId === kecamatanId) {
+        lastHeavyVoteRef.current = null;
+      }
+
+      const seq = (voteSubmitSeqRef.current.get(kecamatanId) ?? 0) + 1;
+      voteSubmitSeqRef.current.set(kecamatanId, seq);
+
+      const willTryServer = !isOffline && backendStatus !== 'offline';
+      const hasActiveTrip = Boolean(origin && destination && !sameEndpoint && !hasCustomDepartureHour);
+
+      if (hadOverride && hasActiveTrip) {
+        const prevRoutes =
+          pendingVoteDiffRef.current?.prevRoutes ?? routeResponseRef.current?.routes ?? [];
+        pendingVoteDiffRef.current = {
+          revision: null,
+          prevRoutes,
+          pinnedId: detailRouteId,
+          pinnedSig: pinnedRouteRef.current?.signature ?? null,
+          mode: 'undo',
+          area: prevVote.kecamatanName,
+          condition: prevVote.condition,
+          kecamatanId,
+          isLocalOnly: !willTryServer,
+        };
+      } else {
+        pendingVoteDiffRef.current = null;
+        if (routeResponseRef.current || detailRouteId) {
+          showWeatherNotice(
+            {
+              tone: 'reverted_same',
+              message: t('dipml.notice.revertedSame'),
+              detail: willTryServer ? undefined : t('dipml.notice.offlineTail'),
+            },
+            { kecamatanId },
+          );
+        }
+      }
+
+      if (!willTryServer) return;
+
+      void submitWeatherVote({
+        kecamatanId,
+        accurate: prevVote.accurate,
+        reportedCondition: prevVote.condition,
+        predictedCondition: prevVote.predictedCondition ?? undefined,
+        voterToken: getOrCreateVoterToken(),
+        withdraw: true,
+      }).then((res) => {
+        if (voteSubmitSeqRef.current.get(kecamatanId) !== seq) return;
+        if (res) {
+          mergeConsensus(res.consensus);
+        }
+      });
+    },
+    [
+      isOffline,
+      backendStatus,
+      origin,
+      destination,
+      sameEndpoint,
+      hasCustomDepartureHour,
+      detailRouteId,
+      showWeatherNotice,
+      mergeConsensus,
+      t,
+    ],
+  );
+
+  const handleEnableRainDelays = useCallback(() => {
+    const heavyMeta = lastHeavyVoteRef.current;
+    const prevRoutes = routeResponseRef.current?.routes ?? [];
+    if (origin && destination && !sameEndpoint && !hasCustomDepartureHour) {
+      pendingVoteDiffRef.current = {
+        revision: null,
+        prevRoutes,
+        pinnedId: detailRouteId,
+        pinnedSig: pinnedRouteRef.current?.signature ?? null,
+        mode: 'override',
+        area: heavyMeta?.area ?? t('dipml.live.defaultCity'),
+        condition: heavyMeta?.condition ?? 'heavy_rain',
+        kecamatanId: heavyMeta?.kecamatanId ?? 'jakpus-kemayoran',
+        isLocalOnly: isOffline || backendStatus === 'offline',
+      };
     }
+    clearWeatherNotice();
+    handleToggleAutoLiveRain(true);
+  }, [
+    origin,
+    destination,
+    sameEndpoint,
+    hasCustomDepartureHour,
+    detailRouteId,
+    isOffline,
+    backendStatus,
+    clearWeatherNotice,
+    handleToggleAutoLiveRain,
+    t,
+  ]);
+
+  const handleDismissWeatherNotice = useCallback(() => {
+    clearWeatherNotice();
+  }, [clearWeatherNotice]);
+
+  // 3-tier detailRouteId pinning:
+  // 1) exact id match, 2) leg-signature match (silent id migration, stable pinnedKey),
+  // 3) full disappearance -> keep rendering pinnedRouteRef.snapshot with honest notice.
+  const detailResolution = useMemo<{
+    route: RouteOption | null;
+    disappeared: boolean;
+    migratedId: string | null;
+    pinnedKey: string | undefined;
+  }>(() => {
+    if (!detailRouteId) {
+      return { route: null, disappeared: false, migratedId: null, pinnedKey: undefined };
+    }
+    const pinned = pinnedRouteRef.current;
+    if (!routeResponse) {
+      if (pinned) {
+        return {
+          route: pinned.snapshot,
+          disappeared: false,
+          migratedId: null,
+          pinnedKey: pinned.pinnedKey,
+        };
+      }
+      return { route: null, disappeared: false, migratedId: null, pinnedKey: undefined };
+    }
+
+    const exact = routeResponse.routes.find((r) => r.id === detailRouteId);
+    if (exact) {
+      const sig = signatureOfLegs(exact.legs);
+      return {
+        route: exact,
+        disappeared: false,
+        migratedId: null,
+        pinnedKey: pinned?.pinnedKey ?? sig,
+      };
+    }
+
+    if (pinned) {
+      const bySig = routeResponse.routes.find(
+        (r) => signatureOfLegs(r.legs) === pinned.signature,
+      );
+      if (bySig) {
+        return {
+          route: bySig,
+          disappeared: false,
+          migratedId: bySig.id,
+          pinnedKey: pinned.pinnedKey,
+        };
+      }
+      return {
+        route: pinned.snapshot,
+        disappeared: true,
+        migratedId: null,
+        pinnedKey: pinned.pinnedKey,
+      };
+    }
+
+    return { route: null, disappeared: false, migratedId: null, pinnedKey: undefined };
+  }, [detailRouteId, routeResponse]);
+
+  useEffect(() => {
+    if (!detailRouteId) {
+      if (pinnedDisappeared) setPinnedDisappeared(false);
+      return;
+    }
+    if (!detailResolution.route) return;
+    if (detailResolution.migratedId) {
+      const cur = pinnedRouteRef.current;
+      pinnedRouteRef.current = {
+        id: detailResolution.migratedId,
+        signature: cur?.signature ?? signatureOfLegs(detailResolution.route.legs),
+        snapshot: detailResolution.route,
+        pinnedKey: cur?.pinnedKey ?? signatureOfLegs(detailResolution.route.legs),
+      };
+      setDetailRouteId(detailResolution.migratedId);
+      setSelectedRouteId(detailResolution.migratedId);
+      setPinnedDisappeared(false);
+      return;
+    }
+    if (detailResolution.disappeared) {
+      if (!pinnedDisappeared) setPinnedDisappeared(true);
+      return;
+    }
+    const sig = signatureOfLegs(detailResolution.route.legs);
+    pinnedRouteRef.current = {
+      id: detailResolution.route.id,
+      signature: sig,
+      snapshot: detailResolution.route,
+      pinnedKey: pinnedRouteRef.current?.pinnedKey ?? sig,
+    };
+    if (pinnedDisappeared) setPinnedDisappeared(false);
+  }, [detailRouteId, detailResolution, pinnedDisappeared]);
+
+  const detailRoute = detailResolution.route;
+  const detailPinnedKey = detailResolution.pinnedKey;
+
+  // Keep selectedRoute synced with latest re-ranked results (never drop pinned detailRoute)
+  const activeRoute = useMemo(() => {
+    if (detailRoute) return detailRoute;
+    if (!routeResponse || routeResponse.routes.length === 0) return null;
     if (selectedRouteId) {
       const found = routeResponse.routes.find((r) => r.id === selectedRouteId);
       if (found) return found;
     }
     return routeResponse.routes[0];
-  }, [routeResponse, detailRouteId, selectedRouteId]);
-
-  const detailRoute = useMemo(() => {
-    if (!detailRouteId || !routeResponse) return null;
-    return routeResponse.routes.find((r) => r.id === detailRouteId) ?? routeResponse.routes[0] ?? null;
-  }, [detailRouteId, routeResponse]);
+  }, [routeResponse, detailRoute, selectedRouteId]);
 
   // Persist valid trip pairs into recent trips
   useEffect(() => {
@@ -868,23 +1672,23 @@ export default function App() {
     (nextOrigin: RouteEndpoint, nextDestination: RouteEndpoint) => {
       setOrigin(nextOrigin);
       setDestination(nextDestination);
-      setDetailRouteId(null);
+      clearPinnedDetail();
       setSelectedRouteId(null);
       setPinDropTarget(null);
       setMobileSearchOpen(false);
       setSearchCloseSignal((n) => n + 1);
       if (!isDesktop) setSheetSnap('half');
     },
-    [isDesktop],
+    [isDesktop, clearPinnedDetail],
   );
 
   const handleSwapEndpoints = useCallback(() => {
     setOrigin(destination);
     setDestination(origin);
-    setDetailRouteId(null);
+    clearPinnedDetail();
     setSelectedRouteId(null);
     setSearchCloseSignal((n) => n + 1);
-  }, [origin, destination]);
+  }, [origin, destination, clearPinnedDetail]);
 
   const handleStartPinDrop = useCallback(
     (target: 'origin' | 'destination' | null) => {
@@ -924,11 +1728,11 @@ export default function App() {
         setDestination(endpoint);
         if (origin && !isDesktop) setSheetSnap('half');
       }
-      setDetailRouteId(null);
+      clearPinnedDetail();
       setSelectedRouteId(null);
       setPinDropTarget(null);
     },
-    [pinDropTarget, origin, destination, isDesktop, t],
+    [pinDropTarget, origin, destination, isDesktop, t, clearPinnedDetail],
   );
 
   const handleSelectStopEndpoint = useCallback(
@@ -939,7 +1743,7 @@ export default function App() {
       };
       if (target === 'origin') setOrigin(endpoint);
       else setDestination(endpoint);
-      setDetailRouteId(null);
+      clearPinnedDetail();
       setSelectedRouteId(null);
       setPinDropTarget(null);
       setSearchCloseSignal((n) => n + 1);
@@ -947,7 +1751,7 @@ export default function App() {
         setSheetSnap('half');
       }
     },
-    [isDesktop, origin, destination],
+    [isDesktop, origin, destination, clearPinnedDetail],
   );
 
   const handleUseGps = useCallback(
@@ -974,7 +1778,7 @@ export default function App() {
           setGpsError(null);
           if (target === 'origin') setOrigin(endpoint);
           else setDestination(endpoint);
-          setDetailRouteId(null);
+          clearPinnedDetail();
           setSelectedRouteId(null);
           if (!isDesktop && ((target === 'origin' && destination) || (target === 'destination' && origin))) {
             setSheetSnap('half');
@@ -994,7 +1798,7 @@ export default function App() {
         { enableHighAccuracy: true, timeout: 9000, maximumAge: 30000 },
       );
     },
-    [t, showToast, isDesktop, origin, destination],
+    [t, showToast, isDesktop, origin, destination, clearPinnedDetail],
   );
 
   const handleOpenReport = useCallback((route: RouteOption | null) => {
@@ -1023,6 +1827,14 @@ export default function App() {
 
   const handleSelectRoute = useCallback(
     (route: RouteOption) => {
+      const sig = signatureOfLegs(route.legs);
+      pinnedRouteRef.current = {
+        id: route.id,
+        signature: sig,
+        snapshot: route,
+        pinnedKey: sig,
+      };
+      setPinnedDisappeared(false);
       setSelectedRouteId(route.id);
       setDetailRouteId(route.id);
       setSearchCloseSignal((n) => n + 1);
@@ -1030,6 +1842,21 @@ export default function App() {
     },
     [isDesktop, sheetSnap],
   );
+
+  const handleBackFromDetail = useCallback(() => {
+    const promoted = lastChangedSigsRef.current;
+    const noticeTone = weatherNotice?.tone;
+    setDetailRouteId(null);
+    pinnedRouteRef.current = null;
+    setPinnedDisappeared(false);
+    if (noticeTone === 'changed') {
+      clearWeatherNotice();
+      if (promoted.size > 0) {
+        triggerHighlight(promoted);
+      }
+      lastChangedSigsRef.current = new Set();
+    }
+  }, [weatherNotice?.tone, clearWeatherNotice, triggerHighlight]);
 
   // Sheet dimensions for mobile (<1024px): clean stop right below DipML + ConditionChips when collapsed (zero sliced cards!)
   const sheetHeights = useMemo(() => {
@@ -1075,16 +1902,16 @@ export default function App() {
 
   // Shared planner content (idle quick trips / route list / route detail)
   const renderPlannerResults = () => {
-    if (detailRoute && routeResponse && origin && destination) {
+    if (detailRoute && origin && destination) {
       return (
         <RouteDetail
           route={detailRoute}
           originLabel={origin.label}
           destinationLabel={destination.label}
-          conflictNotes={routeResponse.conflictNotes}
-          isAfterHours={routeResponse.isAfterHours}
+          conflictNotes={routeResponse?.conflictNotes ?? []}
+          isAfterHours={routeResponse?.isAfterHours ?? false}
           lang={lang}
-          onBack={() => setDetailRouteId(null)}
+          onBack={handleBackFromDetail}
           onOpenReport={(route) => handleOpenReport(route)}
           onToast={showToast}
           liveContext={liveContext}
@@ -1097,6 +1924,14 @@ export default function App() {
           origPreferredKota={origPreferredKota}
           destPreferredKota={destPreferredKota}
           departureHour={selectedHour}
+          hasCustomDepartureHour={hasCustomDepartureHour}
+          weatherVotes={weatherVotes}
+          onVoteWeather={handleVoteWeather}
+          onUndoWeatherVote={handleUndoWeatherVote}
+          weatherNotice={weatherNotice}
+          onDismissWeatherNotice={handleDismissWeatherNotice}
+          onEnableRainDelays={handleEnableRainDelays}
+          pinnedKey={detailPinnedKey}
           weatherPaused={!isDesktop && sheetSnap === 'collapsed'}
         />
       );
@@ -1153,6 +1988,10 @@ export default function App() {
               lang={lang}
               selectedRouteId={activeRoute?.id ?? null}
               onSelectRoute={handleSelectRoute}
+              weatherNotice={weatherNotice}
+              onDismissWeatherNotice={handleDismissWeatherNotice}
+              onEnableRainDelays={handleEnableRainDelays}
+              highlightedSignatures={highlightedSignatures}
             />
           </div>
         </div>
@@ -1301,11 +2140,11 @@ export default function App() {
                 gpsError={gpsError}
                 onSelectOrigin={(ep) => {
                   setOrigin(ep);
-                  setDetailRouteId(null);
+                  clearPinnedDetail();
                 }}
                 onSelectDestination={(ep) => {
                   setDestination(ep);
-                  setDetailRouteId(null);
+                  clearPinnedDetail();
                 }}
                 onSwap={handleSwapEndpoints}
                 onSelectRecentTrip={(trip) => {
@@ -1327,7 +2166,7 @@ export default function App() {
               onClick={() =>
                 transitionViewMode('map', () => {
                   if (hasBothEndpoints) {
-                    setDetailRouteId(null);
+                    clearPinnedDetail();
                     if (!isDesktop) setSheetSnap('half');
                   }
                 })
@@ -1440,11 +2279,11 @@ export default function App() {
                   gpsError={gpsError}
                   onSelectOrigin={(ep) => {
                     setOrigin(ep);
-                    setDetailRouteId(null);
+                    clearPinnedDetail();
                   }}
                   onSelectDestination={(ep) => {
                     setDestination(ep);
-                    setDetailRouteId(null);
+                    clearPinnedDetail();
                   }}
                   onSwap={handleSwapEndpoints}
                   onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
@@ -1456,7 +2295,7 @@ export default function App() {
                   onServerUnreachable={handleServerUnreachable}
                   onFindRoutes={() => {
                     setSearchCloseSignal((n) => n + 1);
-                    if (origin && destination && !sameEndpoint) setDetailRouteId(null);
+                    if (origin && destination && !sameEndpoint) clearPinnedDetail();
                   }}
                 />
 
@@ -1479,6 +2318,10 @@ export default function App() {
                       origPreferredKota={origPreferredKota}
                       destPreferredKota={destPreferredKota}
                       departureHour={selectedHour}
+                      hasCustomDepartureHour={hasCustomDepartureHour}
+                      weatherVotes={weatherVotes}
+                      onVoteWeather={handleVoteWeather}
+                      onUndoWeatherVote={handleUndoWeatherVote}
                     />
                   )}
                 </div>
@@ -1746,6 +2589,10 @@ export default function App() {
                           origPreferredKota={origPreferredKota}
                           destPreferredKota={destPreferredKota}
                           departureHour={selectedHour}
+                          hasCustomDepartureHour={hasCustomDepartureHour}
+                          weatherVotes={weatherVotes}
+                          onVoteWeather={handleVoteWeather}
+                          onUndoWeatherVote={handleUndoWeatherVote}
                           compact
                         />
                       </div>
@@ -1809,11 +2656,11 @@ export default function App() {
                     gpsError={gpsError}
                     onSelectOrigin={(ep) => {
                       setOrigin(ep);
-                      setDetailRouteId(null);
+                      clearPinnedDetail();
                     }}
                     onSelectDestination={(ep) => {
                       setDestination(ep);
-                      setDetailRouteId(null);
+                      clearPinnedDetail();
                     }}
                     onSwap={handleSwapEndpoints}
                     onSelectRecentTrip={(trip) => applyTrip(trip.origin, trip.destination)}
@@ -1828,7 +2675,7 @@ export default function App() {
                       setSearchCloseSignal((n) => n + 1);
                       setMobileSearchOpen(false);
                       if (origin && destination && !sameEndpoint) {
-                        setDetailRouteId(null);
+                        clearPinnedDetail();
                         setSheetSnap('half');
                       }
                     }}
@@ -1940,6 +2787,10 @@ export default function App() {
                         origPreferredKota={origPreferredKota}
                         destPreferredKota={destPreferredKota}
                         departureHour={selectedHour}
+                        hasCustomDepartureHour={hasCustomDepartureHour}
+                        weatherVotes={weatherVotes}
+                        onVoteWeather={handleVoteWeather}
+                        onUndoWeatherVote={handleUndoWeatherVote}
                         compact
                       />
                     )}
