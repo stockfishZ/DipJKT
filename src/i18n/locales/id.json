@@ -285,7 +285,50 @@
       "directions": "Arah jalur"
     },
     "tapInOutRule": "Tap masuk dan keluar",
-    "footerNote": "Pemilihan kartu tidak masuk ke pencarian rute. Cek papan stasiun atau aplikasi resmi untuk tarif terbaru."
+    "footerNote": "Pemilihan kartu tidak masuk ke pencarian rute. Cek papan stasiun atau aplikasi resmi untuk tarif terbaru.",
+    "viewStory": "Cerita 3D",
+    "viewDetails": "Rincian",
+    "scrollCue": "Geser ke bawah!",
+    "loading3d": "Memuat model 3D transum…",
+    "loadError3d": "Adegan 3D gagal dimuat. Buka tab Rincian di atas untuk panduan lengkap.",
+    "slideAria": "Slide {{num}}",
+    "storyBeats": [
+      {
+        "kicker": "01 · TAP & JALAN",
+        "title": "Satu kartu untuk semua moda.",
+        "body": "Tap saat masuk, tap saat keluar. Kartu uang elektronik bank (Flazz, e-money, TapCash, BRIZZI) dan JakLingko bisa dipakai di MRT, LRT, KRL, TransJakarta, dan Mikrotrans.",
+        "chip": "BEEP · Rp3.500",
+        "chipTone": "emerald"
+      },
+      {
+        "kicker": "02 · MRT JAKARTA",
+        "title": "MRT melaju bebas macet.",
+        "body": "Jalur rel layang dan bawah tanah (Rp3rb–14rb, tiap 5–10 mnt) melewati kemacetan dan hujan deras—jadi tulang punggung paling pasti saat Jakarta padat.",
+        "chip": "MRT · Rp3rb–14rb · 5–10m",
+        "chipTone": ""
+      },
+      {
+        "kicker": "03 · TRANSJAKARTA BRT",
+        "title": "TransJakarta menutup celah rute.",
+        "body": "Di belakang jalur rel ada BRT biru-putih (Rp3.5rb). Jalur khusus bus menghubungkan tiap koridor—termasuk layanan malam 24 jam di koridor utama.",
+        "chip": "TJ BRT · Rp3.5rb · 5–20m",
+        "chipTone": "blue"
+      },
+      {
+        "kicker": "04 · MIKROTRANS JAKLINGKO",
+        "title": "Stop Mikrotrans dari trotoar.",
+        "body": "Angkot Carry biru-putih ini bertarif Rp0 dengan JakLingko. Tunggu di trotoar sesuai panah DipJKT, lambaikan tangan, tap di dalam armada, lalu bilang \"Kiri, pak!\" sebelum turun.",
+        "chip": "Rp0 · JakLingko · \"Kiri, pak!\"",
+        "chipTone": "emerald"
+      },
+      {
+        "kicker": "05 · PAPAN TUJUAN AKHIR",
+        "title": "Selalu baca tujuan akhir.",
+        "body": "Papan di atas kaca bus dan kereta menampilkan stasiun akhir—bukan halte tempatmu berdiri. Cocokkan tulisan LED oranye dengan arah rute di DipJKT.",
+        "chip": "1 · BLOK M → BUNDARAN HI",
+        "chipTone": ""
+      }
+    ]
   },
   "report": {
     "title": "Laporkan kesalahan",
