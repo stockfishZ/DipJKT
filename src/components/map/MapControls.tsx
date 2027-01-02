@@ -418,16 +418,19 @@ function MapControlsComponent({
             <div
               ref={infoRef}
               role="status"
-              className="absolute right-full mr-2 whitespace-nowrap rounded-full border border-[#1d2530]/12 bg-[#fcfbf9] px-2.5 py-1 text-[11px] font-medium text-[#5a6270] shadow-[0_4px_14px_rgba(29,37,48,0.12)] lg:bg-[#fcfbf9]/96 lg:backdrop-blur-sm"
+              className="absolute right-full mr-2 w-[260px] max-w-[calc(100vw-72px)] rounded-2xl border border-[#1d2530]/12 bg-[#fcfbf9] px-3 py-2 text-[11px] leading-snug text-[#5a6270] shadow-[0_4px_14px_rgba(29,37,48,0.12)] lg:bg-[#fcfbf9]/96 lg:backdrop-blur-sm"
             >
               <a
                 href="https://openfreemap.org"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[#1d2530] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[#2c5877]"
+                className="font-semibold text-[#1d2530] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[#2c5877]"
               >
                 OpenFreeMap ©
               </a>
+              <p className="m-0 mt-1 text-[10.5px] leading-snug text-[#5a6270]">
+                {t('map.privacyNote')}
+              </p>
             </div>
           )}
           <button

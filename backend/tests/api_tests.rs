@@ -730,14 +730,14 @@ async fn reports_persist_across_reopen_and_validate_inputs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("persist.db");
     let (state, _) = test_state(&db_path, None);
-    let app = build_app(state);
+    let app = build_app(state.with_reports_admin_token("test-admin-secret"));
 
     // Invalid category -> 400
     let (status, _, bad_cat) = send_json(
         app.clone(),
         Method::POST,
         "/api/reports",
-        Some(json!({ "category": "alienSighting", "note": "bad" }).to_string()),
+        Some(json!({ "category": "alienSighting", "note": "bad category note" }).to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -755,7 +755,7 @@ async fn reports_persist_across_reopen_and_validate_inputs() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(bad_note["code"], "noteTooLong");
 
-    // Valid first report (empty note allowed to match ReportModal)
+    // Valid first report (trimmed note >= 5 chars)
     let (status, _, first) = send_json(
         app.clone(),
         Method::POST,
@@ -765,7 +765,7 @@ async fn reports_persist_across_reopen_and_validate_inputs() {
                 "routeId": "r-1",
                 "routeSummary": "Kemang -> GI",
                 "category": "wrongStop",
-                "note": "   "
+                "note": "  Pin is slightly off  "
             })
             .to_string(),
         ),
@@ -773,7 +773,7 @@ async fn reports_persist_across_reopen_and_validate_inputs() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(first["totalCount"], 1);
-    assert_eq!(first["report"]["note"], "");
+    assert_eq!(first["report"]["note"], "Pin is slightly off");
     let first_id = first["report"]["id"]
         .as_str()
         .expect("first id")
@@ -799,13 +799,22 @@ async fn reports_persist_across_reopen_and_validate_inputs() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(count["totalCount"], 2);
 
-    let (status, _, list) = send_json(app.clone(), Method::GET, "/api/reports?limit=1", None).await;
+    let auth = [("authorization", "Bearer test-admin-secret")];
+    let (status, _, list) = send_json_with_headers(
+        app.clone(),
+        Method::GET,
+        "/api/reports?limit=1",
+        None,
+        &auth,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list["totalCount"], 2);
     assert_eq!(list["reports"].as_array().expect("reports").len(), 1);
     assert_eq!(list["reports"][0]["id"], second_id);
 
-    let (status, _, full_list) = send_json(app, Method::GET, "/api/reports", None).await;
+    let (status, _, full_list) =
+        send_json_with_headers(app, Method::GET, "/api/reports", None, &auth).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(full_list["reports"][0]["id"], second_id);
     assert_eq!(full_list["reports"][1]["id"], first_id);
@@ -1022,7 +1031,6 @@ async fn context_fallback_and_dipml_route_fields() {
             }),
             regions: None,
             kecamatan_weather: None,
-            community_weather: None,
             alerts: None,
             errors: None,
         })
@@ -1166,7 +1174,6 @@ async fn split_weather_regions_and_alerts_enrich_routes_via_cache() {
             floods: None,
             regions: Some(regions),
             kecamatan_weather: None,
-            community_weather: None,
             alerts: Some(vec![WeatherAlert {
                 id: "cap-test".to_string(),
                 title: "Storm".to_string(),
@@ -1279,7 +1286,6 @@ async fn context_query_reuses_kecamatan_cache_and_route_uses_exact_weather() {
             floods: None,
             regions: Some(regions),
             kecamatan_weather: Some(kec_weather),
-            community_weather: None,
             alerts: Some(vec![WeatherAlert {
                 id: "cap-mixed".to_string(),
                 title: "Storm".to_string(),
@@ -1401,7 +1407,6 @@ async fn live_rain_api_picks_ojol_car_over_moto_on_sman49_to_ancol() {
             floods: None,
             regions: Some(regions),
             kecamatan_weather: Some(kec_weather),
-            community_weather: None,
             alerts: Some(vec![WeatherAlert {
                 id: "cap-jagakarsa-thunderstorm".to_string(),
                 title: "Thunderstorm".to_string(),
@@ -1498,370 +1503,158 @@ async fn send_json_with_headers(
 }
 
 #[tokio::test]
-async fn weather_votes_validation_upsert_withdraw_quorum_and_cache_invalidation() {
+async fn reports_admin_auth_fail_closed_and_public_count() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (state, _) = test_state(&dir.path().join("votes.db"), None);
-    let app = build_app(state.clone());
+    let (state_no_token, _) = test_state(&dir.path().join("no_token.db"), None);
+    let app_no_token = build_app(state_no_token);
 
-    // 1. Reject Bogor / unknown / island / short token
-    for (payload, expected_status, expected_code) in [
-        (
-            json!({
-                "kecamatanId": "bogor-cibinong",
-                "accurate": false,
-                "reportedCondition": "heavy_rain",
-                "voterToken": "token-alpha-000001"
-            }),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "outOfJakarta",
-        ),
-        (
-            json!({
-                "kecamatanId": "seribu-utara",
-                "accurate": false,
-                "reportedCondition": "dry",
-                "voterToken": "token-alpha-000001"
-            }),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "outOfJakarta",
-        ),
-        (
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "dry",
-                "voterToken": "short"
-            }),
-            StatusCode::BAD_REQUEST,
-            "invalidVoterToken",
-        ),
-        (
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "voterToken": "token-alpha-000001"
-            }),
-            StatusCode::BAD_REQUEST,
-            "missingReportedCondition",
-        ),
-    ] {
-        let (status, _, body) = send_json(
-            app.clone(),
-            Method::POST,
-            "/api/weather-votes",
-            Some(payload.to_string()),
-        )
-        .await;
-        assert_eq!(status, expected_status, "payload={payload}");
-        assert_eq!(body["code"], expected_code);
+    // Fail closed with 403 when REPORTS_ADMIN_TOKEN is unset
+    let (status, _, err) = send_json(app_no_token.clone(), Method::GET, "/api/reports", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(err["code"], "reportsAccessDisabled");
+
+    // Public count remains 200
+    let (status, _, count) = send_json(app_no_token, Method::GET, "/api/reports/count", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count["totalCount"], 0);
+
+    // With token configured: missing/wrong -> 401, valid Bearer -> 200
+    let (state, _) = test_state(&dir.path().join("with_token.db"), None);
+    let app = build_app(state.with_reports_admin_token("admin-tok-xyz"));
+
+    for bad_auth in [None, Some("Basic admin-tok-xyz"), Some("Bearer wrong-tok")] {
+        let headers = match bad_auth {
+            Some(v) => vec![("authorization", v)],
+            None => vec![],
+        };
+        let (status, _, body) =
+            send_json_with_headers(app.clone(), Method::GET, "/api/reports", None, &headers).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "auth={bad_auth:?}");
+        assert_eq!(body["code"], "unauthorized");
     }
 
-    // 2. Vote 1 & re-vote upsert replaces instead of stacking (quorum NOT met at 1 or 2)
-    let (status, _, v1) = send_json(
+    let (status, _, ok) = send_json_with_headers(
         app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "dry",
-                "predictedCondition": "Cloudy",
-                "voterToken": "token-voter-000001"
-            })
-            .to_string(),
-        ),
+        Method::GET,
+        "/api/reports",
+        None,
+        &[("authorization", "Bearer admin-tok-xyz")],
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(v1["saved"], true);
-    assert_eq!(v1["kecamatanName"], "Jagakarsa");
-    assert_eq!(v1["consensus"]["totalVotes"], 1);
-    assert_eq!(v1["consensus"]["quorumMet"], false);
+    assert_eq!(ok["totalCount"], 0);
 
-    let (status, _, v1_upsert) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "heavy_rain",
-                "voterToken": "token-voter-000001"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(v1_upsert["consensus"]["totalVotes"], 1);
-    assert_eq!(v1_upsert["consensus"]["counts"]["dry"], 0);
-    assert_eq!(v1_upsert["consensus"]["counts"]["heavyRain"], 1);
-
-    let (_, _, v2) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "heavy_rain",
-                "voterToken": "token-voter-000002"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(v2["consensus"]["totalVotes"], 2);
-    assert_eq!(v2["consensus"]["quorumMet"], false);
-
-    // Populate /api/context cache with 2 votes first, then verify 3rd vote invalidates immediately!
-    let (status, _, ctx_before) = send_json(app.clone(), Method::GET, "/api/context", None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        ctx_before["communityWeather"]["jaksel-jagakarsa"]["totalVotes"],
-        2
-    );
-    assert_eq!(
-        ctx_before["communityWeather"]["jaksel-jagakarsa"]["quorumMet"],
-        false
-    );
-    assert!(state.weather_votes.snapshot_is_cached());
-
-    // 3rd agreeing vote reaches quorum (3/3 = 100%) and invalidates the 45s cache immediately
-    let (status, _, v3) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "heavy_rain",
-                "voterToken": "token-voter-000003"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(v3["consensus"]["totalVotes"], 3);
-    assert_eq!(v3["consensus"]["quorumMet"], true);
-    assert_eq!(v3["consensus"]["overrideApplied"], true);
-    assert!(!state.weather_votes.snapshot_is_cached());
-
-    let (status, _, ctx_after) = send_json(app.clone(), Method::GET, "/api/context", None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        ctx_after["communityWeather"]["jaksel-jagakarsa"]["quorumMet"],
-        true
-    );
-
-    // 4th + 5th disagreeing votes (3/5 = 60% still meets quorum; 6th disagreeing = 3/6 = 50% breaks quorum)
-    let (_, _, v4) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "dry",
-                "voterToken": "token-voter-000004"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(v4["consensus"]["quorumMet"], true);
-
-    let (_, _, v5) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "light_rain",
-                "voterToken": "token-voter-000005"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(v5["consensus"]["totalVotes"], 5);
-    assert_eq!(v5["consensus"]["quorumMet"], true);
-
-    let (_, _, v6) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "accurate": false,
-                "reportedCondition": "dry",
-                "voterToken": "token-voter-000006"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(v6["consensus"]["totalVotes"], 6);
-    assert_eq!(v6["consensus"]["quorumMet"], false);
-
-    // Withdraw (Undo) removes voter-000006 -> back to 3/5 = 60% quorum, omits vote fields
-    let (status, _, vw) = send_json(
+    let (status, _, ok_ci) = send_json_with_headers(
         app,
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-jagakarsa",
-                "voterToken": "token-voter-000006",
-                "withdraw": true
-            })
-            .to_string(),
-        ),
+        Method::GET,
+        "/api/reports",
+        None,
+        &[("authorization", "bearer admin-tok-xyz")],
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(vw["saved"], false);
-    assert!(vw.get("accurate").is_none());
-    assert!(vw.get("reportedCondition").is_none());
-    assert!(vw.get("expiresAt").is_none());
-    assert_eq!(vw["consensus"]["totalVotes"], 5);
-    assert_eq!(vw["consensus"]["quorumMet"], true);
+    assert_eq!(ok_ci["totalCount"], 0);
 }
 
 #[tokio::test]
-async fn weather_votes_rate_limits_voter_districts_and_ip() {
+async fn reports_note_validation_and_rate_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (state, _) = test_state(&dir.path().join("limits.db"), None);
+    let (state, _) = test_state(&dir.path().join("report_limits.db"), None);
     let app = build_app(state);
 
-    // 1. Distinct district cap: 4th distinct kecamatan for same voter -> 429 tooManyDistricts
-    for kec in ["jaksel-jagakarsa", "jaksel-cilandak", "jaksel-tebet"] {
-        let (status, _, _) = send_json(
+    // Empty, whitespace-only, and <5 char notes -> 400 noteTooShort
+    for short_note in ["", "   ", "abcd"] {
+        let (status, _, body) = send_json_with_headers(
             app.clone(),
             Method::POST,
-            "/api/weather-votes",
-            Some(
-                json!({
-                    "kecamatanId": kec,
-                    "accurate": false,
-                    "reportedCondition": "light_rain",
-                    "voterToken": "rate-limit-voter-01"
-                })
-                .to_string(),
-            ),
+            "/api/reports",
+            Some(json!({ "category": "other", "note": short_note }).to_string()),
+            &[("x-forwarded-for", "198.51.100.1")],
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "note={short_note:?}");
+        assert_eq!(body["code"], "noteTooShort");
     }
-    let (status, _, err_dist) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jakpus-menteng",
-                "accurate": false,
-                "reportedCondition": "light_rain",
-                "voterToken": "rate-limit-voter-01"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(err_dist["code"], "tooManyDistricts");
 
-    // 2. Per-voter total cap: 3 more votes on already-used district reach 6 total; 7th -> 429
-    for _ in 0..3 {
-        let (status, _, _) = send_json(
+    // 5 valid reports from the same rightmost IP succeed; 6th -> 429 even if leftmost XFF is spoofed
+    for i in 0..5 {
+        let (status, _, body) = send_json_with_headers(
             app.clone(),
             Method::POST,
-            "/api/weather-votes",
+            "/api/reports",
             Some(
-                json!({
-                    "kecamatanId": "jaksel-tebet",
-                    "accurate": false,
-                    "reportedCondition": "dry",
-                    "voterToken": "rate-limit-voter-01"
-                })
-                .to_string(),
+                json!({ "category": "wrongStop", "note": format!("Valid report #{i}") })
+                    .to_string(),
             ),
+            &[("x-forwarded-for", &format!("10.0.0.{i}, 203.0.113.50"))],
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::CREATED, "report {i}");
+        assert_eq!(body["totalCount"], i + 1);
     }
-    let (status, _, err_voter) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jaksel-tebet",
-                "accurate": false,
-                "reportedCondition": "heavy_rain",
-                "voterToken": "rate-limit-voter-01"
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(err_voter["code"], "rateLimitExceeded");
 
-    // 3. Per-IP cap: 20 votes from distinct tokens sharing x-forwarded-for succeed; 21st -> 429
-    for i in 0..20 {
-        let (status, _, _) = send_json_with_headers(
-            app.clone(),
-            Method::POST,
-            "/api/weather-votes",
-            Some(
-                json!({
-                    "kecamatanId": "jakpus-kemayoran",
-                    "accurate": false,
-                    "reportedCondition": "dry",
-                    "voterToken": format!("ip-cap-voter-{i:06}")
-                })
-                .to_string(),
-            ),
-            &[("x-forwarded-for", "203.0.113.42, 10.0.0.1")],
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "ip request {i}");
-    }
-    let (status, _, err_ip) = send_json_with_headers(
+    let (status, _, err) = send_json_with_headers(
         app,
         Method::POST,
-        "/api/weather-votes",
-        Some(
-            json!({
-                "kecamatanId": "jakpus-kemayoran",
-                "accurate": false,
-                "reportedCondition": "dry",
-                "voterToken": "ip-cap-voter-000099"
-            })
-            .to_string(),
-        ),
-        &[("x-forwarded-for", "203.0.113.42")],
+        "/api/reports",
+        Some(json!({ "category": "wrongStop", "note": "Sixth report blocked" }).to_string()),
+        &[("x-forwarded-for", "10.9.9.9, 203.0.113.50")],
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(err_ip["code"], "rateLimitExceeded");
+    assert_eq!(err["code"], "rateLimitExceeded");
 }
 
 #[tokio::test]
-async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_floods() {
+async fn context_endpoint_rate_limits_per_ip() {
+    use dipjkt_backend::models::{LiveContext, LiveContextSource};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, _) = test_state(&dir.path().join("ctx_limits.db"), None);
+    state
+        .live_context
+        .set_cached(LiveContext {
+            source: LiveContextSource::Backend,
+            fetched_at: Some("2027-01-02T09:00:00Z".to_string()),
+            weather: None,
+            floods: None,
+            regions: None,
+            kecamatan_weather: None,
+            alerts: None,
+            errors: None,
+        })
+        .await;
+    let app = build_app(state);
+
+    for i in 0..30 {
+        let (status, _, _) = send_json_with_headers(
+            app.clone(),
+            Method::GET,
+            "/api/context",
+            None,
+            &[("x-vercel-forwarded-for", "192.0.2.88")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "context request {i}");
+    }
+
+    let (status, _, err) = send_json_with_headers(
+        app,
+        Method::GET,
+        "/api/context",
+        None,
+        &[("x-vercel-forwarded-for", "192.0.2.88")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(err["code"], "rateLimitExceeded");
+}
+
+#[tokio::test]
+async fn weather_votes_endpoint_removed_and_local_user_vote_overrides_work() {
     use dipjkt_backend::models::{
         FloodSeverity, FloodZone, JakartaRegionId, LiveContext, LiveContextSource, RegionWeather,
-        WeatherAlert, WeatherAlertSeverity, WEATHER_VOTE_TTL_MS,
+        WEATHER_VOTE_TTL_MS,
     };
     use dipjkt_backend::router::{iso_utc_from_unix_ms, now_unix_ms};
     use std::collections::BTreeMap;
@@ -1870,7 +1663,7 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
     let (state, places) = test_state(&dir.path().join("override_route.db"), None);
     let ancol = place_endpoint(&places, "place-ancol");
 
-    // Seed dry BMKG regions + dry Jagakarsa + active flood zone + active storm alert
+    // Seed dry BMKG regions + rainy Jagakarsa
     let mut regions = BTreeMap::new();
     for id in JakartaRegionId::ALL {
         let (lat, lng) = id.lat_lng();
@@ -1927,19 +1720,7 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
             floods: None,
             regions: Some(regions),
             kecamatan_weather: Some(kec_weather),
-            community_weather: None,
-            alerts: Some(vec![WeatherAlert {
-                id: "cap-jgk".to_string(),
-                title: "Storm".to_string(),
-                severity: WeatherAlertSeverity::Moderate,
-                event: "Hujan Lebat".to_string(),
-                kecamatan: vec!["JAGAKARSA".to_string()],
-                primary_kecamatan: Some(vec!["JAGAKARSA".to_string()]),
-                spread_kecamatan: None,
-                affected_kota: Some(vec![JakartaRegionId::Selatan]),
-                expires_at: None,
-                polygons: None,
-            }]),
+            alerts: None,
             errors: None,
         })
         .await;
@@ -1949,7 +1730,59 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
     let voted_at = iso_utc_from_unix_ms(now_ms - 60_000);
     let expires_at = iso_utc_from_unix_ms(now_ms + WEATHER_VOTE_TTL_MS);
 
-    // 1. Validate > 5 weatherOverrides -> 400; non-DKI -> 422
+    // 1. POST /api/weather-votes is removed -> JSON 404
+    let (status, _, not_found) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/weather-votes",
+        Some(
+            json!({
+                "kecamatanId": "jaksel-jagakarsa",
+                "accurate": false,
+                "reportedCondition": "heavy_rain",
+                "voterToken": "token-alpha-000001"
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(not_found["code"], "notFound");
+
+    // 2. GET /api/context omits communityWeather
+    let (status, _, ctx) = send_json(app.clone(), Method::GET, "/api/context", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ctx.get("communityWeather").is_none());
+
+    // 3. Reject community_quorum source in weatherOverrides
+    let (status, _, err_src) = send_json(
+        app.clone(),
+        Method::POST,
+        "/api/route",
+        Some(
+            json!({
+                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
+                "destination": ancol,
+                "preferences": default_prefs(),
+                "conditions": [],
+                "weatherOverrides": {
+                    "jaksel-jagakarsa": {
+                        "kecamatanId": "jaksel-jagakarsa",
+                        "condition": "heavy_rain",
+                        "source": "community_quorum",
+                        "votedAt": voted_at,
+                        "expiresAt": expires_at
+                    }
+                }
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err_src["code"], "invalidRouteRequest");
+
+    // 4. Validate > 5 weatherOverrides -> 400
     let mut six_overrides = serde_json::Map::new();
     for id in [
         "jaksel-jagakarsa",
@@ -1989,61 +1822,7 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(err_six["code"], "tooManyWeatherOverrides");
 
-    // 2. Submit 3 agreeing votes for heavy_rain in Jagakarsa -> community_quorum auto-injects on live hour
-    for i in 1..=3 {
-        let (st, _, _) = send_json(
-            app.clone(),
-            Method::POST,
-            "/api/weather-votes",
-            Some(
-                json!({
-                    "kecamatanId": "jaksel-jagakarsa",
-                    "accurate": false,
-                    "reportedCondition": "heavy_rain",
-                    "voterToken": format!("quorum-voter-0000{i}")
-                })
-                .to_string(),
-            ),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-    }
-
-    // Wait: remove CAP alert expectation for pure rain label test by checking a route without BMKG alert override first
-    let (status, _, quorum_body) = send_json(
-        app.clone(),
-        Method::POST,
-        "/api/route",
-        Some(
-            json!({
-                "origin": { "label": "SMAN 49", "coord": [106.81981, -6.32474] },
-                "destination": ancol,
-                "preferences": default_prefs(),
-                "conditions": []
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let q_car = quorum_body["routes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == "route-ojol-car-direct")
-        .expect("car option");
-    assert_eq!(
-        q_car["legs"][0]["dipml"]["weatherSource"],
-        "community_quorum"
-    );
-    assert_eq!(q_car["legs"][0]["dipml"]["legHeavyRain"], true);
-    assert!(q_car["legs"][0]["dipml"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|n| n.as_str().is_some_and(|s| s.contains("Community"))));
-
-    // 3. Custom departureHour ignores community_quorum & user_vote (falls back to BMKG!)
+    // 5. Custom departureHour ignores user_vote (falls back to BMKG)
     let (status, _, future_body) = send_json(
         app.clone(),
         Method::POST,
@@ -2080,7 +1859,7 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
     assert_eq!(f_car["legs"][0]["dipml"]["legRaining"], true);
     assert_eq!(f_car["legs"][0]["dipml"]["legHeavyRain"], false);
 
-    // 4. user_vote: "dry" beats community_quorum heavy_rain AND NEVER clears floodZones or BMKG stormAlert!
+    // 6. user_vote: "dry" NEVER clears floodZones or BMKG stormAlert
     let flood = FloodZone {
         id: "f-jgk".to_string(),
         name: "Jagakarsa Flood".to_string(),
@@ -2139,7 +1918,7 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
         "Hujan Lebat (JAGAKARSA)"
     );
 
-    // 5. Explicit user_vote heavy_rain with useLiveContext=false sets source-aware "Rain (you)" label (never BMKG!)
+    // 7. Explicit user_vote heavy_rain with useLiveContext=false sets "Rain (you)" label (never BMKG)
     let (status, _, you_rain_body) = send_json(
         app.clone(),
         Method::POST,
@@ -2194,7 +1973,7 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
         y_car["dipml"]["highlights"]
     );
 
-    // Short trip inside Jagakarsa guarantees route-ojol-moto-direct is returned alongside car/transit
+    // Short trip inside Jagakarsa includes ojol_moto violation labeled Rain (you) / Hujan (kamu)
     let (status, _, short_moto_body) = send_json(
         app,
         Method::POST,
@@ -2258,4 +2037,124 @@ async fn route_weather_overrides_precedence_departure_immunity_and_dry_keeps_flo
         "user_vote must not be mislabeled BMKG: {}",
         cc["summary"]["en"]
     );
+}
+
+#[tokio::test]
+async fn security_headers_and_scoped_cors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let static_dir = dir.path().join("dist");
+    std::fs::create_dir_all(&static_dir).expect("create static dir");
+    std::fs::write(
+        static_dir.join("index.html"),
+        "<!doctype html><html><body>DipJKT SPA</body></html>",
+    )
+    .expect("write index.html");
+
+    let (state, _) = test_state(&dir.path().join("cors.db"), Some(static_dir));
+    let app = build_app(state);
+
+    let assert_sec_headers = |headers: &axum::http::HeaderMap, ctx: &str| {
+        assert_eq!(
+            headers
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "{ctx}: x-content-type-options"
+        );
+        assert_eq!(
+            headers.get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("DENY"),
+            "{ctx}: x-frame-options"
+        );
+        assert_eq!(
+            headers.get("referrer-policy").and_then(|v| v.to_str().ok()),
+            Some("strict-origin-when-cross-origin"),
+            "{ctx}: referrer-policy"
+        );
+        assert_eq!(
+            headers
+                .get("permissions-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("geolocation=(self), camera=(), microphone=()"),
+            "{ctx}: permissions-policy"
+        );
+        let csp = headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(csp.contains("default-src 'self'"), "{ctx}: csp={csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{ctx}: csp={csp}");
+    };
+
+    // Allowed origin on /api/health -> echoes CORS origin + emits security headers
+    let (status, api_headers, _) = send_json_with_headers(
+        app.clone(),
+        Method::GET,
+        "/api/health",
+        None,
+        &[("origin", "http://localhost:5173")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_sec_headers(&api_headers, "/api/health");
+    assert_eq!(
+        api_headers
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("http://localhost:5173")
+    );
+
+    // Disallowed origin on /api/health -> does not echo ACAO
+    let (status, evil_headers, _) = send_json_with_headers(
+        app.clone(),
+        Method::GET,
+        "/api/health",
+        None,
+        &[("origin", "https://evil.example")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(evil_headers
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+
+    // Preflight OPTIONS /api/reports allows Authorization header
+    let preflight = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/api/reports")
+        .header(header::ORIGIN, "http://localhost:5173")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+        .header(
+            header::ACCESS_CONTROL_REQUEST_HEADERS,
+            "authorization,content-type",
+        )
+        .body(Body::empty())
+        .expect("preflight request");
+    let preflight_res = app.clone().oneshot(preflight).await.expect("preflight res");
+    assert_eq!(preflight_res.status(), StatusCode::OK);
+    let allow_headers = preflight_res
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    assert!(
+        allow_headers.contains("authorization"),
+        "expected authorization in allow-headers, got '{allow_headers}'"
+    );
+
+    // Static route emits security headers and NO CORS headers
+    let static_req = Request::builder()
+        .method(Method::GET)
+        .uri("/")
+        .header(header::ORIGIN, "http://localhost:5173")
+        .body(Body::empty())
+        .expect("static request");
+    let static_res = app.oneshot(static_req).await.expect("static res");
+    assert_eq!(static_res.status(), StatusCode::OK);
+    assert_sec_headers(static_res.headers(), "/");
+    assert!(static_res
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
 }

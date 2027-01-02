@@ -273,7 +273,8 @@
     "fallbackMapTitle": "Diagram jaringan Jakarta",
     "fallbackMapNotice": "Peta dasar gagal dimuat. Menampilkan diagram jalur dari data lokal.",
     "tileFallbackNotice": "Peta utama tidak tersedia. Beralih ke lapisan peta cadangan.",
-    "attribution": "Peta dasar: OpenFreeMap / Carto, kontributor OpenStreetMap"
+    "attribution": "Peta dasar: OpenFreeMap / Carto, kontributor OpenStreetMap",
+    "privacyNote": "Peta, cuaca, dan jalur jalan memakai layanan luar (OpenFreeMap/OSM, BMKG, PetaBencana) dengan lokasi perjalanan. DipJKT tidak punya akun pengguna."
   },
   "report": {
     "title": "Laporkan kesalahan",
@@ -288,8 +289,9 @@
       "badEstimate": "Waktu atau ongkos meleset",
       "other": "Masalah lain"
     },
-    "noteLabel": "Catatan tambahan (opsional)",
-    "notePlaceholder": "Tulis nama jalan, sisi pintu masuk, atau kondisi yang ditemui.",
+    "noteLabel": "Catatan tambahan",
+    "notePlaceholder": "Tulis nama jalan, sisi pintu masuk, atau kondisi yang ditemui (min. 5 karakter).",
+    "noteMinHint": "Tulis minimal 5 karakter agar bisa kami tinjau.",
     "submit": "Kirim laporan",
     "cancel": "Batal",
     "confirmTitle": "Laporan tersimpan di perangkat ini",
@@ -299,6 +301,8 @@
     "confirmBodyOffline": "Server DipJKT belum terhubung, jadi laporan ini tersimpan di perangkat ini saja.",
     "doneButton": "Selesai",
     "validationCategory": "Pilih kategori sebelum mengirim.",
+    "validationNoteMin": "Tulis minimal 5 karakter supaya kami tahu bagian mana yang perlu diperbaiki.",
+    "rateLimited": "Kamu baru saja mengirim beberapa laporan. Coba lagi beberapa menit lagi ya.",
     "localReportsCount_one": "{{count}} laporan tersimpan di perangkat ini",
     "localReportsCount_other": "{{count}} laporan tersimpan di perangkat ini",
     "serverReportsCount_one": "{{count}} laporan tersimpan di server",
@@ -431,12 +435,9 @@
       },
       "voteConfirmed": "Terkonfirmasi",
       "voteOverride": "Pilihanmu: {{condition}}",
-      "voteSharedHint": "Terkirim untuk {{area}} · 30 mnt",
-      "voteLocalHint": "Lokal saja · belum terkirim",
+      "voteDeviceHint": "Tersimpan di perangkat · 30 mnt",
       "voteLiveOnly": "Khusus sekarang",
       "undo": "Batal",
-      "communityNearby": "{{count}} warga lapor {{condition}}",
-      "communityLabel": "Laporan warga ({{count}} orang)",
       "bmkgStillActive": "Peringatan BMKG masih aktif"
     },
     "levels": {
@@ -464,8 +465,7 @@
       "floodNearby": "Banjir dekat",
       "rainAdj": "Efek hujan",
       "liveRain": "Hujan BMKG",
-      "userRain": "Hujan (kamu)",
-      "communityRain": "Hujan (warga)"
+      "userRain": "Hujan (kamu)"
     },
     "severity": {
       "unknown": "Aktif",

@@ -1,5 +1,7 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
+use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -10,274 +12,154 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tokio::sync::RwLock;
 
 use crate::data::KecamatanData;
-use crate::db::{ReportStore, WeatherVoteUpsertInput};
 use crate::error::AppError;
 use crate::live_context::MAX_KECAMATAN_PER_REQUEST;
 use crate::models::{
-    HealthResponse, KecamatanWeatherConsensus, LiveContext, PlaceSearchResponse,
-    ReportCountResponse, ReportCreateRequest, ReportCreateResponse, ReportsListResponse,
-    RouteRequest, WeatherOverride, WeatherOverrideSource, WeatherVoteRequest, WeatherVoteResponse,
-    ENGINE_ID, MAX_WEATHER_OVERRIDES_PER_REQUEST, WEATHER_VOTE_TTL_MS,
+    HealthResponse, LiveContext, PlaceSearchResponse, ReportCountResponse, ReportCreateRequest,
+    ReportCreateResponse, ReportsListResponse, RouteRequest, WeatherOverride, ENGINE_ID,
+    MAX_WEATHER_OVERRIDES_PER_REQUEST,
 };
-use crate::router::{self, iso_utc_from_unix_ms, now_unix_ms, parse_iso_utc_ms};
+use crate::router::{self, now_unix_ms, parse_iso_utc_ms};
 use crate::AppState;
 
 const DEFAULT_PLACE_SEARCH_LIMIT: usize = 10;
 const MAX_PLACE_SEARCH_LIMIT: usize = 20;
 const DEFAULT_REPORT_LIST_LIMIT: usize = 20;
 const MAX_REPORT_LIST_LIMIT: usize = 100;
+const MIN_REPORT_NOTE_CHARS: usize = 5;
 const MAX_REPORT_NOTE_CHARS: usize = 1000;
 const MAX_ROUTE_ID_CHARS: usize = 128;
 const MAX_ROUTE_SUMMARY_CHARS: usize = 256;
-const MIN_VOTER_TOKEN_LEN: usize = 16;
-const MAX_VOTER_TOKEN_LEN: usize = 64;
-const MAX_PREDICTED_CONDITION_CHARS: usize = 80;
 
-pub const WEATHER_VOTE_RATE_WINDOW_MS: i64 = 10 * 60 * 1000;
-pub const WEATHER_VOTE_MAX_PER_VOTER: usize = 6;
-pub const WEATHER_VOTE_MAX_DISTRICTS_PER_VOTER: usize = 3;
-pub const WEATHER_VOTE_MAX_PER_IP: usize = 20;
-pub const COMMUNITY_WEATHER_CACHE_TTL_MS: i64 = 45_000;
-const MAX_RATE_LIMIT_BUCKETS: usize = 256;
+pub const RATE_LIMIT_WINDOW_MS: i64 = 10 * 60 * 1000;
+pub const RATE_LIMIT_MAX_BUCKETS: usize = 4096;
+pub const REPORTS_RATE_LIMIT_MAX: usize = 5;
+pub const CONTEXT_RATE_LIMIT_MAX: usize = 30;
 
-#[derive(Debug, Default)]
-struct VoteRateLimitState {
-    by_voter: std::collections::HashMap<String, VecDeque<(i64, String)>>,
-    by_ip: std::collections::HashMap<String, VecDeque<i64>>,
-}
-
-#[derive(Debug, Clone)]
-struct CommunityWeatherSnapshot {
-    fetched_at_ms: i64,
-    by_kecamatan: BTreeMap<String, KecamatanWeatherConsensus>,
-}
-
-/// Shared runtime state for anonymous weather vote hashing, rate limiting, and the
-/// 45s in-memory community consensus snapshot (kept strictly outside BMKG's 15m cache).
+/// Strictly bounded in-memory sliding-window rate limiter keyed by SHA-256 of client IP +
+/// a process-local seed so raw client IP addresses are never stored in RAM.
 #[derive(Clone)]
-pub struct WeatherVoteRuntime {
-    salt: Arc<str>,
-    rate_limits: Arc<Mutex<VoteRateLimitState>>,
-    snapshot: Arc<RwLock<Option<CommunityWeatherSnapshot>>>,
+pub struct IpRateLimiter {
+    seed: Arc<str>,
+    max_requests: usize,
+    window_ms: i64,
+    max_buckets: usize,
+    buckets: Arc<Mutex<HashMap<String, VecDeque<i64>>>>,
 }
 
-impl WeatherVoteRuntime {
-    pub fn new(salt: impl Into<String>) -> Self {
+impl IpRateLimiter {
+    pub fn new(max_requests: usize, window_ms: i64, max_buckets: usize) -> Self {
+        let mut h = RandomState::new().build_hasher();
+        h.write_i64(now_unix_ms());
+        h.write_u32(std::process::id());
+        let seed_a = h.finish();
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(seed_a);
+        let seed_b = h2.finish();
         Self {
-            salt: Arc::from(salt.into()),
-            rate_limits: Arc::new(Mutex::new(VoteRateLimitState::default())),
-            snapshot: Arc::new(RwLock::new(None)),
+            seed: Arc::from(format!("{seed_a:016x}{seed_b:016x}")),
+            max_requests,
+            window_ms,
+            max_buckets: max_buckets.max(1),
+            buckets: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    pub fn from_env() -> Self {
-        let salt = std::env::var("WEATHER_VOTE_SALT")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        Self::new(salt)
-    }
-
-    pub fn hash_voter_token(&self, token: &str) -> String {
-        sha256_hex_parts(&["dipjkt-voter:", self.salt.as_ref(), ":", token])
-    }
-
     pub fn hash_client_ip(&self, ip: &str) -> String {
-        sha256_hex_parts(&["dipjkt-ip:", self.salt.as_ref(), ":", ip])
+        sha256_hex_parts(&["dipjkt-ip:", self.seed.as_ref(), ":", ip])
     }
 
-    pub fn extract_ip_hash(&self, headers: &HeaderMap) -> Option<String> {
-        let raw_ip = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+    /// Derive a hashed client IP bucket key from trusted proxy headers.
+    /// Prefers Vercel's platform header (`x-vercel-forwarded-for`, rightmost non-empty),
+    /// then `x-real-ip`, then `x-forwarded-for` (rightmost non-empty, never leftmost spoofable).
+    pub fn extract_ip_key(&self, headers: &HeaderMap) -> String {
+        let raw_ip = rightmost_header_value(headers, "x-vercel-forwarded-for")
             .or_else(|| {
                 headers
                     .get("x-real-ip")
                     .and_then(|v| v.to_str().ok())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-            })?;
-        Some(self.hash_client_ip(raw_ip))
+                    .map(str::to_string)
+            })
+            .or_else(|| rightmost_header_value(headers, "x-forwarded-for"))
+            .unwrap_or_else(|| "unknown".to_string());
+        self.hash_client_ip(&raw_ip)
     }
 
-    /// Enforce in-memory per-voter (`<= 6 / 10m`, `<= 3 distinct kecamatan / 10m`) and
-    /// per-hashed-IP (`<= 20 / 10m`) rate limits. `withdraw: true` skips voter quotas so
-    /// Undo always works smoothly while still guarding IP writes.
-    pub fn check_and_record_rate_limit(
+    pub fn check_and_record(
         &self,
-        voter_hash: &str,
-        ip_hash: Option<&str>,
-        kecamatan_id: &str,
-        is_withdraw: bool,
+        ip_key: &str,
         now_ms: i64,
+        message: &'static str,
     ) -> Result<(), AppError> {
-        let cutoff = now_ms.saturating_sub(WEATHER_VOTE_RATE_WINDOW_MS);
+        let cutoff = now_ms.saturating_sub(self.window_ms);
         let mut guard = self
-            .rate_limits
+            .buckets
             .lock()
-            .map_err(|_| AppError::internal("weather_votes.rate_limit", "mutex poisoned"))?;
+            .map_err(|_| AppError::internal("rate_limit", "mutex poisoned"))?;
 
-        if guard.by_voter.len() > MAX_RATE_LIMIT_BUCKETS {
-            guard.by_voter.retain(|_, q| {
-                while q.front().is_some_and(|(ts, _)| *ts <= cutoff) {
-                    q.pop_front();
-                }
-                !q.is_empty()
-            });
-        }
-        if guard.by_ip.len() > MAX_RATE_LIMIT_BUCKETS {
-            guard.by_ip.retain(|_, q| {
+        if !guard.contains_key(ip_key) && guard.len() >= self.max_buckets {
+            guard.retain(|_, q| {
                 while q.front().is_some_and(|ts| *ts <= cutoff) {
                     q.pop_front();
                 }
                 !q.is_empty()
             });
-        }
-
-        if let Some(ip_key) = ip_hash {
-            let ip_q = guard.by_ip.entry(ip_key.to_string()).or_default();
-            while ip_q.front().is_some_and(|ts| *ts <= cutoff) {
-                ip_q.pop_front();
-            }
-            if ip_q.len() >= WEATHER_VOTE_MAX_PER_IP {
-                return Err(AppError::too_many_requests(
-                    "rateLimitExceeded",
-                    "Too many weather requests from this network — try again shortly",
-                ));
-            }
-        }
-
-        if !is_withdraw {
-            let voter_q = guard.by_voter.entry(voter_hash.to_string()).or_default();
-            while voter_q.front().is_some_and(|(ts, _)| *ts <= cutoff) {
-                voter_q.pop_front();
-            }
-            if voter_q.len() >= WEATHER_VOTE_MAX_PER_VOTER {
-                return Err(AppError::too_many_requests(
-                    "rateLimitExceeded",
-                    "Too many weather votes — try again in a few minutes",
-                ));
-            }
-            let distinct_kecs: HashSet<&str> = voter_q.iter().map(|(_, k)| k.as_str()).collect();
-            if !distinct_kecs.contains(kecamatan_id)
-                && distinct_kecs.len() >= WEATHER_VOTE_MAX_DISTRICTS_PER_VOTER
-            {
-                return Err(AppError::too_many_requests(
-                    "tooManyDistricts",
-                    "You can report weather for up to 3 districts per 10 minutes",
-                ));
-            }
-            voter_q.push_back((now_ms, kecamatan_id.to_string()));
-        }
-
-        if let Some(ip_key) = ip_hash {
-            guard
-                .by_ip
-                .entry(ip_key.to_string())
-                .or_default()
-                .push_back(now_ms);
-        }
-
-        Ok(())
-    }
-
-    pub async fn invalidate(&self) {
-        let mut guard = self.snapshot.write().await;
-        *guard = None;
-    }
-
-    pub async fn get_community_weather(
-        &self,
-        store: &ReportStore,
-        kecamatan: &KecamatanData,
-        now_ms: i64,
-    ) -> BTreeMap<String, KecamatanWeatherConsensus> {
-        {
-            let guard = self.snapshot.read().await;
-            if let Some(snap) = guard.as_ref() {
-                let age = now_ms.saturating_sub(snap.fetched_at_ms);
-                let any_expired = snap.by_kecamatan.values().any(|c| {
-                    c.expires_at
-                        .as_deref()
-                        .and_then(parse_iso_utc_ms)
-                        .is_some_and(|exp| exp <= now_ms)
-                });
-                if (0..COMMUNITY_WEATHER_CACHE_TTL_MS).contains(&age) && !any_expired {
-                    return snap.by_kecamatan.clone();
+            while guard.len() >= self.max_buckets {
+                let oldest_key = guard
+                    .iter()
+                    .min_by_key(|(_, q)| q.back().copied().unwrap_or(i64::MIN))
+                    .map(|(k, _)| k.clone());
+                match oldest_key {
+                    Some(k) => {
+                        guard.remove(&k);
+                    }
+                    None => break,
                 }
             }
         }
 
-        match store.list_active_weather_consensus(kecamatan, now_ms).await {
-            Ok(fresh) => {
-                let mut guard = self.snapshot.write().await;
-                *guard = Some(CommunityWeatherSnapshot {
-                    fetched_at_ms: now_ms,
-                    by_kecamatan: fresh.clone(),
-                });
-                fresh
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to load community weather consensus");
-                BTreeMap::new()
-            }
+        let q = guard.entry(ip_key.to_string()).or_default();
+        while q.front().is_some_and(|ts| *ts <= cutoff) {
+            q.pop_front();
         }
+        if q.len() >= self.max_requests {
+            return Err(AppError::too_many_requests("rateLimitExceeded", message));
+        }
+        q.push_back(now_ms);
+        Ok(())
     }
 
-    pub async fn get_community_quorum_overrides(
-        &self,
-        store: &ReportStore,
-        kecamatan: &KecamatanData,
-        ids: &[String],
-        now_ms: i64,
-    ) -> BTreeMap<String, WeatherOverride> {
-        if ids.is_empty() {
-            return BTreeMap::new();
-        }
-        let consensus_map = self.get_community_weather(store, kecamatan, now_ms).await;
-        let mut out = BTreeMap::new();
-        for id in ids {
-            let Some(entry) = consensus_map.get(id) else {
-                continue;
-            };
-            if !entry.quorum_met || !entry.override_applied {
-                continue;
-            }
-            let (Some(condition), Some(expires_at)) =
-                (entry.leading_condition, entry.expires_at.as_ref())
-            else {
-                continue;
-            };
-            let Some(exp_ms) = parse_iso_utc_ms(expires_at) else {
-                continue;
-            };
-            if exp_ms <= now_ms {
-                continue;
-            }
-            out.insert(
-                id.clone(),
-                WeatherOverride {
-                    kecamatan_id: id.clone(),
-                    condition,
-                    source: WeatherOverrideSource::CommunityQuorum,
-                    voted_at: iso_utc_from_unix_ms(exp_ms.saturating_sub(WEATHER_VOTE_TTL_MS)),
-                    expires_at: expires_at.clone(),
-                },
-            );
-        }
-        out
+    #[cfg(test)]
+    pub(crate) fn bucket_count(&self) -> usize {
+        self.buckets.lock().map(|g| g.len()).unwrap_or(0)
     }
+}
 
-    /// Returns `true` when the in-memory community consensus snapshot is currently populated.
-    pub fn snapshot_is_cached(&self) -> bool {
-        self.snapshot.try_read().is_ok_and(|guard| guard.is_some())
+fn rightmost_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(name)
+        .iter()
+        .rev()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(',').rev())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff: usize = a.len() ^ b.len();
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
     }
+    diff == 0
 }
 
 fn sha256_hex_parts(parts: &[&str]) -> String {
@@ -451,8 +333,16 @@ fn collect_route_kecamatan_ids(
 
 pub async fn get_context(
     State(state): State<AppState>,
+    headers: HeaderMap,
     query: Result<Query<ContextQuery>, QueryRejection>,
 ) -> Result<Json<LiveContext>, AppError> {
+    let ip_key = state.context_rate_limiter.extract_ip_key(&headers);
+    state.context_rate_limiter.check_and_record(
+        &ip_key,
+        now_unix_ms(),
+        "Too many context refresh requests from this network — try again shortly",
+    )?;
+
     let (force, kecamatan_ids) = match query {
         Ok(Query(params)) => {
             let orig = params.orig_lat.zip(params.orig_lng);
@@ -468,135 +358,11 @@ pub async fn get_context(
         }
         Err(_) => (false, Vec::new()),
     };
-    let mut context = state
+    let context = state
         .live_context
         .get_or_fetch_with_kecamatan(force, &kecamatan_ids)
         .await;
-    // Populate community consensus strictly OUTSIDE the 15-minute BMKG cache,
-    // behind the 45s in-memory snapshot invalidated on every POST /api/weather-votes.
-    let community = state
-        .weather_votes
-        .get_community_weather(&state.reports, &state.kecamatan, now_unix_ms())
-        .await;
-    context.community_weather = (!community.is_empty()).then_some(community);
     Ok(Json(context))
-}
-
-pub async fn post_weather_vote(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<impl IntoResponse, AppError> {
-    let bytes = read_body_bytes(body)?;
-    let req: WeatherVoteRequest = serde_json::from_slice(&bytes).map_err(|err| {
-        AppError::bad_request(
-            "invalidWeatherVote",
-            format!("Invalid weather vote payload: {}", concise_serde_msg(&err)),
-        )
-    })?;
-
-    let token = req.voter_token.trim();
-    if token.len() < MIN_VOTER_TOKEN_LEN
-        || token.len() > MAX_VOTER_TOKEN_LEN
-        || !token
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(AppError::bad_request(
-            "invalidVoterToken",
-            "voterToken must be 16-64 URL-safe ASCII characters",
-        ));
-    }
-
-    let raw_kec = req.kecamatan_id.trim();
-    if raw_kec.is_empty() {
-        return Err(AppError::bad_request(
-            "invalidKecamatanId",
-            "kecamatanId is required",
-        ));
-    }
-    let Some(kec_entry) = state.kecamatan.get_mainland(raw_kec) else {
-        return Err(AppError::unprocessable(
-            "outOfJakarta",
-            "kecamatanId is outside mainland DKI Jakarta coverage",
-        ));
-    };
-
-    let reported_condition = if req.withdraw {
-        None
-    } else {
-        Some(req.reported_condition.ok_or_else(|| {
-            AppError::bad_request(
-                "missingReportedCondition",
-                "reportedCondition is required when withdraw is false",
-            )
-        })?)
-    };
-
-    let predicted_condition = normalize_optional_field(
-        req.predicted_condition,
-        MAX_PREDICTED_CONDITION_CHARS,
-        "predictedConditionTooLong",
-        "predictedCondition",
-    )?;
-
-    let voter_hash = state.weather_votes.hash_voter_token(token);
-    let ip_hash = state.weather_votes.extract_ip_hash(&headers);
-    let now_ms = now_unix_ms();
-
-    state.weather_votes.check_and_record_rate_limit(
-        &voter_hash,
-        ip_hash.as_deref(),
-        &kec_entry.id,
-        req.withdraw,
-        now_ms,
-    )?;
-
-    let response = if req.withdraw {
-        let consensus = state
-            .reports
-            .withdraw_weather_vote(&kec_entry.id, &kec_entry.name, &voter_hash, now_ms)
-            .await
-            .map_err(|err| AppError::internal("post_weather_vote.withdraw", err))?;
-        WeatherVoteResponse {
-            saved: false,
-            kecamatan_id: kec_entry.id.clone(),
-            kecamatan_name: kec_entry.name.clone(),
-            accurate: None,
-            reported_condition: None,
-            expires_at: None,
-            consensus,
-        }
-    } else {
-        let cond = reported_condition.expect("validated above");
-        let (expires_at, consensus) = state
-            .reports
-            .upsert_weather_vote(WeatherVoteUpsertInput {
-                kecamatan_id: kec_entry.id.clone(),
-                kecamatan_name: kec_entry.name.clone(),
-                voter_hash,
-                accurate: req.accurate,
-                reported_condition: cond,
-                predicted_condition,
-                now_ms,
-            })
-            .await
-            .map_err(|err| AppError::internal("post_weather_vote.upsert", err))?;
-        WeatherVoteResponse {
-            saved: true,
-            kecamatan_id: kec_entry.id.clone(),
-            kecamatan_name: kec_entry.name.clone(),
-            accurate: Some(req.accurate),
-            reported_condition: Some(cond),
-            expires_at: Some(expires_at),
-            consensus,
-        }
-    };
-
-    // Immediately invalidate the 45s community snapshot cache on every vote or withdraw.
-    state.weather_votes.invalidate().await;
-
-    Ok((StatusCode::OK, Json(response)))
 }
 
 pub async fn post_route(
@@ -615,7 +381,6 @@ pub async fn post_route(
     let now_ms = now_unix_ms();
     let mut effective_req = req.clone();
     let use_live = effective_req.use_live_context.unwrap_or(true);
-    let has_custom_departure_hour = effective_req.departure_hour.is_some_and(f64::is_finite);
 
     // Validate caller `weatherOverrides`: max 5 entries, mainland DKI IDs, drop expired entries.
     let mut sanitized_overrides: BTreeMap<String, WeatherOverride> = BTreeMap::new();
@@ -706,21 +471,6 @@ pub async fn post_route(
                 effective_req.kecamatan_weather = Some(cached_kec);
             }
         }
-        // Auto-inject cached DB `community_quorum` entries on live-hour trips when caller didn't supply that district.
-        if !has_custom_departure_hour && !route_kec_ids.is_empty() {
-            let quorum_overrides = state
-                .weather_votes
-                .get_community_quorum_overrides(
-                    &state.reports,
-                    &state.kecamatan,
-                    &route_kec_ids,
-                    now_ms,
-                )
-                .await;
-            for (kec_id, ov) in quorum_overrides {
-                sanitized_overrides.entry(kec_id).or_insert(ov);
-            }
-        }
     }
 
     if !sanitized_overrides.is_empty() {
@@ -741,8 +491,16 @@ pub async fn post_route(
 
 pub async fn post_report(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<impl IntoResponse, AppError> {
+    let ip_key = state.reports_rate_limiter.extract_ip_key(&headers);
+    state.reports_rate_limiter.check_and_record(
+        &ip_key,
+        now_unix_ms(),
+        "Too many reports from this network — try again in a few minutes",
+    )?;
+
     let bytes = read_body_bytes(body)?;
     let mut req: ReportCreateRequest = serde_json::from_slice(&bytes).map_err(|err| {
         AppError::bad_request(
@@ -752,7 +510,14 @@ pub async fn post_report(
     })?;
 
     req.note = req.note.trim().to_string();
-    if req.note.chars().count() > MAX_REPORT_NOTE_CHARS {
+    let note_len = req.note.chars().count();
+    if note_len < MIN_REPORT_NOTE_CHARS {
+        return Err(AppError::bad_request(
+            "noteTooShort",
+            format!("Note must be at least {MIN_REPORT_NOTE_CHARS} characters"),
+        ));
+    }
+    if note_len > MAX_REPORT_NOTE_CHARS {
         return Err(AppError::bad_request(
             "noteTooLong",
             format!("Note must be {MAX_REPORT_NOTE_CHARS} characters or fewer"),
@@ -801,8 +566,38 @@ pub async fn get_reports_count(
 
 pub async fn list_reports(
     State(state): State<AppState>,
+    headers: HeaderMap,
     query: Result<Query<ReportsListQuery>, QueryRejection>,
 ) -> Result<Json<ReportsListResponse>, AppError> {
+    let Some(expected_token) = state.reports_admin_token.as_deref() else {
+        return Err(AppError::forbidden(
+            "reportsAccessDisabled",
+            "Report inbox access is disabled",
+        ));
+    };
+
+    let provided_token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            let (scheme, token) = raw.split_once(' ')?;
+            let trimmed = token.trim();
+            (scheme.eq_ignore_ascii_case("Bearer") && !trimmed.is_empty()).then_some(trimmed)
+        });
+
+    let Some(provided_token) = provided_token else {
+        return Err(AppError::unauthorized(
+            "unauthorized",
+            "Admin authorization required",
+        ));
+    };
+    if !constant_time_eq(expected_token.as_bytes(), provided_token.as_bytes()) {
+        return Err(AppError::unauthorized(
+            "unauthorized",
+            "Admin authorization required",
+        ));
+    }
+
     let Query(params) =
         query.map_err(|_| AppError::bad_request("invalidQuery", "Invalid limit parameter"))?;
     let limit = params
@@ -865,4 +660,57 @@ fn concise_serde_msg(err: &serde_json::Error) -> String {
     let raw = err.to_string();
     let trimmed = raw.lines().next().unwrap_or("invalid JSON");
     trimmed.chars().take(180).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ip_rate_limiter_prefers_rightmost_proxy_header_and_bounds_buckets() {
+        let limiter = IpRateLimiter::new(2, RATE_LIMIT_WINDOW_MS, 2);
+
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 203.0.113.9"),
+        );
+        assert_eq!(
+            limiter.extract_ip_key(&h),
+            limiter.hash_client_ip("203.0.113.9")
+        );
+
+        h.insert("x-real-ip", HeaderValue::from_static("198.51.100.7"));
+        assert_eq!(
+            limiter.extract_ip_key(&h),
+            limiter.hash_client_ip("198.51.100.7")
+        );
+
+        h.insert(
+            "x-vercel-forwarded-for",
+            HeaderValue::from_static("9.9.9.9, 192.0.2.5"),
+        );
+        assert_eq!(
+            limiter.extract_ip_key(&h),
+            limiter.hash_client_ip("192.0.2.5")
+        );
+
+        // Strictly bounded eviction
+        assert!(limiter.check_and_record("k1", 1_000, "limit").is_ok());
+        assert!(limiter.check_and_record("k2", 2_000, "limit").is_ok());
+        assert_eq!(limiter.bucket_count(), 2);
+        assert!(limiter.check_and_record("k3", 3_000, "limit").is_ok());
+        assert_eq!(limiter.bucket_count(), 2);
+        // k1 was oldest and evicted, k2 & k3 remain; k2 hits limit on second call
+        assert!(limiter.check_and_record("k2", 3_500, "limit").is_ok());
+        assert!(limiter.check_and_record("k2", 4_000, "limit").is_err());
+    }
+
+    #[test]
+    fn constant_time_eq_handles_matching_mismatching_and_length_diffs() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreu"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+        assert!(!constant_time_eq(b"a", &[b'a'; 257]));
+    }
 }

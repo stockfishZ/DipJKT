@@ -21,6 +21,7 @@ pub struct AppConfig {
     pub turso_auth_token: Option<String>,
     pub static_dir: Option<PathBuf>,
     pub allowed_origins: Vec<String>,
+    pub reports_admin_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +119,8 @@ impl AppConfig {
             _ => {}
         }
 
+        let reports_admin_token = non_empty(lookup("REPORTS_ADMIN_TOKEN"));
+
         Ok(Self {
             host,
             port,
@@ -127,6 +130,7 @@ impl AppConfig {
             turso_auth_token,
             static_dir,
             allowed_origins,
+            reports_admin_token,
         })
     }
 
@@ -205,6 +209,7 @@ mod tests {
         assert_eq!(cfg.db_path, PathBuf::from("./dipjkt.db"));
         assert_eq!(cfg.turso_url, None);
         assert_eq!(cfg.turso_auth_token, None);
+        assert_eq!(cfg.reports_admin_token, None);
         assert_eq!(cfg.storage_mode(), "sqlite");
         assert_eq!(cfg.allowed_origins.len(), 4);
         assert!(cfg
@@ -303,5 +308,22 @@ mod tests {
         assert_eq!(cfg.turso_url, None);
         assert_eq!(cfg.turso_auth_token, None);
         assert_eq!(cfg.storage_mode(), "sqlite");
+    }
+
+    #[test]
+    fn reports_admin_token_is_trimmed_and_ignores_blank() {
+        let cfg = AppConfig::from_lookup(lookup_from(&[(
+            "REPORTS_ADMIN_TOKEN",
+            "  super-secret-admin-token  ",
+        )]))
+        .expect("admin token config should succeed");
+        assert_eq!(
+            cfg.reports_admin_token.as_deref(),
+            Some("super-secret-admin-token")
+        );
+
+        let blank = AppConfig::from_lookup(lookup_from(&[("REPORTS_ADMIN_TOKEN", "  \t\n ")]))
+            .expect("blank admin token config should succeed");
+        assert_eq!(blank.reports_admin_token, None);
     }
 }

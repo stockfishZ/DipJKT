@@ -241,7 +241,7 @@ function filterActiveWeatherOverrides(
     const entry = KECAMATAN_BY_ID.get(ov.kecamatanId);
     if (!entry || entry.isIsland) continue;
     if (ov.kecamatanId !== key) continue;
-    if (ov.source !== 'user_vote' && ov.source !== 'community_quorum') continue;
+    if (ov.source !== 'user_vote') continue;
     if (
       ov.condition !== 'dry' &&
       ov.condition !== 'light_rain' &&
@@ -277,8 +277,7 @@ function weatherOverrideMeta(condition: ReportedWeatherCondition): {
 }
 
 function sourcePriority(source: WeatherSource | undefined): number {
-  if (source === 'user_vote') return 3;
-  if (source === 'community_quorum') return 2;
+  if (source === 'user_vote') return 2;
   if (source === 'bmkg') return 1;
   return 0;
 }
@@ -541,7 +540,7 @@ function resolvePointWeather(lat: number, lng: number, ctx: DipmlContext): Resol
   const kec = nearestKecamatan(lat, lng);
   const kotaFromKec = kotaToRegionId(kec.kota);
 
-  // Precedence (below legacy conditions.raining): user_vote -> community_quorum -> BMKG kecamatan -> BMKG region -> global liveRain
+  // Precedence (below legacy conditions.raining): user_vote -> BMKG kecamatan -> BMKG region -> global liveRain
   const override = !ctx.hasCustomDepartureHour ? ctx.weatherOverrides?.[kec.id] : undefined;
   if (override && (override.source === 'user_vote' || ctx.applyRainDelays)) {
     const meta = weatherOverrideMeta(override.condition);
@@ -786,11 +785,6 @@ function rainSlowdownNote(rainTier: RainTier, source: WeatherSource | undefined)
     return rainTier === 'heavy'
       ? 'Heavy rain slowdown (your report)'
       : 'Light rain slowdown (your report)';
-  }
-  if (source === 'community_quorum') {
-    return rainTier === 'heavy'
-      ? 'Heavy rain slowdown (community report)'
-      : 'Light rain slowdown (community report)';
   }
   if (source === 'bmkg') {
     return rainTier === 'heavy'
@@ -1292,8 +1286,6 @@ export function summarizeRouteDipml(
   if (rainAdjusted && highlights.length < 2) {
     if (rainSource === 'user_vote') {
       highlights.push('Rain-adjusted (your report)');
-    } else if (rainSource === 'community_quorum') {
-      highlights.push('Rain-adjusted (community report)');
     } else if (liveWeatherUsed) {
       highlights.push('Live BMKG rain adjustment');
     } else {

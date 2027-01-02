@@ -191,11 +191,9 @@ export const RouteCard = memo(function RouteCard({
               <span>
                 {dipml.rainSource === 'user_vote'
                   ? t('dipml.badges.userRain')
-                  : dipml.rainSource === 'community_quorum'
-                    ? t('dipml.badges.communityRain')
-                    : dipml.liveWeatherUsed
-                      ? t('dipml.badges.liveRain')
-                      : t('dipml.badges.rainAdj')}
+                  : dipml.liveWeatherUsed
+                    ? t('dipml.badges.liveRain')
+                    : t('dipml.badges.rainAdj')}
               </span>
             </span>
           )}

@@ -101,6 +101,10 @@ export function ReportModal({
     }
 
     const trimmedNote = note.trim();
+    if (trimmedNote.length < 5) {
+      setValidationError(t('report.validationNoteMin'));
+      return;
+    }
     if (trimmedNote.length > 1000) {
       setValidationError(t('report.notePlaceholder'));
       return;
@@ -136,6 +140,14 @@ export function ReportModal({
       onSubmitted?.({ source: 'server', count: response.totalCount });
     } catch (err) {
       if (err instanceof ApiClientError && err.isAborted) {
+        return;
+      }
+      if (err instanceof ApiClientError && err.status === 429) {
+        setValidationError(t('report.rateLimited'));
+        return;
+      }
+      if (err instanceof ApiClientError && err.code === 'noteTooShort') {
+        setValidationError(t('report.validationNoteMin'));
         return;
       }
       if (err instanceof ApiClientError && !err.isNetworkError && err.status >= 400 && err.status < 500) {
@@ -291,7 +303,7 @@ export function ReportModal({
                   )}
                 </fieldset>
 
-                {/* Optional note */}
+                {/* Note (minimum 5 characters) */}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="report-note-input" className="block text-[13px] font-bold text-ink">
@@ -305,12 +317,22 @@ export function ReportModal({
                     id="report-note-input"
                     rows={3}
                     maxLength={1000}
+                    minLength={5}
                     disabled={submitting}
                     value={note}
-                    onChange={(e) => setNote(e.target.value)}
+                    onChange={(e) => {
+                      setNote(e.target.value);
+                      if (validationError) setValidationError(null);
+                    }}
                     placeholder={t('report.notePlaceholder')}
+                    aria-invalid={Boolean(validationError && note.trim().length < 5)}
                     className="w-full resize-none rounded-[12px] border border-line bg-paper px-3 py-2.5 text-[13px] text-ink placeholder:text-muted/85 focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent disabled:opacity-60"
                   />
+                  {note.trim().length > 0 && note.trim().length < 5 && !validationError && (
+                    <p className="text-[11.5px] font-medium text-muted">
+                      {t('report.noteMinHint')}
+                    </p>
+                  )}
                 </div>
 
                 {/* Actions */}

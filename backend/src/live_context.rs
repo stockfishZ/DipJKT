@@ -25,12 +25,17 @@ pub const LIVE_USER_AGENT: &str = "DipJKT-CV-Project/1.0";
 pub const LIVE_TIMEOUT_SECS: u64 = 6;
 pub const LIVE_CACHE_TTL_SECS: u64 = 15 * 60;
 pub const OFFLINE_CACHE_TTL_SECS: u64 = 2 * 60;
+pub const FORCE_REFRESH_COOLDOWN_SECS: u64 = 60;
 pub const MAX_FLOOD_AGE_SECS: u64 = 24 * 60 * 60;
 pub const MAX_FLOOD_FUTURE_SKEW_SECS: i64 = 60 * 60;
 pub const SLOT_MATCH_MAX_HOURS: f64 = 1.5;
 pub const MAX_KECAMATAN_PER_REQUEST: usize = 5;
 const MAX_FORECAST_SLOTS: usize = 6;
 const MAX_NOWCAST_CAP_FETCHES: usize = 2;
+const MAX_UPSTREAM_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_UPSTREAM_REDIRECTS: usize = 3;
+const ALLOWED_UPSTREAM_HOSTS: &[&str] =
+    &["api.bmkg.go.id", "www.bmkg.go.id", "data.petabencana.id"];
 
 /// Pick the nearest Jakarta administrative weather region for a `(lat, lng)` point.
 pub fn nearest_jakarta_region_id(
@@ -141,6 +146,8 @@ pub struct LiveContextService {
     nowcast_rss_url: Option<String>,
     pub kecamatan_data: Arc<KecamatanData>,
     cache: Arc<RwLock<Option<CacheEntry>>>,
+    main_fetch_lock: Arc<Mutex<()>>,
+    force_refresh_cooldown: Duration,
     kecamatan_cache: Arc<RwLock<HashMap<String, KecamatanCacheEntry>>>,
     in_flight_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
@@ -198,6 +205,7 @@ impl LiveContextService {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(LIVE_TIMEOUT_SECS))
             .user_agent(LIVE_USER_AGENT)
+            .redirect(upstream_redirect_policy())
             .build()
             .unwrap_or_else(|err| {
                 tracing::warn!(error = %err, "failed to build custom reqwest client; using default");
@@ -211,9 +219,17 @@ impl LiveContextService {
             nowcast_rss_url,
             kecamatan_data,
             cache: Arc::new(RwLock::new(None)),
+            main_fetch_lock: Arc::new(Mutex::new(())),
+            force_refresh_cooldown: Duration::from_secs(FORCE_REFRESH_COOLDOWN_SECS),
             kecamatan_cache: Arc::new(RwLock::new(HashMap::new())),
             in_flight_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_force_refresh_cooldown(mut self, cooldown: Duration) -> Self {
+        self.force_refresh_cooldown = cooldown;
+        self
     }
 
     /// Non-blocking cache read for `POST /api/route` (never waits on external HTTP calls).
@@ -345,10 +361,15 @@ impl LiveContextService {
         entry: &KecamatanEntry,
         force: bool,
     ) -> Option<RegionWeather> {
-        if !force {
+        {
             let guard = self.kecamatan_cache.read().await;
             if let Some(cached) = guard.get(&entry.adm4) {
-                if cached.stored_at.elapsed() < cached.ttl {
+                if can_reuse_cached(
+                    cached.stored_at.elapsed(),
+                    cached.ttl,
+                    force,
+                    self.force_refresh_cooldown,
+                ) {
                     return cached.weather.clone();
                 }
             }
@@ -363,10 +384,15 @@ impl LiveContextService {
         };
         let _inflight_guard = lock.lock().await;
 
-        if !force {
+        {
             let guard = self.kecamatan_cache.read().await;
             if let Some(cached) = guard.get(&entry.adm4) {
-                if cached.stored_at.elapsed() < cached.ttl {
+                if can_reuse_cached(
+                    cached.stored_at.elapsed(),
+                    cached.ttl,
+                    force,
+                    self.force_refresh_cooldown,
+                ) {
                     return cached.weather.clone();
                 }
             }
@@ -403,10 +429,32 @@ impl LiveContextService {
     /// Return fresh cached live context or fetch 5 BMKG regions + PetaBencana + DKI-only Nowcast RSS/CAP concurrently (6s timeout).
     /// Never panics and never fabricates rain, floods, or storm alerts when offline.
     pub async fn get_or_fetch(&self, force: bool) -> LiveContext {
-        if !force {
+        {
             let guard = self.cache.read().await;
             if let Some(entry) = guard.as_ref() {
-                if is_entry_fresh(entry) {
+                if can_reuse_cached(
+                    entry.stored_at.elapsed(),
+                    entry_ttl(entry),
+                    force,
+                    self.force_refresh_cooldown,
+                ) {
+                    return entry.context.clone();
+                }
+            }
+        }
+
+        // Coalesce concurrent cold-cache and forced refreshes into a single upstream fetch.
+        let _main_guard = self.main_fetch_lock.lock().await;
+
+        {
+            let guard = self.cache.read().await;
+            if let Some(entry) = guard.as_ref() {
+                if can_reuse_cached(
+                    entry.stored_at.elapsed(),
+                    entry_ttl(entry),
+                    force,
+                    self.force_refresh_cooldown,
+                ) {
                     return entry.context.clone();
                 }
             }
@@ -458,7 +506,6 @@ impl LiveContextService {
             floods,
             regions,
             kecamatan_weather: None,
-            community_weather: None,
             alerts,
             errors: if errors.is_empty() {
                 None
@@ -518,7 +565,7 @@ impl LiveContextService {
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let body: serde_json::Value = resp.json().await.map_err(|_| "invalid JSON".to_string())?;
+        let body: serde_json::Value = read_json_limited(resp, MAX_UPSTREAM_BODY_BYTES).await?;
         parse_petabencana_floods(&body)
     }
 
@@ -535,7 +582,15 @@ impl LiveContextService {
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
-        let rss_xml = resp.text().await.map_err(|_| "invalid XML".to_string())?;
+        let rss_xml = read_text_limited(resp, MAX_UPSTREAM_BODY_BYTES)
+            .await
+            .map_err(|err| {
+                if err == "response too large" {
+                    err
+                } else {
+                    "invalid XML".to_string()
+                }
+            })?;
         let dki_items = parse_jakarta_nowcast_rss_items(&rss_xml);
         if dki_items.is_empty() {
             return Ok(Some(Vec::new()));
@@ -563,7 +618,9 @@ impl LiveContextService {
                 if !resp.status().is_success() {
                     return None;
                 }
-                let cap_xml = resp.text().await.ok()?;
+                let cap_xml = read_text_limited(resp, MAX_UPSTREAM_BODY_BYTES)
+                    .await
+                    .ok()?;
                 parse_cap_alert_with_allowlist(
                     &cap_xml,
                     &format!("bmkg-nowcast-{idx}"),
@@ -603,10 +660,9 @@ async fn fetch_bmkg_kecamatan(
             .and_then(|s| s.trim().parse::<u64>().ok());
         return Err((format!("HTTP {}", resp.status().as_u16()), retry_after));
     }
-    let body: serde_json::Value = resp
-        .json()
+    let body: serde_json::Value = read_json_limited(resp, MAX_UPSTREAM_BODY_BYTES)
         .await
-        .map_err(|_| ("invalid JSON".to_string(), None))?;
+        .map_err(|e| (e, None))?;
     let mut rw = parse_bmkg_region_weather(&body, kota).map_err(|e| (e, None))?;
     rw.area_name = entry.name.clone();
     rw.lat = entry.lat;
@@ -627,7 +683,7 @@ async fn fetch_bmkg_region(
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
-    let body: serde_json::Value = resp.json().await.map_err(|_| "invalid JSON".to_string())?;
+    let body: serde_json::Value = read_json_limited(resp, MAX_UPSTREAM_BODY_BYTES).await?;
     parse_bmkg_region_weather(&body, id)
 }
 
@@ -653,13 +709,98 @@ impl Default for LiveContextService {
     }
 }
 
-fn is_entry_fresh(entry: &CacheEntry) -> bool {
-    let ttl = if entry.context.source == LiveContextSource::Offline {
+fn is_allowed_upstream_url(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let allowed_https = url.scheme() == "https"
+        && ALLOWED_UPSTREAM_HOSTS
+            .iter()
+            .any(|&allowed| host.eq_ignore_ascii_case(allowed));
+    #[cfg(test)]
+    {
+        allowed_https
+            || (matches!(url.scheme(), "http" | "https")
+                && matches!(host, "127.0.0.1" | "localhost"))
+    }
+    #[cfg(not(test))]
+    {
+        allowed_https
+    }
+}
+
+fn upstream_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_UPSTREAM_REDIRECTS {
+            return attempt.stop();
+        }
+        if is_allowed_upstream_url(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err("response too large".to_string());
+        }
+    }
+    let cap = resp
+        .content_length()
+        .map(|n| (n as usize).min(max_bytes))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    while let Some(chunk) = resp.chunk().await.map_err(concise_reqwest_err)? {
+        if chunk.len() > max_bytes.saturating_sub(buf.len()) {
+            return Err("response too large".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+async fn read_text_limited(resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+    let bytes = read_body_limited(resp, max_bytes).await?;
+    String::from_utf8(bytes).map_err(|_| "invalid UTF-8".to_string())
+}
+
+async fn read_json_limited<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<T, String> {
+    let bytes = read_body_limited(resp, max_bytes).await?;
+    serde_json::from_slice(&bytes).map_err(|_| "invalid JSON".to_string())
+}
+
+fn entry_ttl(entry: &CacheEntry) -> Duration {
+    if entry.context.source == LiveContextSource::Offline {
         Duration::from_secs(OFFLINE_CACHE_TTL_SECS)
     } else {
         Duration::from_secs(LIVE_CACHE_TTL_SECS)
-    };
-    entry.stored_at.elapsed() < ttl
+    }
+}
+
+fn is_entry_fresh(entry: &CacheEntry) -> bool {
+    entry.stored_at.elapsed() < entry_ttl(entry)
+}
+
+fn can_reuse_cached(
+    elapsed: Duration,
+    ttl: Duration,
+    force: bool,
+    force_cooldown: Duration,
+) -> bool {
+    if force {
+        elapsed < force_cooldown
+    } else {
+        elapsed < ttl
+    }
 }
 
 fn concise_reqwest_err(err: reqwest::Error) -> String {
@@ -1941,7 +2082,6 @@ mod tests {
             floods: None,
             regions: None,
             kecamatan_weather: Some(seeded),
-            community_weather: None,
             alerts: None,
             errors: None,
         })
@@ -1959,5 +2099,147 @@ mod tests {
             .get_cached_kecamatan_only(&["jaksel-jagakarsa".to_string()])
             .await;
         assert_eq!(cache_only.len(), 1);
+    }
+
+    fn spawn_mock_http_server(
+        responses: Vec<(&'static str, String)>,
+    ) -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("mock addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let handle = std::thread::spawn(move || {
+            for (status, body) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut req_buf = [0u8; 1024];
+                let mut total = 0usize;
+                while total < req_buf.len() {
+                    match stream.read(&mut req_buf[total..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            total += n;
+                            if req_buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}"), hits, handle)
+    }
+
+    #[tokio::test]
+    async fn force_refresh_cooldown_reuses_cache_and_zero_cooldown_refetches() {
+        use std::sync::atomic::Ordering;
+
+        let bmkg_body = json!({
+            "lokasi": { "kotkab": "Kota Adm. Jakarta Pusat" },
+            "data": [{
+                "cuaca": [[{
+                    "datetime": "2026-12-29T12:00:00Z",
+                    "local_datetime": "2026-12-29 19:00:00",
+                    "t": 29,
+                    "hu": 75,
+                    "weather": 3,
+                    "weather_desc": "Berawan",
+                    "weather_desc_en": "Mostly Cloudy"
+                }]]
+            }]
+        })
+        .to_string();
+
+        let (base_url, hits, server) =
+            spawn_mock_http_server(vec![("200 OK", bmkg_body.clone()), ("200 OK", bmkg_body)]);
+
+        let svc = LiveContextService::with_all_urls_and_kecamatan(
+            base_url.clone(),
+            vec![(JakartaRegionId::Pusat, format!("{base_url}/bmkg"))],
+            "http://127.0.0.1:1/pb".to_string(),
+            None,
+            Arc::new(KecamatanData::empty()),
+        );
+
+        let first = svc.get_or_fetch(true).await;
+        assert_eq!(first.source, LiveContextSource::Backend);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Rapid forced refresh within 60s cooldown must reuse cache without hitting upstream.
+        let second = svc.get_or_fetch(true).await;
+        assert_eq!(second.fetched_at, first.fetched_at);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // With cooldown overridden to zero in tests, forced refresh hits upstream again.
+        let svc_no_cd = svc.with_force_refresh_cooldown(Duration::ZERO);
+        let third = svc_no_cd.get_or_fetch(true).await;
+        assert_eq!(third.source, LiveContextSource::Backend);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let _ = server.join();
+    }
+
+    #[tokio::test]
+    async fn read_body_limited_rejects_oversized_response_and_allows_small_response() {
+        let small = r#"{"ok":true}"#.to_string();
+        let big = "x".repeat(256);
+        let (base_url, _hits, server) =
+            spawn_mock_http_server(vec![("200 OK", small), ("200 OK", big)]);
+
+        let client = reqwest::Client::new();
+        let ok_resp = client
+            .get(format!("{base_url}/small"))
+            .send()
+            .await
+            .unwrap();
+        let ok_bytes = read_body_limited(ok_resp, 64).await.expect("small ok");
+        assert_eq!(ok_bytes, br#"{"ok":true}"#);
+
+        let big_resp = client.get(format!("{base_url}/big")).send().await.unwrap();
+        let err = read_body_limited(big_resp, 64)
+            .await
+            .expect_err("big rejected");
+        assert_eq!(err, "response too large");
+
+        let _ = server.join();
+    }
+
+    #[test]
+    fn upstream_redirect_allowlist_enforces_https_and_approved_hosts() {
+        assert!(is_allowed_upstream_url(
+            &reqwest::Url::parse("https://api.bmkg.go.id/publik/prakiraan-cuaca").unwrap()
+        ));
+        assert!(is_allowed_upstream_url(
+            &reqwest::Url::parse("https://www.bmkg.go.id/alerts/nowcast/id/foo.xml").unwrap()
+        ));
+        assert!(is_allowed_upstream_url(
+            &reqwest::Url::parse("https://data.petabencana.id/floods?admin=ID-JK").unwrap()
+        ));
+        assert!(!is_allowed_upstream_url(
+            &reqwest::Url::parse("http://api.bmkg.go.id/publik/prakiraan-cuaca").unwrap()
+        ));
+        assert!(!is_allowed_upstream_url(
+            &reqwest::Url::parse("https://evil.example.com/steal").unwrap()
+        ));
+        assert!(!is_allowed_upstream_url(
+            &reqwest::Url::parse("https://sub.api.bmkg.go.id/other").unwrap()
+        ));
     }
 }

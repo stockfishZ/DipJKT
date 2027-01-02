@@ -117,7 +117,7 @@ export interface RouteRequest {
   regions?: Record<JakartaRegionId, RegionWeather>;
   kecamatanWeather?: Record<string, RegionWeather>;
   alerts?: WeatherAlert[];
-  /** Explicit per-kecamatan weather overrides (user votes or active community quorum). */
+  /** Explicit per-kecamatan weather overrides (local user overrides). */
   weatherOverrides?: Record<string, WeatherOverride>;
 }
 
@@ -127,53 +127,14 @@ export type ReportedWeatherCondition =
   | 'heavy_rain'
   | 'thunderstorm';
 
-export type WeatherSource = 'bmkg' | 'user_vote' | 'community_quorum';
+export type WeatherSource = 'bmkg' | 'user_vote';
 
 export interface WeatherOverride {
   kecamatanId: string;
   condition: ReportedWeatherCondition;
-  source: 'user_vote' | 'community_quorum';
+  source: 'user_vote';
   votedAt: string;
   expiresAt: string;
-}
-
-export interface WeatherVoteCounts {
-  dry: number;
-  lightRain: number;
-  heavyRain: number;
-  thunderstorm: number;
-}
-
-export interface KecamatanWeatherConsensus {
-  kecamatanId: string;
-  kecamatanName: string;
-  totalVotes: number;
-  counts: WeatherVoteCounts;
-  leadingCondition?: ReportedWeatherCondition | null;
-  leadingVotes: number;
-  quorumMet: boolean;
-  overrideApplied: boolean;
-  windowMinutes: number;
-  expiresAt?: string | null;
-}
-
-export interface WeatherVoteRequest {
-  kecamatanId: string;
-  accurate: boolean;
-  reportedCondition: ReportedWeatherCondition;
-  predictedCondition?: string | null;
-  voterToken: string;
-  withdraw?: boolean;
-}
-
-export interface WeatherVoteResponse {
-  saved: boolean;
-  kecamatanId: string;
-  kecamatanName: string;
-  accurate?: boolean | null;
-  reportedCondition?: ReportedWeatherCondition | null;
-  expiresAt?: string | null;
-  consensus: KecamatanWeatherConsensus;
 }
 
 export interface LocalWeatherVote {
@@ -186,7 +147,6 @@ export interface LocalWeatherVote {
   source: 'user_vote';
   votedAt: string;
   expiresAt: string;
-  syncState: 'pending' | 'shared' | 'local_only';
 }
 
 export type LocalWeatherVoteMap = Record<string, LocalWeatherVote>;
@@ -300,7 +260,6 @@ export interface LiveContext {
   regions?: Record<JakartaRegionId, RegionWeather>;
   kecamatanWeather?: Record<string, RegionWeather>;
   alerts?: WeatherAlert[];
-  communityWeather?: Record<string, KecamatanWeatherConsensus>;
   errors?: string[];
 }
 

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Request};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
@@ -84,7 +84,9 @@ pub struct AppState {
     pub places: Arc<PlacesData>,
     pub geocoder: Arc<dyn PlaceGeocoder>,
     pub reports: ReportStore,
-    pub weather_votes: routes::WeatherVoteRuntime,
+    pub reports_admin_token: Option<String>,
+    pub reports_rate_limiter: routes::IpRateLimiter,
+    pub context_rate_limiter: routes::IpRateLimiter,
     pub network_json: Bytes,
     pub places_json: Bytes,
     pub static_dir: Option<PathBuf>,
@@ -164,7 +166,17 @@ impl AppState {
             places: Arc::new(places),
             geocoder,
             reports,
-            weather_votes: routes::WeatherVoteRuntime::from_env(),
+            reports_admin_token: None,
+            reports_rate_limiter: routes::IpRateLimiter::new(
+                routes::REPORTS_RATE_LIMIT_MAX,
+                routes::RATE_LIMIT_WINDOW_MS,
+                routes::RATE_LIMIT_MAX_BUCKETS,
+            ),
+            context_rate_limiter: routes::IpRateLimiter::new(
+                routes::CONTEXT_RATE_LIMIT_MAX,
+                routes::RATE_LIMIT_WINDOW_MS,
+                routes::RATE_LIMIT_MAX_BUCKETS,
+            ),
             network_json,
             places_json,
             static_dir,
@@ -175,6 +187,13 @@ impl AppState {
     /// Override the active place geocoder (useful for isolated FTS5 integration tests).
     pub fn with_geocoder(mut self, geocoder: Arc<dyn PlaceGeocoder>) -> Self {
         self.geocoder = geocoder;
+        self
+    }
+
+    /// Configure the admin bearer token required for `GET /api/reports`.
+    pub fn with_reports_admin_token(mut self, token: impl Into<String>) -> Self {
+        let trimmed = token.into().trim().to_string();
+        self.reports_admin_token = (!trimmed.is_empty()).then_some(trimmed);
         self
     }
 
@@ -192,7 +211,7 @@ impl AppState {
         let places_db_path = resolve_places_db_path(&config.data_dir);
         let geocoder = HybridPlaceGeocoder::open_or_fallback(layer1, &places_db_path);
 
-        Self::new_with_dipml_and_geocoder(
+        let mut state = Self::new_with_dipml_and_geocoder(
             network,
             dipml,
             LiveContextService::with_kecamatan(kecamatan),
@@ -201,7 +220,9 @@ impl AppState {
             reports,
             config.static_dir.clone(),
             config.allowed_origins.clone(),
-        )
+        )?;
+        state.reports_admin_token = config.reports_admin_token.clone();
+        Ok(state)
     }
 
     /// Build application state asynchronously, selecting Turso when configured or SQLite otherwise.
@@ -218,7 +239,7 @@ impl AppState {
         let places_db_path = resolve_places_db_path(&config.data_dir);
         let geocoder = HybridPlaceGeocoder::open_or_fallback(layer1, &places_db_path);
 
-        Self::new_with_dipml_and_geocoder(
+        let mut state = Self::new_with_dipml_and_geocoder(
             network,
             dipml,
             LiveContextService::with_kecamatan(kecamatan),
@@ -227,7 +248,9 @@ impl AppState {
             reports,
             config.static_dir.clone(),
             config.allowed_origins.clone(),
-        )
+        )?;
+        state.reports_admin_token = config.reports_admin_token.clone();
+        Ok(state)
     }
 }
 
@@ -238,16 +261,18 @@ fn resolve_places_db_path(data_dir: &std::path::Path) -> PathBuf {
     }
 }
 
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; worker-src 'self' blob:; child-src 'self' blob:; connect-src 'self' https://tiles.openfreemap.org https://*.openfreemap.org https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://api.bmkg.go.id https://data.petabencana.id https://valhalla1.openstreetmap.de https://routing.openstreetmap.de https://router.project-osrm.org; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+const PERMISSIONS_POLICY: &str = "geolocation=(self), camera=(), microphone=()";
+
 pub fn build_app(state: AppState) -> Router {
     let cors = build_cors_layer(&state.allowed_origins);
 
-    let mut router = Router::new()
+    let api_router = Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/network", get(routes::get_network))
         .route("/api/places", get(routes::get_places))
         .route("/api/places/search", get(routes::search_places))
         .route("/api/context", get(routes::get_context))
-        .route("/api/weather-votes", post(routes::post_weather_vote))
         .route("/api/route", post(routes::post_route))
         .route(
             "/api/reports",
@@ -256,7 +281,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/reports/count", get(routes::get_reports_count))
         .route("/api", any(routes::api_not_found))
         .route("/api/{*rest}", any(routes::api_not_found))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .layer(cors);
+
+    let mut router = Router::new().merge(api_router);
 
     if let Some(dir) = state.static_dir.as_ref().filter(|p| p.is_dir()) {
         let index_file = dir.join("index.html");
@@ -273,17 +301,17 @@ pub fn build_app(state: AppState) -> Router {
 
     router
         .layer(middleware::from_fn(normalize_js_mime_for_workers))
+        .layer(middleware::from_fn(apply_security_headers))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(middleware::from_fn(json_payload_too_large))
-        .layer(cors)
         .layer(TraceLayer::new_for_http())
 }
 
 fn build_cors_layer(origins: &[String]) -> CorsLayer {
     let layer = CorsLayer::new()
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers([header::CONTENT_TYPE, header::ACCEPT]);
+        .allow_headers([header::CONTENT_TYPE, header::ACCEPT, header::AUTHORIZATION]);
 
     if origins.iter().any(|o| o == "*") {
         return layer.allow_origin(Any);
@@ -305,6 +333,29 @@ fn build_cors_layer(origins: &[String]) -> CorsLayer {
     } else {
         layer.allow_origin(AllowOrigin::list(parsed))
     }
+}
+
+async fn apply_security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(PERMISSIONS_POLICY),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    res
 }
 
 async fn json_payload_too_large(req: Request, next: Next) -> Response {

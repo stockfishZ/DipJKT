@@ -675,20 +675,12 @@ export async function fetchLiveContext(opts?: {
         ...(cached && isCacheFresh(cached) ? cached.kecamatanWeather : undefined),
         ...(backendData.kecamatanWeather ?? undefined),
       };
-      const communityWeather =
-        backendData.communityWeather &&
-        typeof backendData.communityWeather === 'object' &&
-        !Array.isArray(backendData.communityWeather) &&
-        Object.keys(backendData.communityWeather).length > 0
-          ? backendData.communityWeather
-          : undefined;
       const normalized: LiveContext = {
         ...backendData,
         source: backendData.source === 'offline' ? 'offline' : 'backend',
         fetchedAt: backendData.fetchedAt ?? new Date().toISOString(),
         kecamatanWeather: Object.keys(mergedKec).length > 0 ? mergedKec : undefined,
         alerts: backendData.alerts !== undefined ? filterDkiAlerts(backendData.alerts) : undefined,
-        communityWeather,
       };
       if (normalized.weather?.available || normalized.floods?.available) {
         writeCache(normalized);

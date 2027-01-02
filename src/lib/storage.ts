@@ -16,7 +16,6 @@ const KEYS = {
   recentTrips: 'dipjkt_recent_trips',
   mistakeReports: 'dipjkt_mistake_reports',
   weatherVotes: 'dipjkt_weather_votes_v1',
-  voterToken: 'dipjkt_voter_token_v1',
 } as const;
 
 export const WEATHER_VOTES_KEY = KEYS.weatherVotes;
@@ -29,14 +28,6 @@ const VALID_CONDITIONS = new Set<ReportedWeatherCondition>([
   'heavy_rain',
   'thunderstorm',
 ]);
-const VALID_SYNC_STATES = new Set<LocalWeatherVote['syncState']>([
-  'pending',
-  'shared',
-  'local_only',
-]);
-const VOTER_TOKEN_RE = /^[0-9a-f]{32}$/;
-
-let memoryVoterToken: string | null = null;
 
 const MAX_RECENT_TRIPS = 8;
 const MAX_REPORTS = 50;
@@ -225,9 +216,7 @@ function isValidLocalWeatherVote(value: unknown, nowMs: number): value is LocalW
     !(v.predictedCondition === null || typeof v.predictedCondition === 'string') ||
     v.source !== 'user_vote' ||
     typeof v.votedAt !== 'string' ||
-    typeof v.expiresAt !== 'string' ||
-    typeof v.syncState !== 'string' ||
-    !VALID_SYNC_STATES.has(v.syncState as LocalWeatherVote['syncState'])
+    typeof v.expiresAt !== 'string'
   ) {
     return false;
   }
@@ -284,37 +273,4 @@ export function saveWeatherVotes(votes: LocalWeatherVoteMap, nowMs = Date.now())
     return;
   }
   safeSetItem(KEYS.weatherVotes, JSON.stringify(pruned));
-}
-
-function generateVoterToken(): string {
-  const bytes = new Uint8Array(16);
-  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
-  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
-    cryptoObj.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
-  }
-  let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    hex += bytes[i].toString(16).padStart(2, '0');
-  }
-  return hex;
-}
-
-/** Return a persistent opaque 32-char crypto-random hex voter token for idempotent vote upserts. */
-export function getOrCreateVoterToken(): string {
-  const existing = safeGetItem(KEYS.voterToken);
-  if (existing && VOTER_TOKEN_RE.test(existing)) {
-    memoryVoterToken = existing;
-    return existing;
-  }
-  if (memoryVoterToken && VOTER_TOKEN_RE.test(memoryVoterToken)) {
-    return memoryVoterToken;
-  }
-  const token = generateVoterToken();
-  memoryVoterToken = token;
-  safeSetItem(KEYS.voterToken, token);
-  return token;
 }

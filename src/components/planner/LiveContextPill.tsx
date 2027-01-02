@@ -26,7 +26,6 @@ import {
 } from '../../lib/liveContext';
 import type {
   JakartaRegionId,
-  KecamatanWeatherConsensus,
   LiveContext,
   LocalWeatherVote,
   LocalWeatherVoteMap,
@@ -232,24 +231,6 @@ function getActiveVote(
   const vote = votes[kecamatanId];
   if (!vote || !isFutureIso(vote.expiresAt)) return null;
   return vote;
-}
-
-function getActiveCommunityConsensus(
-  communityWeather: Record<string, KecamatanWeatherConsensus> | undefined,
-  kecamatanId: string,
-  isCustomHour: boolean,
-): KecamatanWeatherConsensus | null {
-  if (isCustomHour || !communityWeather) return null;
-  const consensus = communityWeather[kecamatanId];
-  if (
-    !consensus ||
-    consensus.totalVotes <= 0 ||
-    !consensus.leadingCondition ||
-    !isFutureIso(consensus.expiresAt)
-  ) {
-    return null;
-  }
-  return consensus;
 }
 
 function overlayConditionFields(condition: ReportedWeatherCondition): {
@@ -579,18 +560,9 @@ export function LiveWeatherCard({
       : rawShownWeather?.areaName || targetKec.name || t('dipml.live.defaultCity');
 
   const activeVote = getActiveVote(weatherVotes, targetKec.id, isCustomHour);
-  const communityConsensus = getActiveCommunityConsensus(
-    context?.communityWeather,
-    targetKec.id,
-    isCustomHour,
-  );
 
   const overlayCondition: ReportedWeatherCondition | null =
-    activeVote && !activeVote.accurate
-      ? activeVote.condition
-      : !activeVote && communityConsensus?.overrideApplied && communityConsensus.leadingCondition
-        ? communityConsensus.leadingCondition
-        : null;
+    activeVote && !activeVote.accurate ? activeVote.condition : null;
 
   const shownWeather = useMemo(
     () => applyOverlayToDisplay(rawShownWeather, overlayCondition, targetKec),
@@ -635,18 +607,6 @@ export function LiveWeatherCard({
   const alertCount = alerts.length;
   const anyHazard = floodCount > 0 || alertCount > 0;
   const showDryDuringBmkgAlert = alertCount > 0 && activeVote?.condition === 'dry';
-
-  const communityText = useMemo(() => {
-    if (isCustomHour || !communityConsensus || !communityConsensus.leadingCondition) return null;
-    const count = communityConsensus.leadingVotes || communityConsensus.totalVotes;
-    if (communityConsensus.overrideApplied) {
-      return t('dipml.live.communityLabel', { count });
-    }
-    return t('dipml.live.communityNearby', {
-      count,
-      condition: t(`dipml.live.voteOption.${communityConsensus.leadingCondition}`),
-    });
-  }, [isCustomHour, communityConsensus, t]);
 
   const activeJakartaHour =
     departureHour !== null && departureHour !== undefined
@@ -750,16 +710,9 @@ export function LiveWeatherCard({
                       })}
                 </span>
               </div>
-              {activeVote.syncState === 'shared' && (
-                <span className="truncate pl-5 text-[10.5px] font-medium leading-tight text-white/80">
-                  {t('dipml.live.voteSharedHint', { area: targetAreaLabel })}
-                </span>
-              )}
-              {activeVote.syncState === 'local_only' && (
-                <span className="truncate pl-5 text-[10.5px] font-medium leading-tight text-white/80">
-                  {t('dipml.live.voteLocalHint')}
-                </span>
-              )}
+              <span className="truncate pl-5 text-[10.5px] font-medium leading-tight text-white/80">
+                {t('dipml.live.voteDeviceHint')}
+              </span>
             </div>
 
             {onUndoWeatherVote && (
@@ -1047,11 +1000,6 @@ export function LiveWeatherCard({
                         {observedClock} WIB
                       </p>
                     )}
-                    {communityText && (
-                      <p className="truncate text-[10.5px] font-medium text-white/82">
-                        {communityText}
-                      </p>
-                    )}
                   </div>
                 </div>
 
@@ -1072,11 +1020,6 @@ export function LiveWeatherCard({
                     {t('dipml.live.weatherUnavailableShort')}
                   </p>
                 </div>
-                {communityText && (
-                  <p className="truncate text-[10.5px] font-medium text-white/82">
-                    {communityText}
-                  </p>
-                )}
               </div>
             )}
           </div>
@@ -1224,11 +1167,6 @@ export function LiveWeatherCard({
                   <p className="mt-1 text-[14.5px] font-bold tracking-[-0.01em] text-white/96 drop-shadow-[0_1px_3px_rgba(0,0,0,0.28)]">
                     {shownConditionLabel}
                   </p>
-                  {communityText && (
-                    <p className="text-[11px] font-medium text-white/82">
-                      {communityText}
-                    </p>
-                  )}
                 </div>
 
                 {humidityRounded !== null && (
@@ -1246,11 +1184,6 @@ export function LiveWeatherCard({
                 <p className="text-[13.5px] font-semibold text-white/88">
                   {t('dipml.live.weatherUnavailableShort')}
                 </p>
-                {communityText && (
-                  <p className="text-[11px] font-medium text-white/82">
-                    {communityText}
-                  </p>
-                )}
               </div>
             )}
           </div>
@@ -1422,29 +1355,9 @@ export function LiveContextPill({
 
   const startVote = getActiveVote(weatherVotes, startKecId, isCustomHour);
   const endVote = getActiveVote(weatherVotes, endKecId, isCustomHour);
-  const startCommunity = getActiveCommunityConsensus(
-    context?.communityWeather,
-    startKecId,
-    isCustomHour,
-  );
-  const endCommunity = getActiveCommunityConsensus(
-    context?.communityWeather,
-    endKecId,
-    isCustomHour,
-  );
 
-  const startOverride =
-    startVote && !startVote.accurate
-      ? startVote.condition
-      : !startVote && startCommunity?.overrideApplied && startCommunity.leadingCondition
-        ? startCommunity.leadingCondition
-        : null;
-  const endOverride =
-    endVote && !endVote.accurate
-      ? endVote.condition
-      : !endVote && endCommunity?.overrideApplied && endCommunity.leadingCondition
-        ? endCommunity.leadingCondition
-        : null;
+  const startOverride = startVote && !startVote.accurate ? startVote.condition : null;
+  const endOverride = endVote && !endVote.accurate ? endVote.condition : null;
 
   const startDisplay = useMemo(
     () => applyOverlayToDisplay(rawStartDisplay, startOverride, startTarget),

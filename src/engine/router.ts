@@ -1178,7 +1178,7 @@ function pickViolationSource(legs: RouteLeg[]): WeatherSource {
   let bestPrio = 0;
   for (const leg of legs) {
     const src = leg.dipml?.weatherSource;
-    const prio = src === 'user_vote' ? 3 : src === 'community_quorum' ? 2 : src === 'bmkg' ? 1 : 0;
+    const prio = src === 'user_vote' ? 2 : src === 'bmkg' ? 1 : 0;
     if (prio > bestPrio) {
       bestPrio = prio;
       best = src ?? 'bmkg';
@@ -1205,12 +1205,6 @@ function formatMotoRainSummary(
         id: 'Ojol motor berisiko badai — Hujan (kamu)',
       };
     }
-    if (source === 'community_quorum') {
-      return {
-        en: 'Motorcycle ojol exposed to storm — Community rain report',
-        id: 'Ojol motor berisiko badai — Laporan hujan warga',
-      };
-    }
     return {
       en: 'Motorcycle ojol exposed to thunderstorm on this route',
       id: 'Ojol motor berisiko hujan petir (BMKG) di rute ini',
@@ -1220,12 +1214,6 @@ function formatMotoRainSummary(
     return {
       en: 'Motorcycle ojol exposed to rain — Rain (you)',
       id: 'Ojol motor berisiko kehujanan — Hujan (kamu)',
-    };
-  }
-  if (source === 'community_quorum') {
-    return {
-      en: 'Motorcycle ojol exposed to rain — Community rain report',
-      id: 'Ojol motor berisiko kehujanan — Laporan hujan warga',
     };
   }
   return {
@@ -1239,12 +1227,6 @@ function formatMikroRainSummary(source: WeatherSource): LocalizedText {
     return {
       en: 'Open-air curb wait for Mikrotrans — Rain (you)',
       id: 'Menunggu Mikrotrans di pinggir jalan — Hujan (kamu)',
-    };
-  }
-  if (source === 'community_quorum') {
-    return {
-      en: 'Open-air curb wait for Mikrotrans — Community rain report',
-      id: 'Menunggu Mikrotrans di pinggir jalan — Laporan hujan warga',
     };
   }
   return {
@@ -1339,7 +1321,7 @@ function evaluateCandidate(
     });
   }
 
-  // 6. Trip condition checks (manual chips + live/voted/community rain or storm exposure on route legs)
+  // 6. Trip condition checks (manual chips + live/local-override rain or storm exposure on route legs)
   const manualRaining = conditions.has('raining');
   const coarseLiveRain =
     !manualRaining &&

@@ -644,15 +644,9 @@ impl DipmlTraffic {
             jf = clamp_f64(jf * (1.0 + rain_boost), 0.0, 10.0);
             let note = match (effective_rain_tier, effective_weather_source) {
                 (RainTier::Heavy, Some(WeatherSource::UserVote)) => "Heavy rain slowdown (you)",
-                (RainTier::Heavy, Some(WeatherSource::CommunityQuorum)) => {
-                    "Community rain report slowdown"
-                }
                 (RainTier::Heavy, Some(WeatherSource::Bmkg)) => "Live heavy rain slowdown (BMKG)",
                 (RainTier::Heavy, None) => "Rain slowdown applied",
                 (RainTier::Light, Some(WeatherSource::UserVote)) => "Light rain slowdown (you)",
-                (RainTier::Light, Some(WeatherSource::CommunityQuorum)) => {
-                    "Community rain report slowdown"
-                }
                 (RainTier::Light, _) => "Live rain slowdown (BMKG)",
                 (RainTier::None, _) => "",
             };
@@ -1003,9 +997,6 @@ impl DipmlTraffic {
             highlights.push(
                 match dominant_rain_source {
                     Some(WeatherSource::UserVote) if !ctx.user_raining => "Rain (you)",
-                    Some(WeatherSource::CommunityQuorum) if !ctx.user_raining => {
-                        "Community rain report"
-                    }
                     _ if live_weather_used => "Live BMKG rain adjustment",
                     _ => "Rain-adjusted road time",
                 }
@@ -1237,8 +1228,7 @@ pub fn build_dipml_context_with_kecamatan(
     };
 
     // Weather overrides apply ONLY on live-hour trips (never clobber custom departure forecasts).
-    // Explicit `user_vote` entries are decoupled from `use_live_context` ("Include rain delays"),
-    // whereas `community_quorum` entries follow `use_live_context`.
+    // Explicit `user_vote` entries are decoupled from `use_live_context` ("Include rain delays").
     let mut weather_overrides = BTreeMap::new();
     if !has_custom_departure_hour {
         if let Some(raw_overrides) = request.weather_overrides.as_ref() {
@@ -1247,9 +1237,6 @@ pub fn build_dipml_context_with_kecamatan(
                     continue;
                 }
                 if !kecamatan_data.is_empty() && kecamatan_data.get_mainland(key).is_none() {
-                    continue;
-                }
-                if ov.source == WeatherOverrideSource::CommunityQuorum && !use_live {
                     continue;
                 }
                 let Some(exp_ms) = parse_iso_utc_ms(&ov.expires_at) else {
@@ -1339,14 +1326,13 @@ struct LegWeatherMeta {
 
 fn weather_source_priority(src: WeatherSource) -> u8 {
     match src {
-        WeatherSource::UserVote => 3,
-        WeatherSource::CommunityQuorum => 2,
+        WeatherSource::UserVote => 2,
         WeatherSource::Bmkg => 1,
     }
 }
 
 /// Resolve effective rain tier along a leg geometry (respecting precedence:
-/// legacy `conditions.raining` -> `user_vote` -> `community_quorum` -> BMKG -> `regions` -> global `liveRain`).
+/// legacy `conditions.raining` -> `user_vote` -> BMKG -> `regions` -> global `liveRain`).
 pub fn resolve_leg_rain_tier(geometry: &[Coord], ctx: &DipmlContext) -> RainTier {
     if ctx.user_raining {
         return RainTier::Heavy;
@@ -1392,7 +1378,7 @@ fn resolve_point_weather(lat: f64, lng: f64, ctx: &DipmlContext) -> Option<Resol
     let kec = ctx.kecamatan_data.nearest_kecamatan(lat, lng, None);
     let kota_from_kec = kec.and_then(|k| k.kota_region_id());
 
-    // Precedence 2 & 3: non-expired `user_vote` / `community_quorum` override (live hour only).
+    // Precedence 2: non-expired `user_vote` override (live hour only).
     if !ctx.has_custom_departure_hour {
         if let Some(k) = kec {
             if let Some(ov) = ctx.weather_overrides.get(&k.id) {
@@ -1422,7 +1408,6 @@ fn resolve_point_weather(lat: f64, lng: f64, ctx: &DipmlContext) -> Option<Resol
                 };
                 let source = match ov.source {
                     WeatherOverrideSource::UserVote => WeatherSource::UserVote,
-                    WeatherOverrideSource::CommunityQuorum => WeatherSource::CommunityQuorum,
                 };
                 return Some(ResolvedPointWeather {
                     kecamatan_id: Some(k.id.clone()),

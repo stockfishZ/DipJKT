@@ -11,6 +11,8 @@ const STOP_DEDUPE_CELL_DEG: f64 = 0.0015; // ~167m cell at Jakarta latitude (-6.
 const MERGE_DEDUPE_CELL_DEG: f64 = 0.0009; // ~100m cell at Jakarta latitude (-6.2)
 const FTS_CANDIDATE_LIMIT: usize = 120;
 const MAX_FTS_QUERY_TOKENS: usize = 8;
+const MAX_SEARCH_QUERY_CHARS: usize = 128;
+const MAX_LAYER1_QUERY_TOKENS: usize = 12;
 
 pub const LAYER1_SOURCE_ID: &str = "curated-layer1-v2";
 pub const LAYER2_SOURCE_ID: &str = "jakarta-fts5-v1";
@@ -927,13 +929,21 @@ struct QueryContext {
     is_pure_district: bool,
 }
 
+fn truncate_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => s,
+    }
+}
+
 impl QueryContext {
     fn from_raw(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return None;
         }
-        let q = normalize(trimmed);
+        let capped = truncate_chars(trimmed, MAX_SEARCH_QUERY_CHARS);
+        let q = normalize(capped);
         if q.is_empty() {
             return None;
         }
@@ -941,11 +951,13 @@ impl QueryContext {
         let q_tokens: Vec<String> = q
             .split(' ')
             .filter(|t| !t.is_empty())
+            .take(MAX_LAYER1_QUERY_TOKENS)
             .map(str::to_string)
             .collect();
         let canon_tokens: Vec<String> = canon_q
             .split(' ')
             .filter(|t| !t.is_empty())
+            .take(MAX_LAYER1_QUERY_TOKENS)
             .map(str::to_string)
             .collect();
         let is_pure_district = is_pure_district_query(&q);
@@ -1732,5 +1744,25 @@ mod tests {
         let fallback = HybridPlaceGeocoder::open_or_fallback(layer1_again, &bad_path);
         assert_eq!(fallback.source_id(), LAYER1_SOURCE_ID);
         assert!(fallback.is_unsolved_starter());
+    }
+
+    #[test]
+    fn huge_query_string_is_truncated_on_char_boundary_and_token_capped() {
+        let huge_ascii = "rs ".repeat(1400); // ~4.2 KiB, expands each "rs" -> "rumah sakit"
+        let ctx = QueryContext::from_raw(&huge_ascii).expect("bounded ctx");
+        assert!(ctx.q.len() <= MAX_SEARCH_QUERY_CHARS);
+        assert_eq!(ctx.q_tokens.len(), MAX_LAYER1_QUERY_TOKENS);
+        assert_eq!(ctx.canon_tokens.len(), MAX_LAYER1_QUERY_TOKENS);
+
+        // Multi-byte UTF-8 boundary must never panic.
+        let huge_utf8 = "🍜café ".repeat(700);
+        let utf8_ctx = QueryContext::from_raw(&huge_utf8).expect("utf8 ctx");
+        assert!(utf8_ctx.q.chars().count() <= MAX_SEARCH_QUERY_CHARS);
+        assert!(utf8_ctx.q_tokens.len() <= MAX_LAYER1_QUERY_TOKENS);
+        assert!(utf8_ctx.canon_tokens.len() <= MAX_LAYER1_QUERY_TOKENS);
+
+        let geo = sample_geocoder();
+        let hits = geo.search(&huge_ascii, 5);
+        assert!(hits.len() <= 5);
     }
 }

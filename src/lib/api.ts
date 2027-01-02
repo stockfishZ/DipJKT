@@ -11,8 +11,6 @@ import type {
   RouteResponse,
   TransitNetworkPayload,
   WeatherOverride,
-  WeatherVoteRequest,
-  WeatherVoteResponse,
 } from '../types';
 
 const API_BASE = '/api';
@@ -305,35 +303,4 @@ export function fetchReportCount(signal?: AbortSignal): Promise<ReportCountRespo
     signal,
     timeoutMs: 3500,
   });
-}
-
-/**
- * Submit or withdraw a per-kecamatan weather vote (`POST /api/weather-votes`).
- * Returns `null` cleanly on offline, 404 (static GitHub Pages), non-2xx, or invalid responses
- * so callers can degrade honestly to local-only routing.
- */
-export async function submitWeatherVote(
-  payload: WeatherVoteRequest,
-  signal?: AbortSignal,
-): Promise<WeatherVoteResponse | null> {
-  try {
-    const res = await fetchJson<WeatherVoteResponse>('/weather-votes', {
-      method: 'POST',
-      body: payload,
-      signal,
-      timeoutMs: 5000,
-    });
-    if (
-      !res ||
-      typeof res.saved !== 'boolean' ||
-      typeof res.kecamatanId !== 'string' ||
-      !res.consensus ||
-      typeof res.consensus.kecamatanId !== 'string'
-    ) {
-      return null;
-    }
-    return res;
-  } catch {
-    return null;
-  }
 }

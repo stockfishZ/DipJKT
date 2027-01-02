@@ -8,6 +8,8 @@ use crate::router::RouteValidationError;
 #[derive(Debug)]
 pub enum AppError {
     BadRequest { code: &'static str, message: String },
+    Unauthorized { code: &'static str, message: String },
+    Forbidden { code: &'static str, message: String },
     NotFound { code: &'static str, message: String },
     PayloadTooLarge { code: &'static str, message: String },
     Unprocessable { code: &'static str, message: String },
@@ -18,6 +20,20 @@ pub enum AppError {
 impl AppError {
     pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
         Self::BadRequest {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn unauthorized(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Unauthorized {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn forbidden(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Forbidden {
             code,
             message: message.into(),
         }
@@ -78,6 +94,8 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {
             Self::BadRequest { code, message } => (StatusCode::BAD_REQUEST, code, message),
+            Self::Unauthorized { code, message } => (StatusCode::UNAUTHORIZED, code, message),
+            Self::Forbidden { code, message } => (StatusCode::FORBIDDEN, code, message),
             Self::NotFound { code, message } => (StatusCode::NOT_FOUND, code, message),
             Self::PayloadTooLarge { code, message } => {
                 (StatusCode::PAYLOAD_TOO_LARGE, code, message)

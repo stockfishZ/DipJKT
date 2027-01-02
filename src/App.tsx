@@ -45,7 +45,6 @@ import {
   fetchNetwork,
   fetchReportCount,
   routeTripApi,
-  submitWeatherVote,
 } from './lib/api';
 import {
   LIVE_CONTEXT_TTL_MS,
@@ -56,7 +55,6 @@ import {
 import {
   WEATHER_VOTE_TTL_MS,
   clearRecentTrips,
-  getOrCreateVoterToken,
   loadLang,
   loadMistakeReports,
   loadPreferences,
@@ -72,7 +70,6 @@ import type {
   ConditionId,
   Coord,
   JakartaRegionId,
-  KecamatanWeatherConsensus,
   Lang,
   LiveContext,
   LocalWeatherVote,
@@ -116,7 +113,6 @@ function pruneExpiredVotes(
 
 function buildWeatherOverrides(
   votes: LocalWeatherVoteMap,
-  communityWeather: Record<string, KecamatanWeatherConsensus> | undefined,
   preferredIds: string[] | undefined,
   nowMs = Date.now(),
 ): Record<string, WeatherOverride> {
@@ -143,38 +139,6 @@ function buildWeatherOverrides(
       expiresAt: vote.expiresAt,
     };
     count += 1;
-  }
-
-  if (communityWeather && count < MAX_WEATHER_OVERRIDES) {
-    const communityCandidates = Object.values(communityWeather)
-      .filter(
-        (c) =>
-          c.overrideApplied &&
-          c.quorumMet &&
-          c.leadingCondition != null &&
-          c.expiresAt != null &&
-          !out[c.kecamatanId] &&
-          Number.isFinite(Date.parse(c.expiresAt)) &&
-          Date.parse(c.expiresAt) > nowMs,
-      )
-      .sort((a, b) => {
-        const aPref = preferredSet.has(a.kecamatanId) ? 1 : 0;
-        const bPref = preferredSet.has(b.kecamatanId) ? 1 : 0;
-        if (aPref !== bPref) return bPref - aPref;
-        return b.leadingVotes - a.leadingVotes;
-      });
-
-    for (const c of communityCandidates) {
-      if (count >= MAX_WEATHER_OVERRIDES || !c.leadingCondition || !c.expiresAt) break;
-      out[c.kecamatanId] = {
-        kecamatanId: c.kecamatanId,
-        condition: c.leadingCondition,
-        source: 'community_quorum',
-        votedAt: c.expiresAt,
-        expiresAt: c.expiresAt,
-      };
-      count += 1;
-    }
   }
 
   return out;
@@ -230,7 +194,6 @@ interface PendingVoteDiff {
   area: string;
   condition: ReportedWeatherCondition;
   kecamatanId: string;
-  isLocalOnly: boolean;
 }
 
 interface PinnedRouteState {
@@ -387,7 +350,6 @@ export default function App() {
   routeResponseRef.current = routeResponse;
   const pinnedRouteRef = useRef<PinnedRouteState | null>(null);
   const pendingVoteDiffRef = useRef<PendingVoteDiff | null>(null);
-  const voteSubmitSeqRef = useRef<Map<string, number>>(new Map());
   const weatherNoticeSeqRef = useRef(0);
   const weatherNoticeTimerRef = useRef<number | null>(null);
   const activeNoticeMetaRef = useRef<{ id: string; kecamatanId: string } | null>(null);
@@ -902,12 +864,8 @@ export default function App() {
   const hasCustomDepartureHour = selectedHour !== null;
   const activeWeatherOverrides = useMemo(() => {
     if (hasCustomDepartureHour) return {} as Record<string, WeatherOverride>;
-    return buildWeatherOverrides(
-      weatherVotes,
-      liveContext?.communityWeather,
-      routeKecamatanIds,
-    );
-  }, [hasCustomDepartureHour, weatherVotes, liveContext?.communityWeather, routeKecamatanIds]);
+    return buildWeatherOverrides(weatherVotes, routeKecamatanIds);
+  }, [hasCustomDepartureHour, weatherVotes, routeKecamatanIds]);
   const weatherOverridesKey = useMemo(
     () => getWeatherOverridesKey(activeWeatherOverrides),
     [activeWeatherOverrides],
@@ -930,7 +888,7 @@ export default function App() {
   };
 
   const resolvePendingVoteDiff = useCallback(
-    (nextResponse: RouteResponse, revision: number, usingFallback: boolean) => {
+    (nextResponse: RouteResponse, revision: number) => {
       const pending = pendingVoteDiffRef.current;
       if (!pending || pending.revision !== revision) return;
       pendingVoteDiffRef.current = null;
@@ -965,13 +923,6 @@ export default function App() {
         }
       }
 
-      const voteState = weatherVotesRef.current[pending.kecamatanId];
-      const isLocalOnly =
-        usingFallback ||
-        pending.isLocalOnly ||
-        voteState?.syncState === 'local_only';
-      const detail = isLocalOnly ? t('dipml.notice.offlineTail') : undefined;
-
       if (
         pending.mode === 'override' &&
         (pending.condition === 'heavy_rain' || pending.condition === 'thunderstorm') &&
@@ -986,7 +937,6 @@ export default function App() {
           {
             tone: 'rain_delays_off',
             message: t('dipml.notice.rainDelaysOff'),
-            detail,
             actionLabel: t('dipml.notice.turnOn'),
           },
           { kecamatanId: pending.kecamatanId },
@@ -999,7 +949,6 @@ export default function App() {
           {
             tone: 'accurate_ack',
             message: t('dipml.notice.accurateAck', { area: pending.area }),
-            detail,
           },
           { kecamatanId: pending.kecamatanId },
         );
@@ -1012,7 +961,6 @@ export default function App() {
             {
               tone: 'changed',
               message: t('dipml.notice.revertedChanged'),
-              detail,
             },
             { kecamatanId: pending.kecamatanId },
           );
@@ -1021,7 +969,6 @@ export default function App() {
             {
               tone: 'reverted_same',
               message: t('dipml.notice.revertedSame'),
-              detail,
             },
             { kecamatanId: pending.kecamatanId },
           );
@@ -1050,7 +997,6 @@ export default function App() {
           {
             tone: 'changed',
             message,
-            detail,
           },
           { kecamatanId: pending.kecamatanId },
         );
@@ -1061,7 +1007,6 @@ export default function App() {
         {
           tone: 'still_best',
           message: t('dipml.notice.stillBest'),
-          detail,
         },
         { kecamatanId: pending.kecamatanId },
       );
@@ -1136,7 +1081,7 @@ export default function App() {
         setRouteResponse(localResponse);
         setRouteErrorKind('none');
         setRouteUsingFallback(true);
-        resolvePendingVoteDiff(localResponse, thisRevision, true);
+        resolvePendingVoteDiff(localResponse, thisRevision);
       } catch {
         if (pendingVoteDiffRef.current?.revision === thisRevision) {
           pendingVoteDiffRef.current = null;
@@ -1165,7 +1110,7 @@ export default function App() {
         setRouteErrorKind('none');
         setRouteUsingFallback(false);
         setBackendStatus('connected');
-        resolvePendingVoteDiff(response, thisRevision, false);
+        resolvePendingVoteDiff(response, thisRevision);
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -1241,26 +1186,11 @@ export default function App() {
   const routeFailed = routeErrorKind === 'generic';
   const routeOutOfJakarta = routeErrorKind === 'outOfJakarta';
 
-  const mergeConsensus = useCallback((consensus: KecamatanWeatherConsensus) => {
-    setLiveContext((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        communityWeather: {
-          ...(prev.communityWeather ?? {}),
-          [consensus.kecamatanId]: consensus,
-        },
-      };
-    });
-  }, []);
-
   const handleVoteWeather = useCallback(
     (payload: WeatherVotePayload) => {
       const nowMs = Date.now();
       const votedAt = new Date(nowMs).toISOString();
       const expiresAt = new Date(nowMs + WEATHER_VOTE_TTL_MS).toISOString();
-      const willTryServer = !isOffline && backendStatus !== 'offline';
-      const initialSync: LocalWeatherVote['syncState'] = willTryServer ? 'pending' : 'local_only';
 
       const vote: LocalWeatherVote = {
         kecamatanId: payload.kecamatanId,
@@ -1272,7 +1202,6 @@ export default function App() {
         source: 'user_vote',
         votedAt,
         expiresAt,
-        syncState: initialSync,
       };
 
       const prevPruned = pruneExpiredVotes(weatherVotesRef.current, nowMs).next;
@@ -1284,9 +1213,6 @@ export default function App() {
       setWeatherVotes(nextVotes);
       saveWeatherVotes(nextVotes, nowMs);
 
-      const seq = (voteSubmitSeqRef.current.get(payload.kecamatanId) ?? 0) + 1;
-      voteSubmitSeqRef.current.set(payload.kecamatanId, seq);
-
       const hasActiveTrip = Boolean(origin && destination && !sameEndpoint && !hasCustomDepartureHour);
 
       if (payload.accurate) {
@@ -1296,7 +1222,6 @@ export default function App() {
             {
               tone: 'accurate_ack',
               message: t('dipml.notice.accurateAck', { area: payload.kecamatanName }),
-              detail: willTryServer ? undefined : t('dipml.notice.offlineTail'),
             },
             { kecamatanId: payload.kecamatanId },
           );
@@ -1320,58 +1245,16 @@ export default function App() {
           area: payload.kecamatanName,
           condition: payload.condition,
           kecamatanId: payload.kecamatanId,
-          isLocalOnly: !willTryServer,
         };
       }
-
-      if (!willTryServer) return;
-
-      void submitWeatherVote({
-        kecamatanId: payload.kecamatanId,
-        accurate: payload.accurate,
-        reportedCondition: payload.condition,
-        predictedCondition: payload.predictedCondition ?? undefined,
-        voterToken: getOrCreateVoterToken(),
-        withdraw: false,
-      }).then((res) => {
-        if (voteSubmitSeqRef.current.get(payload.kecamatanId) !== seq) return;
-        const nextSync: LocalWeatherVote['syncState'] = res ? 'shared' : 'local_only';
-        setWeatherVotes((prev) => {
-          const existing = prev[payload.kecamatanId];
-          if (!existing || existing.votedAt !== votedAt) return prev;
-          const updated: LocalWeatherVoteMap = {
-            ...prev,
-            [payload.kecamatanId]: { ...existing, syncState: nextSync },
-          };
-          weatherVotesRef.current = updated;
-          saveWeatherVotes(updated);
-          return updated;
-        });
-        if (res) {
-          mergeConsensus(res.consensus);
-        } else if (
-          activeNoticeMetaRef.current &&
-          activeNoticeMetaRef.current.kecamatanId === payload.kecamatanId
-        ) {
-          const targetId = activeNoticeMetaRef.current.id;
-          setWeatherNotice((cur) =>
-            cur && cur.id === targetId && !cur.detail
-              ? { ...cur, detail: t('dipml.notice.offlineTail') }
-              : cur,
-          );
-        }
-      });
     },
     [
-      isOffline,
-      backendStatus,
       origin,
       destination,
       sameEndpoint,
       hasCustomDepartureHour,
       detailRouteId,
       showWeatherNotice,
-      mergeConsensus,
       t,
     ],
   );
@@ -1393,10 +1276,6 @@ export default function App() {
         lastHeavyVoteRef.current = null;
       }
 
-      const seq = (voteSubmitSeqRef.current.get(kecamatanId) ?? 0) + 1;
-      voteSubmitSeqRef.current.set(kecamatanId, seq);
-
-      const willTryServer = !isOffline && backendStatus !== 'offline';
       const hasActiveTrip = Boolean(origin && destination && !sameEndpoint && !hasCustomDepartureHour);
 
       if (hadOverride && hasActiveTrip) {
@@ -1411,7 +1290,6 @@ export default function App() {
           area: prevVote.kecamatanName,
           condition: prevVote.condition,
           kecamatanId,
-          isLocalOnly: !willTryServer,
         };
       } else {
         pendingVoteDiffRef.current = null;
@@ -1420,39 +1298,19 @@ export default function App() {
             {
               tone: 'reverted_same',
               message: t('dipml.notice.revertedSame'),
-              detail: willTryServer ? undefined : t('dipml.notice.offlineTail'),
             },
             { kecamatanId },
           );
         }
       }
-
-      if (!willTryServer) return;
-
-      void submitWeatherVote({
-        kecamatanId,
-        accurate: prevVote.accurate,
-        reportedCondition: prevVote.condition,
-        predictedCondition: prevVote.predictedCondition ?? undefined,
-        voterToken: getOrCreateVoterToken(),
-        withdraw: true,
-      }).then((res) => {
-        if (voteSubmitSeqRef.current.get(kecamatanId) !== seq) return;
-        if (res) {
-          mergeConsensus(res.consensus);
-        }
-      });
     },
     [
-      isOffline,
-      backendStatus,
       origin,
       destination,
       sameEndpoint,
       hasCustomDepartureHour,
       detailRouteId,
       showWeatherNotice,
-      mergeConsensus,
       t,
     ],
   );
@@ -1470,7 +1328,6 @@ export default function App() {
         area: heavyMeta?.area ?? t('dipml.live.defaultCity'),
         condition: heavyMeta?.condition ?? 'heavy_rain',
         kecamatanId: heavyMeta?.kecamatanId ?? 'jakpus-kemayoran',
-        isLocalOnly: isOffline || backendStatus === 'offline',
       };
     }
     clearWeatherNotice();
@@ -1481,8 +1338,6 @@ export default function App() {
     sameEndpoint,
     hasCustomDepartureHour,
     detailRouteId,
-    isOffline,
-    backendStatus,
     clearWeatherNotice,
     handleToggleAutoLiveRain,
     t,

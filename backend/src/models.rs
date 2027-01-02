@@ -5,10 +5,9 @@ use serde::{Deserialize, Serialize};
 /// Canonical engine identifier emitted by the Rust/Axum backend.
 pub const ENGINE_ID: &str = "rust-axum-v1";
 
-/// Community weather vote window (30 minutes).
+/// Local weather override window (30 minutes).
 pub const WEATHER_VOTE_WINDOW_MINUTES: u32 = 30;
 pub const WEATHER_VOTE_TTL_MS: i64 = (WEATHER_VOTE_WINDOW_MINUTES as i64) * 60 * 1000;
-pub const WEATHER_VOTE_MIN_QUORUM: u32 = 3;
 pub const MAX_WEATHER_OVERRIDES_PER_REQUEST: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -71,14 +70,12 @@ impl ReportedWeatherCondition {
 #[serde(rename_all = "snake_case")]
 pub enum WeatherOverrideSource {
     UserVote,
-    CommunityQuorum,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeatherSource {
     UserVote,
-    CommunityQuorum,
     Bmkg,
 }
 
@@ -90,62 +87,6 @@ pub struct WeatherOverride {
     pub source: WeatherOverrideSource,
     pub voted_at: String,
     pub expires_at: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WeatherVoteCounts {
-    pub dry: u32,
-    pub light_rain: u32,
-    pub heavy_rain: u32,
-    pub thunderstorm: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KecamatanWeatherConsensus {
-    pub kecamatan_id: String,
-    pub kecamatan_name: String,
-    pub total_votes: u32,
-    pub counts: WeatherVoteCounts,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub leading_condition: Option<ReportedWeatherCondition>,
-    pub leading_votes: u32,
-    pub quorum_met: bool,
-    pub override_applied: bool,
-    pub window_minutes: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WeatherVoteRequest {
-    pub kecamatan_id: String,
-    #[serde(default)]
-    pub accurate: bool,
-    #[serde(default)]
-    pub reported_condition: Option<ReportedWeatherCondition>,
-    #[serde(default)]
-    pub predicted_condition: Option<String>,
-    pub voter_token: String,
-    #[serde(default)]
-    pub withdraw: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WeatherVoteResponse {
-    pub saved: bool,
-    pub kecamatan_id: String,
-    pub kecamatan_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accurate: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reported_condition: Option<ReportedWeatherCondition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-    pub consensus: KecamatanWeatherConsensus,
 }
 
 /// GeoJSON coordinate tuple: `[longitude, latitude]`.
@@ -602,8 +543,6 @@ pub struct LiveContext {
     pub regions: Option<BTreeMap<JakartaRegionId, RegionWeather>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kecamatan_weather: Option<BTreeMap<String, RegionWeather>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub community_weather: Option<BTreeMap<String, KecamatanWeatherConsensus>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<WeatherAlert>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

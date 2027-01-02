@@ -273,7 +273,8 @@
     "fallbackMapTitle": "Jakarta network diagram",
     "fallbackMapNotice": "Map tiles could not load. Showing line diagram from local transit data.",
     "tileFallbackNotice": "Primary map tiles unavailable. Switched to backup street layer.",
-    "attribution": "Base map: OpenFreeMap / Carto, OpenStreetMap contributors"
+    "attribution": "Base map: OpenFreeMap / Carto, OpenStreetMap contributors",
+    "privacyNote": "Map tiles, weather, and road snapping use outside services (OpenFreeMap/OSM, BMKG, PetaBencana) with trip locations. DipJKT has no user accounts."
   },
   "report": {
     "title": "Report a mistake",
@@ -288,8 +289,9 @@
       "badEstimate": "Time or fare way off",
       "other": "Other issue"
     },
-    "noteLabel": "Details (optional)",
-    "notePlaceholder": "Add the street name, entrance side, or what you saw.",
+    "noteLabel": "Details",
+    "notePlaceholder": "Add the street name, entrance side, or what you saw (min. 5 characters).",
+    "noteMinHint": "Add at least 5 characters so we can review it.",
     "submit": "Send report",
     "cancel": "Cancel",
     "confirmTitle": "Report saved on this device",
@@ -299,6 +301,8 @@
     "confirmBodyOffline": "Could not reach the DipJKT server, so this report was saved on this device only.",
     "doneButton": "Done",
     "validationCategory": "Pick a category before sending.",
+    "validationNoteMin": "Please write at least 5 characters so we know what to fix.",
+    "rateLimited": "You've sent a few reports recently. Please wait a few minutes and try again.",
     "localReportsCount_one": "{{count}} report saved on this device",
     "localReportsCount_other": "{{count}} reports saved on this device",
     "serverReportsCount_one": "{{count}} report saved on the server",
@@ -431,12 +435,9 @@
       },
       "voteConfirmed": "Confirmed",
       "voteOverride": "You: {{condition}}",
-      "voteSharedHint": "Shared for {{area}} · 30 min",
-      "voteLocalHint": "Local only · not sent",
+      "voteDeviceHint": "Saved on this device · 30 min",
       "voteLiveOnly": "Now only",
       "undo": "Undo",
-      "communityNearby": "{{count}} riders reported {{condition}}",
-      "communityLabel": "Community report ({{count}} riders)",
       "bmkgStillActive": "BMKG alert still active"
     },
     "levels": {
@@ -464,8 +465,7 @@
       "floodNearby": "Flood nearby",
       "rainAdj": "Rain adj.",
       "liveRain": "BMKG rain",
-      "userRain": "Rain (you)",
-      "communityRain": "Community rain"
+      "userRain": "Rain (you)"
     },
     "severity": {
       "unknown": "Active",

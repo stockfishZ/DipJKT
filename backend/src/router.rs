@@ -1810,8 +1810,7 @@ fn evaluate_candidate(
         .filter(|l| l.mode == TransitMode::OjolMoto && leg_live_wet(l, dipml_ctx))
         .filter_map(|l| l.dipml.as_ref().and_then(|d| d.weather_source))
         .max_by_key(|src| match src {
-            WeatherSource::UserVote => 3u8,
-            WeatherSource::CommunityQuorum => 2,
+            WeatherSource::UserVote => 2u8,
             WeatherSource::Bmkg => 1,
         });
     let live_mikro_source = legs
@@ -1819,8 +1818,7 @@ fn evaluate_candidate(
         .filter(|l| l.mode == TransitMode::Mikrotrans && leg_live_wet(l, dipml_ctx))
         .filter_map(|l| l.dipml.as_ref().and_then(|d| d.weather_source))
         .max_by_key(|src| match src {
-            WeatherSource::UserVote => 3u8,
-            WeatherSource::CommunityQuorum => 2,
+            WeatherSource::UserVote => 2u8,
             WeatherSource::Bmkg => 1,
         });
 
@@ -1862,10 +1860,6 @@ fn evaluate_candidate(
                         "Motorcycle ojol exposed — Rain (you)",
                         "Ojol motor berisiko kehujanan — Hujan (kamu)",
                     ),
-                    Some(WeatherSource::CommunityQuorum) => LocalizedText::new(
-                        "Motorcycle ojol exposed — Community rain report",
-                        "Ojol motor berisiko kehujanan — Laporan hujan warga",
-                    ),
                     _ => LocalizedText::new(
                         "Motorcycle ojol exposed to live BMKG rain on this route",
                         "Ojol motor berisiko kehujanan (BMKG) di rute ini",
@@ -1882,10 +1876,6 @@ fn evaluate_candidate(
                 Some(WeatherSource::UserVote) => LocalizedText::new(
                     "Open-air curb wait for Mikrotrans — Rain (you)",
                     "Menunggu Mikrotrans di pinggir jalan — Hujan (kamu)",
-                ),
-                Some(WeatherSource::CommunityQuorum) => LocalizedText::new(
-                    "Open-air curb wait for Mikrotrans — Community rain report",
-                    "Menunggu Mikrotrans di pinggir jalan — Laporan hujan warga",
                 ),
                 _ => LocalizedText::new(
                     "Open-air curb wait for Mikrotrans in live rain",

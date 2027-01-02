@@ -39,9 +39,8 @@ RUN apt-get update \
 
 # Stage 4: Minimal Debian runtime serving API routes and static SPA assets
 FROM debian:bookworm-slim AS runtime
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+RUN groupadd --system --gid 10001 dipjkt \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin dipjkt
 
 WORKDIR /app
 
@@ -49,6 +48,17 @@ COPY --from=backend /build/backend/target/release/dipjkt-backend /app/dipjkt-bac
 COPY data /app/data
 COPY --from=places /jakarta_places.db /app/data/jakarta_places.db
 COPY --from=frontend /build/dist /app/dist
+
+# Apply ownership/permissions BEFORE setcap so chown does not strip cap_net_bind_service.
+RUN chown -R root:dipjkt /app \
+    && chmod 0755 /app /app/dipjkt-backend \
+    && find /app/data /app/dist -type d -exec chmod 0755 {} + \
+    && find /app/data /app/dist -type f -exec chmod 0644 {} + \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libcap2-bin \
+    && setcap 'cap_net_bind_service=+ep' /app/dipjkt-backend \
+    && apt-get purge -y --auto-remove libcap2-bin \
+    && rm -rf /var/lib/apt/lists/*
 
 # DB_PATH=/tmp/dipjkt.db is ephemeral inside containers.
 # Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel env vars for persistent reports.
@@ -59,7 +69,8 @@ ENV HOST=0.0.0.0 \
     PLACES_DB_PATH=/app/data/jakarta_places.db \
     STATIC_DIR=/app/dist \
     DB_PATH=/tmp/dipjkt.db \
-    ALLOWED_ORIGINS=*
+    ALLOWED_ORIGINS=https://dipjkt.vercel.app
 
 EXPOSE 80
+USER dipjkt
 CMD ["/app/dipjkt-backend"]
